@@ -136,9 +136,13 @@ React detaches DOM refs (object refs nulled, callback refs called with `null`)
 *before* passive effect cleanup, so re-reading the wrapper ref at teardown
 would fall back to the mount id and leave the destroyed, id-keyed view behind
 (issue #548). Cleanup deletes the entry only while it still holds that
-mount's view, so a newer mount reusing the id is never evicted. The browser
-smoke settles the registry before the cond toggle, then requires exact counts
-both ways with the board released.
+mount's view, so a newer mount reusing the id is never evicted.
+`tests/reflex_adapter/test_channel_browser.py` checks this in a real browser,
+where React itself detaches the refs before cleanup: named and anonymous live
+mounts and a static `src` mount, removed by an `rx.cond`, all leave the
+registry, and the app's websocket stays connected after they unmount. The
+browser smoke settles the registry before the cond toggle, then requires
+exact counts both ways with the board released.
 
 **Attachment cap.** A channel frame declares its attachment count in the
 header, and Reflex refuses to encode or decode more than
