@@ -505,8 +505,9 @@ export function XYChart(props) {
     };
 
     const emitMessage = (m) => {
-      // Both transports buffer sends made while disconnected; never queue an
-      // old-epoch request that would arrive after a reconnect.
+      // The channel handle queues sends made while disconnected (up to 64,
+      // flushed on open); never queue an old-epoch request that would arrive
+      // after a reconnect.
       if (awaitingPayload || !plane.connected) return;
       const envelope = { fig: liveToken, mid, m };
       if (payloadVersion !== null) envelope.v = payloadVersion;

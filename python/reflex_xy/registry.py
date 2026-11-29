@@ -520,8 +520,8 @@ class FigureRegistry:
     def subscribe(self, token: str, sid: str, rebuildable: bool) -> None:
         """Track one live socket subscription when ``token`` can rebuild.
 
-        Socket.io remains responsible for room membership. This small mirror
-        exists only to decide whether a swept version tombstone is needed.
+        The `/_xy` channel owns room membership. This small mirror exists
+        only to decide whether a swept version tombstone is needed.
         Repeated calls are idempotent. Passing ``rebuildable=False`` leaves
         opaque tokens untracked and clears a stale classification for the
         same SID/token pair defensively.

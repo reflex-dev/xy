@@ -492,8 +492,9 @@ builder code is awaiting: a populated newer entry wins, and a newer absence
 rejects the stale result so a later request rebuilds from current state. No
 process-lifetime per-token revision map is retained. Subscribe/unsubscribe
 handlers for one SID/token are serialized,
-and a handler rechecks live Socket.IO membership after every await-heavy phase
-so a slow rebuild cannot restore bookkeeping after disconnect. Active append
+and a handler rechecks that its channel session is still open (`session.open`
+for the SID in `_sessions_by_sid`) after every await-heavy phase so a slow
+rebuild cannot restore bookkeeping after disconnect. Active append
 generations are leased; the sweep skips them until the mutation and version
 bump finish. Rapid re-publishes coalesce: an un-started broadcast absorbs newer
 publishes and always ships the latest payload.
