@@ -18,11 +18,16 @@ same performance contract as the notebook path: screen-bounded binary wire
 > shipping a version specifier that would install a Reflex where every chart
 > stays blank. (The wheel and sdist verifiers, `scripts/artifact_metadata.py`,
 > accept exactly such a full-commit reference meanwhile, so CI still checks
-> every other dependency line of the built artifacts.) And it is a **commit, not the branch**: the lockfiles only bind
-> `uv sync --locked`, so a branch ref would let a bare `pip install xy[reflex]`
-> or any `uv lock` regeneration pull framework code nobody reviewed. The same
-> commit is pinned by `docs/app/pyproject.toml`'s four Reflex requirements — uv
-> refuses two URLs for one package — and
+> every other dependency line of the built artifacts.) And it is a **commit,
+> not the branch**: the lockfiles only bind `uv sync --locked`, so a branch ref
+> would let a bare `pip install xy[reflex]` or any `uv lock` regeneration pull
+> framework code nobody reviewed. Only uv keeps the rest of the framework
+> (`reflex-base`, the component packages) on that commit, because only uv reads
+> the fork's workspace sources; pip resolves them from the index, where no
+> release carries channels, so installing with pip is unsupported until
+> channels are released. The same commit is pinned by
+> `docs/app/pyproject.toml`'s four Reflex requirements — uv refuses two URLs for
+> one package — and
 > `tests/test_dependencies.py::test_docs_app_pins_the_same_reflex_commit` keeps
 > the six strings in step. Replace the lot with the real floor when channels
 > are released.
@@ -110,11 +115,13 @@ app.register_channel(XYChannel(registry, rebuild=...))   # name "/_xy"
 ```
 
 A channel is a Reflex protocol concept, not a URL: no route, no mount, no
-proxy entry. `register_channel` raises if the app has no event websocket
-(state disabled) or is not on the plain-WebSocket transport, so a
-misconfiguration fails at startup rather than at first paint. The channel
-declares `accepts_binary = False`: every column travels server → client, and
-an inbound binary frame is refused by Reflex before it reaches a handler.
+proxy entry. Where the app cannot carry one, because state is disabled or it
+is not on the plain-WebSocket transport, `register_channel` skips the channel
+with a startup warning that names the fix, and the browser-side handle reports
+the error to the wrapper: the app keeps serving, its static charts render, and
+its live charts stay empty. The channel declares `accepts_binary = False`:
+every column travels server → client, and an inbound binary frame is refused
+by Reflex before it reaches a handler.
 
 **Frontend.** `getChannel("/_xy")` (from `$/utils/state`) returns the shared
 plane handle — `connected`, `emit`, `on`, `off` — riding the app's own
@@ -142,9 +149,10 @@ mount's view, so a newer mount reusing the id is never evicted.
 `tests/reflex_adapter/test_channel_browser.py` checks this in a real browser,
 where React itself detaches the refs before cleanup: named and anonymous live
 mounts and a static `src` mount, removed by an `rx.cond`, all leave the
-registry, and the app's websocket stays connected after they unmount. The
-browser smoke settles the registry before the cond toggle, then requires
-exact counts both ways with the board released.
+registry, and the app's websocket stays connected after the live mounts
+unmount (the static mount never uses the data plane). The browser smoke
+settles the registry before the cond toggle, then requires exact counts both
+ways with the board released.
 
 **Attachment cap.** A channel frame declares its attachment count in the
 header, and Reflex refuses to encode or decode more than
@@ -391,19 +399,22 @@ Reflex's signed browser sessions land on this same connection, as §1
 promised, and the data plane inherits them without code of its own. Outside
 `REFLEX_SESSION_TOKEN_MODE=off`, the transport binds every socket to a browser
 session (the HttpOnly cookie from `POST /_reflex/session`, or one it issues on
-connect) and links it only to a client token that session authorizes: a fresh
-tab presents none and is handed a session-bound `<nonce>.<signature>` token by
-`new_token` before the handshake, and under `enforce` a token the session does
-not own is replaced the same way. The client token a channel session carries
-is therefore always one its socket's session owns, and the affinity check
-extends that to every figure token, which is why the token grammar admits the
-65-character dotted form (`tokens.py`). The data plane never reads client
-state for any other token: rebuilds read through `state_manager.get_state`
-for the embedded client token only after affinity passed, and room pushes and
-the fan-out to other attached apps carry registry entries, never client
-state. Nothing in it calls for `SessionToken.SYSTEM`, and normal use logs no
-unauthorized state access under `warn` and is refused nothing under
-`enforce` (`test_data_plane.py::test_a_browser_session_tab_is_served_without_unauthorized_state_access`,
+connect). A fresh tab presents no client token and is handed a session-bound
+`<nonce>.<signature>` token by `new_token` before the handshake, which is why
+the token grammar admits that 65-character dotted form (`tokens.py`). Under
+`enforce`, a token the session does not own is replaced the same way, so the
+client token a channel session carries is always one its socket's session
+owns, and the affinity check extends that to every figure token. `warn` is the
+compatibility mode: a tab that presents a token its session does not own (one
+from before sessions, say) keeps it, and Reflex logs the unauthorized access
+when it links the socket instead of refusing it. The data plane never reads
+client state for any other token: rebuilds read through
+`state_manager.get_state` for the embedded client token only after affinity
+passed, and room pushes and the fan-out to other attached apps carry registry
+entries, never client state. Nothing in it calls for `SessionToken.SYSTEM`,
+and normal use logs no unauthorized state access under `warn` and is refused
+nothing under `enforce`
+(`test_data_plane.py::test_a_browser_session_tab_is_served_without_unauthorized_state_access`,
 `::test_enforce_links_a_tab_presenting_another_sessions_token_to_its_own`,
 and both modes in `test_channel_browser.py`).
 

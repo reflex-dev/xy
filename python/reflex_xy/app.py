@@ -74,10 +74,10 @@ def _live_planes() -> list[XYChannel]:
 def setup(app: Any) -> XYChannel:
     """Attach the xy data plane to a Reflex app (idempotent *per app*).
 
-    The plane is a Reflex channel on the app's own event websocket. Reflex's
-    `register_channel` refuses an app that cannot carry one — state disabled,
-    or a non-WebSocket transport — so a misconfiguration fails here at startup
-    rather than as a blank chart in the browser.
+    The plane is a Reflex channel on the app's own event websocket. Where the
+    app cannot carry one (state disabled, or a non-WebSocket transport),
+    Reflex's `register_channel` skips it with a startup warning naming the fix,
+    and live charts stay empty while the rest of the app keeps serving.
 
     Idempotency is keyed on the app itself, which matters once more than one
     App exists in a process: keying on "the most recent app" instead would hand

@@ -56,8 +56,9 @@ For fixed data that still needs kernel round-trips, create
 `token = reflex_xy.inline(chart)` at module scope and mount it with
 `reflex_xy.chart(token)`. That `inline()` token is live, as is an
 `@reflex_xy.figure` var, so both require the Reflex backend and its existing
-event websocket, which carries the chart data as a Reflex channel. The adapter
-does not create a second service or websocket endpoint.
+event websocket, which carries the chart data as a Reflex channel. Static
+`reflex_xy.chart(chart)` mounts never open that channel. The adapter does not
+create a second service or websocket endpoint.
 
 Account for the application's own script, style, worker, asset, and websocket
 directives when writing a host CSP. XY's lack of a CDN dependency does not make
