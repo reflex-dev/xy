@@ -102,8 +102,8 @@ from `xy.channel`) for HTTP/export hosts; the data plane does not use it.
   up with a second socket or none at all.
 - **One websocket per tab** stays the invariant, now structurally rather than
   by option-matching: the chart never constructs a connection. If a chart page
-  somehow loads without state enabled there is no socket at all — but
-  figure tokens come from state, so that page has no charts either.
+  somehow loads without state enabled there is no socket at all, so its live
+  charts stay empty (§2); static charts (§3.4) never needed one.
 
 ## 2. Transport: the `/_xy` channel
 
@@ -404,10 +404,12 @@ connect). A fresh tab presents no client token and is handed a session-bound
 the token grammar admits that 65-character dotted form (`tokens.py`). Under
 `enforce`, a token the session does not own is replaced the same way, so the
 client token a channel session carries is always one its socket's session
-owns, and the affinity check extends that to every figure token. `warn` is the
-compatibility mode: a tab that presents a token its session does not own (one
-from before sessions, say) keeps it, and Reflex logs the unauthorized access
-when it links the socket instead of refusing it. The data plane never reads
+owns, and the affinity check extends that to every state-derived figure token
+(`inline()` and `register()` tokens carry no client identity and stay shared
+by design, §3.4). `warn` is the compatibility mode: a tab that presents a
+token its session does not own (one from before sessions, say) keeps it, and
+Reflex logs the unauthorized access when it links the socket instead of
+refusing it. The data plane never reads
 client state for any other token: rebuilds read through
 `state_manager.get_state` for the embedded client token only after affinity
 passed, and room pushes and the fan-out to other attached apps carry registry
