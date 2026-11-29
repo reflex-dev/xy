@@ -379,9 +379,27 @@ The connection's `?token=` (the Reflex client token) is resolved by Reflex
 and read off the channel session when it opens. A state token embeds the client token it was minted for,
 and `sub`/`msg` refuse a figure whose embedded client token differs from the
 connection's (`err: figure belongs to another session`). Tokens carry
-nothing their own client doesn't already know. When Reflex grows real
-connection auth, it lands on this same connection and the data plane
-inherits it (§1).
+nothing their own client doesn't already know.
+
+Reflex's signed browser sessions land on this same connection, as §1
+promised, and the data plane inherits them without code of its own. Outside
+`REFLEX_SESSION_TOKEN_MODE=off`, the transport binds every socket to a browser
+session (the HttpOnly cookie from `POST /_reflex/session`, or one it issues on
+connect) and links it only to a client token that session authorizes: a fresh
+tab presents none and is handed a session-bound `<nonce>.<signature>` token by
+`new_token` before the handshake, and under `enforce` a token the session does
+not own is replaced the same way. The client token a channel session carries
+is therefore always one its socket's session owns, and the affinity check
+extends that to every figure token, which is why the token grammar admits the
+65-character dotted form (`tokens.py`). The data plane never reads client
+state for any other token: rebuilds read through `state_manager.get_state`
+for the embedded client token only after affinity passed, and room pushes and
+the fan-out to other attached apps carry registry entries, never client
+state. Nothing in it calls for `SessionToken.SYSTEM`, and normal use logs no
+unauthorized state access under `warn` and is refused nothing under
+`enforce` (`test_data_plane.py::test_a_browser_session_tab_is_served_without_unauthorized_state_access`,
+`::test_enforce_links_a_tab_presenting_another_sessions_token_to_its_own`,
+and both modes in `test_channel_browser.py`).
 
 One deliberate consequence of rebuild-from-state: subscribing to a
 never-registered token of your *own* session materializes a default-state

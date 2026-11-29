@@ -29,6 +29,7 @@ import uvicorn
 from reflex.event_namespace import decode_channel_frame
 from reflex.istate.manager.memory import StateManagerMemory
 from reflex_base.registry import RegistrationContext
+from reflex_base.utils import console
 
 import reflex_xy
 import xy
@@ -42,6 +43,10 @@ from reflex_xy.tokens import build_data_token, build_plan_token, build_state_tok
 CLIENT_TOKEN = "11111111-2222-4333-8444-555566667777"
 OTHER_TOKEN = "99999999-8888-4777-8666-555544443333"
 
+# What the deprecation that `REFLEX_SESSION_TOKEN_MODE=warn` logs for client
+# state read without its session is about.
+UNAUTHORIZED_STATE_ACCESS = "State access without an authorized session"
+
 # Channel frames cap at this many attachments; the data plane's own guard is
 # the same number (data_plane._MAX_WIRE_ATTACHMENTS takes it from reflex).
 OVER_THE_CAP = 65
@@ -51,6 +56,18 @@ def make_figure(n: int = 64):
     xs = np.linspace(0.0, 1.0, n)
     ys = xs * 3.0
     return xy.scatter_chart(xy.scatter(xs, ys), width=640, height=400).figure()
+
+
+@pytest.fixture(autouse=True)
+def _sessionless_fixed_tokens(monkeypatch):
+    """Serve the fixed client tokens above without browser sessions.
+
+    Those tokens are chosen by the test rather than minted by Reflex for a
+    session, which only `REFLEX_SESSION_TOKEN_MODE=off` accepts as they are:
+    `warn` logs every one as unauthorized state access and `enforce` replaces
+    it. The tests that connect the way a browser does set the mode themselves.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", "off")
 
 
 def free_port() -> int:
@@ -97,9 +114,18 @@ class PlaneClient:
     arriving as `(metadata, attachments)`.
     """
 
-    def __init__(self, session: aiohttp.ClientSession, ws: aiohttp.ClientWebSocketResponse):
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        ws: aiohttp.ClientWebSocketResponse,
+        client_token: str = "",
+    ):
         self._session = session
         self._ws = ws
+        # The client token the backend linked this socket to: the one the
+        # query string presented, unless the backend announced another with
+        # `new_token` before the handshake, as it does for a token-less tab.
+        self.token = client_token
         self.connected = True
         self.payloads: asyncio.Queue = asyncio.Queue()
         self.messages: asyncio.Queue = asyncio.Queue()
@@ -142,6 +168,9 @@ class PlaneClient:
                     continue
                 if event == "_ping":
                     await self._ws.send_str(json.dumps(["_pong"]))
+                    continue
+                if event == "new_token":
+                    self.token = data
                     continue
                 if event == "_handshake":
                     self._handshaken.set()
@@ -233,7 +262,7 @@ async def connect_client(
         ws = await session.ws_connect(
             f"{base_url.replace('http', 'ws')}/_event?token={client_token}"
         )
-        client = PlaneClient(session, ws)
+        client = PlaneClient(session, ws, client_token)
         await client.open_session(connect_event)
         await client.open_plane()
     except BaseException:
@@ -1933,6 +1962,96 @@ def test_composite_rebuild_reads_session_state(_fresh_registry):
             payload, _ = await collector.next(collector.payloads)
             assert payload["spec"]["traces"][0]["n_points"] == 7
             await client.disconnect()
+
+    run(main())
+
+
+@pytest.mark.parametrize("mode", ["warn", "enforce"])
+def test_a_browser_session_tab_is_served_without_unauthorized_state_access(
+    _fresh_registry, monkeypatch, mode
+):
+    """A tab that connects the way a browser does is served in either mode.
+
+    A fresh tab presents no client token, so Reflex mints one bound to the
+    socket's browser session and announces it with `new_token` before the
+    handshake; the figure tokens the tab's state mints embed it. The data plane
+    reads client state only for the token its channel session carries, here
+    through the state bridge rebuilding the tab's columns, so the default
+    `warn` mode logs no unauthorized state access and `enforce` refuses none.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", mode)
+    unauthorized: list[str] = []
+    deprecate = console.deprecate
+
+    def recording_deprecate(*, feature_name: str, **kwargs: Any) -> None:
+        if feature_name == UNAUTHORIZED_STATE_ACCESS:
+            unauthorized.append(feature_name)
+        deprecate(feature_name=feature_name, **kwargs)
+
+    monkeypatch.setattr(console, "deprecate", recording_deprecate)
+    app = make_plane_app()
+
+    async def main():
+        async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
+            client = await connect_client(url, client_token="")
+            assert client.token, "the backend linked the tab without a client token"
+            composite = build_plan_token(plane_plan().digest, plane_data_token(client.token))
+            collector = Collector(client)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            payload, buffers = await collector.next(collector.payloads)
+            assert payload["fig"] == composite
+            assert payload["spec"]["traces"][0]["n_points"] == 24
+            assert buffers
+            await client.emit(
+                "msg",
+                {
+                    "fig": composite,
+                    "v": payload["version"],
+                    "mid": "m1",
+                    "m": {"type": "pick", "trace": 0, "index": 3, "seq": "pick:1"},
+                },
+            )
+            reply, _ = await collector.next(collector.messages)
+            assert reply["message"]["type"] == "pick_result"
+            await client.disconnect()
+
+    run(main())
+    assert not unauthorized
+
+
+def test_enforce_links_a_tab_presenting_another_sessions_token_to_its_own(
+    _fresh_registry, monkeypatch
+):
+    """Under `enforce`, a client token is only good with the session it is bound to.
+
+    A second browser session that presents the first tab's token, read off one
+    of its figure tokens say, is linked to a token of its own instead, so the
+    first tab's figures belong to another session as far as it is concerned.
+    The affinity check stays the data plane's own guard; the session binding is
+    what keeps the token behind it from being borrowed.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", "enforce")
+
+    async def main():
+        async with data_plane_server() as (url, _):
+            first = await connect_client(url, client_token="")
+            state_token = build_state_token(first.token, "root.some_state", "chart")
+            registry.publish(state_token, make_figure(8), broadcast=False)
+            second = await connect_client(url, client_token=first.token)
+            assert second.token and second.token != first.token
+            first_collector = Collector(first)
+            second_collector = Collector(second)
+
+            await first.emit("sub", {"fig": state_token, "mid": "m1"})
+            payload, _ = await first_collector.next(first_collector.payloads)
+            assert payload["fig"] == state_token
+
+            await second.emit("sub", {"fig": state_token, "mid": "m1"})
+            error, _ = await second_collector.next(second_collector.errors)
+            assert "another session" in error["error"]
+
+            await first.disconnect()
+            await second.disconnect()
 
     run(main())
 

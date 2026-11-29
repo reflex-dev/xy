@@ -16,6 +16,14 @@ def test_round_trip():
     assert parsed.var_name == "chart"
 
 
+def test_round_trip_with_a_session_bound_client_token():
+    """Under signed browser sessions Reflex mints `<nonce>.<signature>` tokens."""
+    client = "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"
+    parsed = parse_token(build_state_token(client, "root.sub_state", "chart"))
+    assert parsed is not None
+    assert parsed.client_token == client
+
+
 @pytest.mark.parametrize(
     "bad",
     [
