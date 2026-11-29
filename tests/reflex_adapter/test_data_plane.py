@@ -157,10 +157,10 @@ class PlaneClient:
         """Send one data plane message on the `/_xy` channel."""
         await self._ws.send_str(json.dumps([event, data, XY_PLANE]))
 
-    async def open_session(self) -> None:
+    async def open_session(self, connect_event: str = "_connect") -> None:
         # The backend opens a session only for a socket whose first frame is
         # `_connect`, as websocket.js sends on open; it carries no boot event.
-        await self._ws.send_str(json.dumps(["_connect", {}]))
+        await self._ws.send_str(json.dumps([connect_event, {}]))
         await self._await_setup(self._handshaken, "the handshake")
 
     async def open_plane(self) -> None:
@@ -218,11 +218,14 @@ class PlaneClient:
             raise AssertionError("the data plane reader failed") from self.reader_error
 
 
-async def connect_client(base_url: str, client_token: str = CLIENT_TOKEN) -> PlaneClient:
+async def connect_client(
+    base_url: str, client_token: str = CLIENT_TOKEN, *, connect_event: str = "_connect"
+) -> PlaneClient:
     """Connect the way XYChart.jsx does: the app socket, token in the query.
 
     A client that cannot finish setup is closed, session included, before the
-    failure propagates.
+    failure propagates. `connect_event` replaces the frame that opens the
+    session, for the tests of a socket the backend refuses.
     """
     session = aiohttp.ClientSession()
     client: Optional[PlaneClient] = None
@@ -231,7 +234,7 @@ async def connect_client(base_url: str, client_token: str = CLIENT_TOKEN) -> Pla
             f"{base_url.replace('http', 'ws')}/_event?token={client_token}"
         )
         client = PlaneClient(session, ws)
-        await client.open_session()
+        await client.open_session(connect_event)
         await client.open_plane()
     except BaseException:
         if client is None:
@@ -456,9 +459,10 @@ def test_interaction_serializes_with_view_push_per_figure(_fresh_registry, monke
 def test_a_refused_session_fails_setup_at_once_and_closes_it(monkeypatch):
     """A socket the backend refuses fails `connect_client` with the cause.
 
-    Without a client token the backend never links the socket and closes it
-    before the handshake. The setup waits must notice the reader stopping
-    rather than run out their timeout, and the session must not leak.
+    A socket whose first frame is not `_connect` never becomes a session: the
+    backend closes it before the handshake. The setup waits must notice the
+    reader stopping rather than run out their timeout, and the session must
+    not leak.
     """
     sessions: list[aiohttp.ClientSession] = []
     open_session = aiohttp.ClientSession
@@ -474,7 +478,7 @@ def test_a_refused_session_fails_setup_at_once_and_closes_it(monkeypatch):
             loop = asyncio.get_running_loop()
             started = loop.time()
             with pytest.raises(AssertionError, match=r"closed the socket .* before the handshake"):
-                await connect_client(url, client_token="")
+                await connect_client(url, connect_event="_not_connect")
             assert loop.time() - started < 2.0
 
     run(main())
