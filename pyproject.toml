@@ -76,7 +76,7 @@ dev = [
     # and answers an upgrade request with 404, so the implementation is an
     # explicit dev dependency rather than something inherited from a transport
     # package.
-    "aiohttp>=3.14.3",
+    "aiohttp>=3.14.4",
     "uvicorn>=0.23",
     "websockets>=12",
     # Drives a real browser at a real Reflex app in
@@ -87,6 +87,10 @@ dev = [
     # out, the test silently skips and nothing verifies the transport.
     # Pinned with docs/app so one `playwright install` serves both.
     "playwright==1.61.0",
+    # pandas datetime plotting is an optional *input* path through xy.pyplot,
+    # never a runtime dependency: the pandas regression tests and corpus case
+    # tests/pyplot/corpus/59_pandas_datetime_plot.py run where CI installs dev.
+    "pandas>=3",
     # Parses .binder/environment.yml in tests/test_binder_config.py so the
     # Binder contract is asserted on structure, not string transcription.
     "pyyaml>=6",

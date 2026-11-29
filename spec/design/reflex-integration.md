@@ -128,6 +128,18 @@ frame at a 4-byte-aligned offset — zero-copy into `Float32Array`s, and the
 client's `toSpans`/LOD paths already honor `byteOffset`. No JSON numbers for
 data, no base64, no custom framing (§29 preserved).
 
+**Unmount releases the view.** Each mount registers its view in the
+`window.__xy_views` debug/e2e registry under the element `id`, falling back to
+the live mount id (`m<n>`) or `src:<url>` for anonymous mounts. The key is
+captured once when the mount's effect runs and reused verbatim at cleanup:
+React detaches DOM refs (object refs nulled, callback refs called with `null`)
+*before* passive effect cleanup, so re-reading the wrapper ref at teardown
+would fall back to the mount id and leave the destroyed, id-keyed view behind
+(issue #548). Cleanup deletes the entry only while it still holds that
+mount's view, so a newer mount reusing the id is never evicted. The browser
+smoke settles the registry before the cond toggle, then requires exact counts
+both ways with the board released.
+
 **Attachment cap.** A channel frame declares its attachment count in the
 header, and Reflex refuses to encode or decode more than
 `MAX_MESSAGE_BUFFERS` (64) of them — an oversized payload would not be

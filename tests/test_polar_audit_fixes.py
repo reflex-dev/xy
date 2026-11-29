@@ -570,8 +570,11 @@ def test_a_dpr_change_rescales_the_buffers_baked_in_device_pixels() -> None:
     # Widths ride component 2 of the style row; radii are their own buffer.
     assert "for (let i = 2; i < style.length; i += 4) style[i] *= factor;" in CHARTVIEW
     assert "g._cpuRadius = values;" in CHARTVIEW
-    # Run before the layout/paint of the same frame.
-    assert "this._rescaleDprBakedBuffers();\n    this._layout();" in CHARTVIEW
+    # Run before the layout/paint of the same frame. `_resize` delegates the
+    # layout to `_applyLayout` (shared with the first connected frame of a
+    # chart built detached), which lays out before anything else.
+    assert "this._rescaleDprBakedBuffers();\n    this._applyLayout();" in CHARTVIEW
+    assert "_applyLayout() {\n    this._layout();" in CHARTVIEW
 
 
 def test_the_dpr_rescale_defers_to_the_append_rebuild_on_a_short_mirror() -> None:
@@ -657,8 +660,11 @@ def test_hiding_angular_labels_keeps_the_legend_gutter() -> None:
     _cw, _ch, _cc, cart_plot = _svg.layout(cart_spec)
     assert plot["x"] < cart_plot["x"]
 
-    # The client tracks the same flag rather than returning early.
-    assert 'const labelsHidden = this._axisTickLabelStrategy(xAxisSpec) === "none";' in CHARTVIEW
+    # The client tracks the same flag rather than returning early, and reads it
+    # from the same visibility helper every cartesian gutter uses, so `"off"`
+    # and a transparent tick paint reclaim the inset too
+    # (`test_polar_asks_the_same_question_about_its_text`).
+    assert "const labelsHidden = !this._axisTickLabelsVisible(xAxisSpec);" in CHARTVIEW
     assert "labelsHidden ? 0 : this._polarLabelRoom(xAxisSpec)" in CHARTVIEW
 
 
