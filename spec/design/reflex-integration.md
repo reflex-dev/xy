@@ -16,7 +16,9 @@ same performance contract as the notebook path: screen-bounded binary wire
 > Two properties are deliberate. It is **unpublishable**: PyPI refuses a direct
 > reference, so a release cut from this tree fails at upload rather than
 > shipping a version specifier that would install a Reflex where every chart
-> stays blank. And it is a **commit, not the branch**: the lockfiles only bind
+> stays blank. (The wheel and sdist verifiers, `scripts/artifact_metadata.py`,
+> accept exactly such a full-commit reference meanwhile, so CI still checks
+> every other dependency line of the built artifacts.) And it is a **commit, not the branch**: the lockfiles only bind
 > `uv sync --locked`, so a branch ref would let a bare `pip install xy[reflex]`
 > or any `uv lock` regeneration pull framework code nobody reviewed. The same
 > commit is pinned by `docs/app/pyproject.toml`'s four Reflex requirements — uv

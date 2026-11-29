@@ -960,8 +960,11 @@ Before merging a release pull request:
   the documented native-core error. Wheel
   `METADATA` must keep `Name: xy`, `Requires-Python: >=3.11`,
   `anywidget>=0.9`, and `numpy>=1.24` as base requirements, plus
-  `matplotlib>=3.11,<3.12` and `reflex>=0.9.6` guarded by their respective
-  `matplotlib` and `reflex` extras. The wheel
+  `matplotlib>=3.11,<3.12` and the Reflex requirement guarded by their
+  respective `matplotlib` and `reflex` extras. The Reflex requirement is
+  `reflex>=<floor>` once Reflex releases channels; until then it is a direct
+  reference to one full commit of reflex-dev/reflex#6932, which no release can
+  upload (`spec/design/reflex-integration.md`, Status). The wheel
   must contain `reflex_xy` and `XYChart.jsx`, and `RECORD` must list every
   archive file exactly once with matching `sha256` and size fields. Wheels
   and the sdist remain distribution/build-input-only: docs, tests, benchmarks,
