@@ -6,8 +6,9 @@ its own, the app's single websocket carries the chart's binary columns, the
 WebGL view paints from them, a state-backed chart loads under the client token
 Reflex mints for the tab's browser session, and React unmounting a chart drops
 its view from the `window.__xy_views` registry. It runs under both session
-modes that bind client tokens to the browser session: the default `warn`, where
-no unauthorized state access may be logged, and `enforce`, where it would fail.
+modes that bind client tokens to the browser session: `warn`, where no
+unauthorized state access may be logged, and the default `enforce`, where it
+would fail.
 """
 
 from __future__ import annotations

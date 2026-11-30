@@ -1976,8 +1976,8 @@ def test_a_browser_session_tab_is_served_without_unauthorized_state_access(
     socket's browser session and announces it with `new_token` before the
     handshake; the figure tokens the tab's state mints embed it. The data plane
     reads client state only for the token its channel session carries, here
-    through the state bridge rebuilding the tab's columns, so the default
-    `warn` mode logs no unauthorized state access and `enforce` refuses none.
+    through the state bridge rebuilding the tab's columns, so `warn` logs no
+    unauthorized state access and `enforce`, the default, refuses none.
     """
     monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", mode)
     unauthorized: list[str] = []

@@ -402,11 +402,12 @@ session (the HttpOnly cookie from `POST /_reflex/session`, or one it issues on
 connect). A fresh tab presents no client token and is handed a session-bound
 `<nonce>.<signature>` token by `new_token` before the handshake, which is why
 the token grammar admits that 65-character dotted form (`tokens.py`). Under
-`enforce`, a token the session does not own is replaced the same way, so the
-client token a channel session carries is always one its socket's session
-owns, and the affinity check extends that to every state-derived figure token
+`enforce`, Reflex's default, a token the session does not own is replaced the
+same way, so the client token a channel session carries is always one its
+socket's session owns, and the affinity check extends that to every
+state-derived figure token
 (`inline()` and `register()` tokens carry no client identity and stay shared
-by design, §3.4). `warn` is the compatibility mode: a tab that presents a
+by design, §3.4). `warn` is Reflex's escape hatch: a tab that presents a
 token its session does not own (one from before sessions, say) keeps it, and
 Reflex logs the unauthorized access when it links the socket instead of
 refusing it. The data plane never reads
