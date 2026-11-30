@@ -1,0 +1,1 @@
+`reflex_xy`: `@reflex_xy.figure` and `@reflex_xy.data` vars work with the session-bound client tokens of newer Reflex (`<nonce>.<tag>`); previously building the chart token raised `ValueError` and broke hydration of the page.
