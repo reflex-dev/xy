@@ -180,3 +180,24 @@ return {error:null};
     )
     assert out["error"] == "protocol mismatch"
     assert "client speaks 15, kernel sent 14" in out["text"]
+
+
+def test_own_geometry_probe_does_not_scan_line_points(tmp_path):
+    chart = xy.chart(
+        xy.heatmap([[1, 2], [3, 4]], x=[0, 1], y=[0, 1]),
+        xy.line([0, 4, 8], [0, 4, 8]),
+        xy.tooltip(mode="x"),
+    )
+    out = probe(
+        chart,
+        """
+let lineScans=0;
+const original=v._nearestCpuIndex.bind(v);
+v._nearestCpuIndex=(g,x)=>{ if(g.trace.kind==='line')lineScans++;return original(g,x); };
+const [px,py]=v._projectDataPoint('x','y',7,3);
+v._ownHoverHitAt(px-v.plot.x,py-v.plot.y);
+return {lineScans};
+""",
+        tmp_path,
+    )
+    assert out["lineScans"] == 0

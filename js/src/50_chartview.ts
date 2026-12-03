@@ -9711,8 +9711,7 @@ export class ChartView {
     if (!this.gpuTraces.some((g) => !g._legendHidden && this._ownHoverTrace(g))) return null;
     const pick = this._pickAt(cssX, cssY);
     if (pick && this._ownHoverTrace(pick.g)) return pick;
-    const hover = this._hoverAt(cssX, cssY);
-    return hover && this._ownHoverTrace(hover.g) ? hover : null;
+    return this._hoverAt(cssX, cssY, true);
   }
 
   _bandTarget(g, dim, cssX, cssY) {
@@ -9955,11 +9954,12 @@ export class ChartView {
     return best;
   }
 
-  _hoverAt(cssX, cssY) {
+  _hoverAt(cssX, cssY, ownGeometryOnly = false) {
     const maxPx = 12;
     let best = null;
     const polarGeom = this._polarGeometry();
     for (const g of this.gpuTraces) {
+      if (ownGeometryOnly && !this._ownHoverTrace(g)) continue;
       if (g.tier === "density") continue;
       // A legend-hidden series draws nothing, so it must not answer hover
       // either (interaction spec §10) — before this guard every CPU-hover

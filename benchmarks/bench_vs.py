@@ -60,6 +60,7 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable
+from multiprocessing.connection import wait as wait_for_process
 from pathlib import Path
 from typing import Any
 
@@ -245,35 +246,30 @@ def _measurement_worker(send, factory, x, y, n, capture_artifact, chromium) -> N
 
 
 def _stop_process_tree(process) -> None:
-    """Terminate a worker and renderer descendants, escalating to SIGKILL.
+    """Stop the owned worker group before reaping its leader.
 
-    The worker's process group exists only once it has run ``os.setsid()``. A
-    deadline can expire before that (a slow fork on a loaded host), and then
-    ``killpg`` finds no group; signal the worker itself instead, which has no
-    descendants yet, rather than leaving it to run out its measurement.
+    ``is_alive``, ``exitcode`` and ``join`` can reap an exited worker. Until
+    group cleanup finishes, wait only on its sentinel: an unreaped leader pins
+    the numeric PID/PGID, so the final sweep cannot hit a recycled group.
+    The caller owns this child and must not poll/reap it before this function.
     """
-    if not process.is_alive():
-        process.join()
+    if process._popen is None or process._popen.returncode is not None:
+        # Already reaped: its numeric identity is no longer safe to signal.
         return
-    grouped = True
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except OSError:  # includes ProcessLookupError: no group yet
-        grouped = False
-        process.terminate()
-    process.join(timeout=0.25)
-    if process.is_alive():
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
-        process.join()
-    elif not grouped:
-        # ESRCH proved only that no group existed at that instant: the worker
-        # can reach setsid() before terminate() lands, start a renderer, and
-        # exit within the join. Sweep the group once more for such survivors.
-        with contextlib.suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        # The worker may not have called setsid yet. Signal its pinned PID,
+        # then sweep again before join in case a late setsid made a group.
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.pid, signal.SIGTERM)
+    wait_for_process([process.sentinel], timeout=0.25)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.pid, signal.SIGKILL)
+    process.join()
 
 
 def _run_measurement_process(
@@ -304,7 +300,8 @@ def _run_measurement_process(
             try:
                 result = receive.recv()
             except EOFError:
-                result = {"status": f"failed(worker exited with code {process.exitcode})"}
+                _stop_process_tree(process)
+                return {"status": f"failed(worker exited with code {process.exitcode})"}
             _stop_process_tree(process)
             return result
         _stop_process_tree(process)

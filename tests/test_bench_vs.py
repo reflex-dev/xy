@@ -143,3 +143,36 @@ def test_run_only_captures_browser_artifact_within_ttfr_cap(monkeypatch) -> None
     bench_vs.run([10, 100], 45, libraries=["fake"], ttfr=True, ttfr_max_n=10)
 
     assert artifact_sizes == [(10, True), (100, False)]
+
+
+def test_group_cleanup_precedes_reaping_even_after_late_setsid(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+    worker = SimpleNamespace(pid=1234, sentinel=99, _popen=SimpleNamespace(returncode=None))
+
+    def join():
+        events.append("join")
+        worker._popen.returncode = 0
+
+    worker.join = join
+
+    def killpg(pid, sig):
+        assert worker._popen.returncode is None, "group identity was already reaped"
+        events.append(("group", sig))
+        if sig == signal.SIGTERM:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(bench_vs.os, "killpg", killpg)
+    monkeypatch.setattr(bench_vs.os, "kill", lambda pid, sig: events.append(("pid", sig)))
+    monkeypatch.setattr(bench_vs, "wait_for_process", lambda handles, timeout: [worker.sentinel])
+    bench_vs._stop_process_tree(worker)
+    assert events == [
+        ("group", signal.SIGTERM),
+        ("pid", signal.SIGTERM),
+        ("group", signal.SIGKILL),
+        "join",
+    ]
+    events.clear()
+    bench_vs._stop_process_tree(worker)
+    assert events == []  # a reaped PID is never used for signalling

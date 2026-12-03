@@ -407,9 +407,12 @@ The hover tooltip is anchored in data space, not at the cursor
 of a mark. Unset, `line_chart` and `area_chart` resolve to `mode="x"` (as
 Plotly's line charts use `"x unified"`) unless the tooltip has a custom
 `render`, which describes one hovered row, or the chart is polar, which has no
-band axis; every other chart resolves to `"nearest"`. An explicit mode always wins. The resolution happens at build
-(`_default_tooltip_mode`, `components.py`), so a line chart with no tooltip
-child still ships `tooltip: {"mode": "x"}`. `mode="x"` (and `mode="y"`) trades that for Recharts'
+band axis; every other chart resolves to `"nearest"`. An explicit mode always
+wins. The resolution happens at build (`_default_tooltip_mode`,
+`components.py`), so a line chart with no tooltip child still ships
+`tooltip: {"mode": "x"}`.
+
+`mode="x"` (and `mode="y"`) trades the nearest-point hit target for Recharts'
 axis tooltip and Plotly's `hovermode="x unified"`: only the pointer's
 coordinate along the band axis picks the data, the perpendicular coordinate
 is ignored entirely, and the whole plot height (width) is the hit target.
@@ -449,7 +452,9 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   get no active dot: the bar is the mark. Density tiers, rectangles,
   ribbons, funnels, heatmaps and segments keep their own hover geometry and
   never join a band. An ordinary hit on one of these marks takes precedence
-  in a mixed chart; elsewhere the eligible series still form a band.
+  in a mixed chart; elsewhere the eligible series still form a band. The
+  preliminary CPU hit test inspects only the excluded geometry, without
+  scanning ordinary series' retained points.
   Legend-hidden series are out (§10). Polar charts have
   no band axis and fall back to nearest.
 - The tooltip shows the band coordinate as its title (or the authored
