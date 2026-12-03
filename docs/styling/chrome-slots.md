@@ -233,7 +233,8 @@ portable file.
 ## One tooltip, three styling approaches
 
 All three examples target the tooltip container. The same mechanisms also
-target `tooltip_title`, `tooltip_row`, `tooltip_label`, and `tooltip_value`.
+target `tooltip_title`, `tooltip_row`, `tooltip_label`, `tooltip_value`, and
+the unified-hover `tooltip_swatch`.
 Choose based on where the style originates; do not combine them unless you
 intentionally want normal CSS cascade precedence.
 
@@ -359,8 +360,8 @@ apply it with. Rather than leave that to be discovered, it is a contract:
 | --- | --- | --- | --- |
 | mark / axis `style=` | yes | yes | yes |
 | chart-level `style=` (design tokens) | yes | yes | yes |
-| `styles={slot: {...}}` | yes, all 48 slots | text subset, 9 slots | text subset, 9 slots |
-| `class_names={slot: "..."}` | yes, all 48 slots | dropped | dropped |
+| `styles={slot: {...}}` | yes, all 49 slots | text subset, 9 slots | text subset, 9 slots |
+| `class_names={slot: "..."}` | yes, all 49 slots | dropped | dropped |
 | `custom_css=` | yes | raises | raises |
 | `xy.legend(style=...)` | yes | 6 keys | 6 keys |
 | `xy.colorbar(style=...)` | yes | dropped | dropped |

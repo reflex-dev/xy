@@ -969,7 +969,7 @@ Object.assign(ChartView.prototype, {
   _positionUnifiedSpike(pos) {
     const state = this._unified;
     if (!state) return;
-    const line = state.dim === "x" ? this.crosshairX : this.crosshairY;
+    const line = this._unifiedSpikeLine(state.dim);
     if (!line) return;
     line.style.display = "block";
     if (state.dim === "x") {
@@ -981,6 +981,34 @@ Object.assign(ChartView.prototype, {
       line.style.top = pos.ly + "px";
       line.style.width = this.plot.w + "px";
     }
+  },
+
+  // Every hover reference (unified hits, the closest target, the cached row)
+  // names a trace in the current `gpuTraces`. A payload swap or GL rebuild
+  // replaces those traces, and drawing a highlight through a retired one reads
+  // freed buffers, so the readout is dropped and the next pointer move
+  // rebuilds it against the new data (§16: never show a dead index's values).
+  // `retired`, when given, narrows the drop to a hover that references one of
+  // those traces (an append that rebuilt one trace keeps a hover elsewhere).
+  _dropHoverForRebuild(retired = null) {
+    const active = !!this._unified || !!this._hoverTarget || this._hoverId >= 0;
+    if (!active) return;
+    if (retired) {
+      const held = this._unified ? this._unified.hits : [this._hoverTarget];
+      if (!held.some((hit) => hit && retired.includes(hit.g))) return;
+    }
+    this._hideTooltip();
+    this._hoverId = -1;
+    this._hoverTarget = null;
+    this._lastRow = null;
+    this._pickSeq = (this._pickSeq || 0) + 1;
+  },
+
+  // The hover-dimension crosshair line, created on first use so a chart whose
+  // interaction spec turns unified hover on after mount still gets its spike.
+  _unifiedSpikeLine(dim) {
+    if (!this.crosshairX) this._createCrosshairLines();
+    return dim === "x" ? this.crosshairX : this.crosshairY;
   },
 
   _hideUnifiedSpike() {

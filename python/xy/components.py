@@ -356,7 +356,6 @@ class Interaction(Component):
     select: Optional[bool] = None
     brush: Optional[bool] = None
     crosshair: Optional[bool] = None
-    hover_mode: Optional[HoverMode] = None
     navigation: Optional[bool] = None
     pan: Optional[bool] = None
     pan_axes: Optional[tuple[str, ...]] = None
@@ -372,6 +371,8 @@ class Interaction(Component):
     link_group: Optional[str] = None
     link_axes: Optional[tuple[str, ...]] = None
     history: Optional[bool] = None
+    # Appended, not grouped with `crosshair`: fields keep their positional order.
+    hover_mode: Optional[HoverMode] = None
 
 
 @dataclass(frozen=True)
@@ -3519,10 +3520,12 @@ def interaction_config(
         hover_mode: How hover finds what to report, named after Plotly's
             ``hovermode``. ``"closest"`` (the default) reports the mark under
             the cursor. ``"x unified"`` snaps to the nearest x anywhere over
-            the plot and lists every series' value at that x in one tooltip,
-            with a vertical spike line; ``"y unified"`` is the same along y.
-            Series whose point at that position is more than 20 px away are
-            left out. Polar charts keep closest-point hover.
+            the plot and lists each eligible series' value at that x in one
+            tooltip, with a vertical spike line; ``"y unified"`` is the same
+            along y. Line, scatter, area, and bar/column series are eligible;
+            one whose point at that position is more than 20 px away is left
+            out. Where no series is eligible, and on polar charts, hover
+            stays closest-point.
         navigation: Whether pointer drag and wheel gestures pan or zoom the chart.
         pan: Whether plain-drag pan is enabled. ``False`` ignores plain-drag
             pan gestures and contains every zoom-enabled axis to its home

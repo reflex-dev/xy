@@ -11,7 +11,7 @@ mode is unchanged.
 
 from __future__ import annotations
 
-import json
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -347,16 +347,47 @@ def test_y_unified_is_the_transpose(tmp_path: Path) -> None:
     assert result == {key: True for key in result}, result
 
 
-def test_polar_keeps_closest_hover() -> None:
-    chart = xy.polar_chart(xy.line([0.0, 1.0, 2.0], [1.0, 2.0, 3.0]), hover_mode="x unified")
-    spec = chart.figure()._interaction_spec()
-    # The setting rides the wire unchanged; the client resolves polar to
-    # closest (52_tooltip.ts `_hoverMode`), so pin that branch textually.
-    assert spec["hover_mode"] == "x unified"
-    source = (Path(__file__).resolve().parents[1] / "js" / "src" / "52_tooltip.ts").read_text()
-    assert 'if (this.spec?.coords === "polar") return HOVER_CLOSEST;' in source
-    assert 'const HOVER_CLOSEST = "closest";' in source
-    assert json.dumps(spec)  # wire-serializable
+_POLAR_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    // Hover right on the r=2 point at theta=1: closest-point readout, no
+    // unified heading, swatches, or spike.
+    const [px, py] = view._projectDataPoint("x", "y", 1.0, 2.0);
+    move(px - view.plot.x, py - view.plot.y);
+    const closestReadout = shown() && view._unified == null
+      && !view.tooltip.querySelector('[data-xy-slot="tooltip_swatch"]');
+    const noSpike = spike() === null;
+    const resolvedClosest = view._hoverMode() === "closest";
+    document.body.setAttribute("data-xy-polar-probe", JSON.stringify({
+      closestReadout, noSpike, resolvedClosest,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-polar-probe"
+)
+
+
+def test_polar_keeps_closest_hover(tmp_path: Path) -> None:
+    chart = xy.polar_chart(
+        xy.scatter([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], size=8),
+        width=480,
+        height=480,
+        hover_mode="x unified",
+    )
+    # The setting rides the wire unchanged; the client resolves polar to closest.
+    assert chart.figure()._interaction_spec()["hover_mode"] == "x unified"
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _POLAR_PROBE),
+        "data-xy-polar-probe",
+        label="polar unified fallback probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+def test_interaction_field_is_appended_for_positional_callers() -> None:
+    names = [f.name for f in dataclasses.fields(xy.Interaction)]
+    assert names[-1] == "hover_mode"
+    assert names.index("crosshair") + 1 == names.index("navigation")
 
 
 _FILTERED_PROBE = (
@@ -463,5 +494,99 @@ def test_keyboard_readout_replaces_unified_state(tmp_path: Path) -> None:
         .replace(_RENDER_CALL, _KEYBOARD_PROBE),
         "data-xy-keyboard-probe",
         label="unified hover keyboard probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_REBUILD_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    move(pxOf(3), 4);
+    const before = !!view._unified && shown();
+    // A full payload swap retires every trace the readout points at.
+    const swapped = view.updatePayload(view.spec, view._payload);
+    const dropped = view._unified === null && view._hoverTarget === null && !shown()
+      && spike().style.display === "none";
+    view._destroyTransitionOldTraces();
+    let drawOk = true;
+    try { view._drawNow(); } catch (err) { drawOk = false; }
+    move(pxOf(2), 4);
+    const rebuilt = !!view._unified && text()[0] === "Wed"
+      && view._unified.hits.every((h) => view.gpuTraces.includes(h.g));
+    document.body.setAttribute("data-xy-rebuild-probe", JSON.stringify({
+      before, swapped, dropped, drawOk, rebuilt,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-rebuild-probe"
+)
+
+
+def test_payload_swap_drops_unified_hover(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _weekly(mark=xy.scatter, chart=xy.scatter_chart, hover_mode="x unified")
+        .to_html()
+        .replace(_RENDER_CALL, _REBUILD_PROBE),
+        "data-xy-rebuild-probe",
+        label="unified hover payload swap probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_FALLBACK_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    move(pxOf(3), 4);
+    const unified = !!view._unified;
+    // Nothing eligible answers (every series legend-hidden): the readout
+    // falls through, and its point highlights must be repainted away.
+    for (const g of view.gpuTraces) g._legendHidden = true;
+    let repaints = 0;
+    const real = view._drawKeepPick.bind(view);
+    view._drawKeepPick = () => { repaints += 1; real(); };
+    move(pxOf(3), 8);
+    const cleared = view._unified === null && !shown() && repaints >= 1;
+    document.body.setAttribute("data-xy-fallback-probe", JSON.stringify({
+      unified, cleared,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-fallback-probe"
+)
+
+
+def test_fallback_repaints_away_unified_highlights(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _weekly(mark=xy.scatter, chart=xy.scatter_chart, hover_mode="x unified")
+        .to_html()
+        .replace(_RENDER_CALL, _FALLBACK_PROBE),
+        "data-xy-fallback-probe",
+        label="unified hover fallback repaint probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_LATE_MODE_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    // Mounted closest (no crosshair lines), then switched to unified.
+    const noLinesAtMount = spike() === null;
+    view.interaction.hover_mode = "x unified";
+    move(pxOf(3), 4);
+    const spikeCreated = !!spike() && spike().style.display === "block";
+    document.body.setAttribute("data-xy-late-mode-probe", JSON.stringify({
+      noLinesAtMount, spikeCreated,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-late-mode-probe"
+)
+
+
+def test_spike_lines_are_created_on_first_unified_use(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _weekly().to_html().replace(_RENDER_CALL, _LATE_MODE_PROBE),
+        "data-xy-late-mode-probe",
+        label="unified hover late mode probe",
     )
     assert result == {key: True for key in result}, result

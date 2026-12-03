@@ -560,6 +560,7 @@ Object.assign(ChartView.prototype, {
       this._markBestLegendsDirty?.();
       return true;
     }
+    this._dropHoverForRebuild();
     this.gpuTraces = spec.traces.map((trace) => this._buildTrace(buffer, trace));
     // The legend DOM is unchanged on updatePayload, but every rendered mark
     // underneath it was replaced. Keep this pending through `_dataAnim`; the

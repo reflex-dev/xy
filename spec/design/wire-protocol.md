@@ -570,7 +570,12 @@ Two independent version constants:
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct
   first placement and merely forgoes later adaptive re-scoring. Ignoring it
-  cannot produce a structurally wrong first-paint scene.
+  cannot produce a structurally wrong first-paint scene. The interaction key
+  `hover_mode` (interaction spec §7.1) and the `pick` request's `silent` flag
+  likewise did **not** increment v14: a cached client ignores `hover_mode`
+  and draws the identical scene with closest-point hover (a missing
+  interaction, not a misrender), and only the client that knows
+  `hover_mode` ever sends `silent`, to a kernel from the same distribution.
 - **Transport frame.** `FRAME_MAGIC` `"XYBF"` with `FRAME_VERSION = 1`
   versions the binary envelope separately, so the transport and the renderer
   can evolve without coupling.

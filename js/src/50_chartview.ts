@@ -4959,6 +4959,7 @@ export class ChartView {
     // Build transactionally. A lost context or allocation failure midway
     // through a trace list must not strand the buffers/programs already made
     // for its prefix — shared-host recovery may retry this client in place.
+    this._dropHoverForRebuild?.();
     this.gpuTraces = [];
     try {
       for (const trace of this.spec.traces) {
@@ -9672,6 +9673,9 @@ export class ChartView {
       this._hideTooltip();
       this._hoverId = -1;
       this._hoverTarget = null;
+      // Repaint so the dropped readout's point highlights go with it; the
+      // `!hit` branch below no longer sees a hover to clear.
+      this._drawKeepPick();
     }
     const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     if (!hit) {

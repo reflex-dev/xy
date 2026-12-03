@@ -41,8 +41,9 @@ def browser_behavior_demo():
 
 `hover_mode` chooses what hover reports. The default, `"closest"`, reads the
 mark under the cursor. `"x unified"` snaps to the nearest x anywhere over the
-plot and lists every series' value there in one tooltip, with a spike line at
-that x; `"y unified"` does the same along y. See
+plot and lists the series that have a point there in one tooltip, with a spike
+line at that x; `"y unified"` does the same along y. Polar charts keep
+`"closest"`. See
 [Show Every Series at One X](/docs/xy/components/tooltips/#show-every-series-at-one-x).
 
 Standalone HTML keeps these local browser behaviors. It cannot invoke Python

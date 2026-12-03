@@ -26,11 +26,11 @@ not `False`. The client resolves each read through
 site's fallback; a present key is enabled only when it is exactly `true`.
 The fallback therefore *is* the default, and it differs per switch.
 
-The viewport keys that are not plain booleans — `default_drag_action` (a
-string), `pan_axes`/`zoom_axes`/`reset_axes` (axis-ID tuples), and
+The keys that are not plain booleans — `hover_mode` (a string, §7.1),
+`default_drag_action` (a string), `pan_axes`/`zoom_axes`/`reset_axes` (axis-ID tuples), and
 `zoom_limits` (an axis-keyed magnification map) — serialize verbatim when set
-and are absent otherwise; the client fills their defaults (all declared axes,
-`"auto"`, `(1.0, None)`). Python validates them at chart construction, so a
+and are absent otherwise; the client fills their defaults (`"closest"`, all
+declared axes, `"auto"`, `(1.0, None)`). Python validates them at chart construction, so a
 malformed policy fails before it reaches the wire (§2.1).
 
 `Chart` writes the interaction dict in three passes: chart-level keyword
@@ -44,7 +44,8 @@ together with `hover=False` yields `hover=True`.
 `python/xy/components.py:2437`. The boolean switches below are `Optional[bool]`
 and default to `None` (leave unset). "Default" is the client-side behavior when
 the switch is never set. The non-boolean viewport keys — `default_drag_action`,
-`pan_axes`, `zoom_axes`, `zoom_limits`, and `reset_axes` — are in §2.1.
+`pan_axes`, `zoom_axes`, `zoom_limits`, and `reset_axes` — are in §2.1. The
+table's one string-valued row, `hover_mode`, is specified in §7.1.
 
 | Switch | Default | Effect when disabled |
 | --- | --- | --- |

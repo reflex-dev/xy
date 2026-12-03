@@ -146,7 +146,9 @@ By default the tooltip reports the mark under the cursor, so comparing series
 means hovering each point in turn. Set `hover_mode="x unified"` (Plotly's
 `hovermode` spelling) and the cursor only has to be somewhere over the plot:
 it snaps to the nearest x, a vertical spike line marks it, and one tooltip
-lists every series' value there under the x value as its heading.
+lists each series that has a point there, under the x value as its heading.
+Plotly's per-series `"x"`/`"y"` modes are not available; passing either raises
+an error naming `"x unified"`/`"y unified"`.
 
 ~~~python demo exec
 import reflex_xy
@@ -171,17 +173,20 @@ def unified_hover_demo():
 - `"x unified"` snaps along x; `"y unified"` snaps along y and draws a
   horizontal spike. `"closest"` is the default.
 - Line, scatter, area, and bar/column series take part. A series whose nearest
-  point is more than 20 px from the snapped x is left out rather than reported
-  at the wrong x. Charts with no such series, and polar charts, keep
+  point is more than 20 px from the snapped position along the hover dimension
+  (x for `"x unified"`, y for `"y unified"`) is left out rather than reported
+  at the wrong coordinate. Charts with no such series, and polar charts, keep
   closest-point hover.
 - Each row shows a color chip (`tooltip_swatch` slot), the series name
   (`tooltip_label`), and its value (`tooltip_value`). `tooltip(format=...)`
-  and `labels=` keyed by `"x"`/`"y"` apply; `title=` and `fields=` templates
-  describe one hovered row and are not used by the unified readout.
+  keyed by `"x"`/`"y"` formats the heading and values, and `labels=` keyed by
+  `"x"`/`"y"` names unnamed series; `title=` and `fields=` templates describe
+  one hovered row and are not used by the unified readout.
 - The spike line is the crosshair line, so the `crosshair_x`/`crosshair_y`
   slots and the `--chart-crosshair` token style it.
 - The `xy:hover` event lists every reported series in `points`. Python
-  `on_hover` still fires once per hover, with the row nearest the cursor.
+  `on_hover` still fires once per hover, with the row that set the snapped
+  position (the one nearest the cursor along the hover dimension).
 
 The same setting is available as `xy.interaction_config(hover_mode=...)`.
 
@@ -263,7 +268,8 @@ each placeholder is replaced with the value from the hovered row.
 
 Pass `hover_mode="x unified"` to the chart, e.g.
 `xy.line_chart(..., hover_mode="x unified")`. The cursor snaps to the nearest x
-anywhere over the plot and one tooltip lists every series at that x.
+anywhere over the plot and one tooltip lists each series that has a point at
+that x.
 
 ### How do I disable tooltips on a chart?
 

@@ -148,16 +148,7 @@ Object.assign(ChartView.prototype, {
     // Unified hover (`hover_mode`) draws its spike line with the crosshair's
     // line, so it needs the elements even when the cursor crosshair is off.
     if (this._interactionFlag("crosshair") || this._hoverUnified()) {
-      this.crosshairX = document.createElement("div");
-      this.crosshairX.style.cssText =
-        "position:absolute;display:none;pointer-events:none;z-index:3;width:1px;";
-      this._applySlot(this.crosshairX, "crosshair_x");
-      this.root.appendChild(this.crosshairX);
-      this.crosshairY = document.createElement("div");
-      this.crosshairY.style.cssText =
-        "position:absolute;display:none;pointer-events:none;z-index:3;height:1px;";
-      this._applySlot(this.crosshairY, "crosshair_y");
-      this.root.appendChild(this.crosshairY);
+      this._createCrosshairLines();
     }
 
     const dataAt = (clientX, clientY) => {
@@ -615,6 +606,19 @@ Object.assign(ChartView.prototype, {
     this._a11yKeyboardReadout = { flat, total };
     this._showTooltip(hit, clientX, clientY);
     this._drawKeepPick();
+  },
+
+  _createCrosshairLines() {
+    this.crosshairX = document.createElement("div");
+    this.crosshairX.style.cssText =
+      "position:absolute;display:none;pointer-events:none;z-index:3;width:1px;";
+    this._applySlot(this.crosshairX, "crosshair_x");
+    this.root.appendChild(this.crosshairX);
+    this.crosshairY = document.createElement("div");
+    this.crosshairY.style.cssText =
+      "position:absolute;display:none;pointer-events:none;z-index:3;height:1px;";
+    this._applySlot(this.crosshairY, "crosshair_y");
+    this.root.appendChild(this.crosshairY);
   },
 
   _updateCrosshair(e) {

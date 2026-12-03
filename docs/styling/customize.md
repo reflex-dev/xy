@@ -672,8 +672,8 @@ beside it. Host-owned UI is not included in standalone XY exports.
 Tooltip fields must already be resident in a rendered data channel. Use named
 data columns for stable lookup, map them to readable display text with
 `labels=`, and format them with `format=`. Style the built-in container
-directly or target `tooltip_title`, `tooltip_row`, `tooltip_label`, and
-`tooltip_value` independently.
+directly or target `tooltip_title`, `tooltip_row`, `tooltip_label`,
+`tooltip_value`, and the unified-hover `tooltip_swatch` independently.
 
 ~~~python demo exec toggle preview-code id=customize-tooltip-demo
 data = {

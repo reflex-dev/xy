@@ -495,6 +495,7 @@ Object.assign(ChartView.prototype, {
         ? prevSpec.traces.find((t) => t.id === id)
         : null;
       if (this._appendTraceInPlace(this.gpuTraces[i], prevTs, prevSpec, ts, payload)) continue;
+      this._dropHoverForRebuild([this.gpuTraces[i]]);
       this._destroyTraceResources(this.gpuTraces[i], texSeen);
       this.gpuTraces[i] = this._buildTrace(payload, ts);
     }
