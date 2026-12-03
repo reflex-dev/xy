@@ -667,8 +667,9 @@ def test_browser_band_survives_context_loss_and_destroy() -> None:
   ext.loseContext(); await waitUntil(() => view._contextLossCount >= lc + 1, "loss");
   ext.restoreContext();
   await waitUntil(() => view._contextRestoreCount >= rc + 1 && view.canvas.dataset.xyCtx === "live", "restore");
-  const restored = { vaoReplaced: !!view._bandDotVao && view._bandDotVao !== vao, targets: (view._hoverTargets || []).length };
+  const restoredTargets = (view._hoverTargets || []).length;
   hover(x1 + 1, 8); view._drawNow();
+  const restored = { vaoReplaced: !!view._bandDotVao && view._bandDotVao !== vao, targets: restoredTargets };
   const after = { ...state(), glError: view.gl.getError() };
   view.destroy();
   done({ hadVao: !!vao, restored, after, vaoAfterDestroy: view._bandDotVao });
@@ -676,6 +677,7 @@ def test_browser_band_survives_context_loss_and_destroy() -> None:
         "band context loss",
     )
     assert payload["hadVao"] is True, payload
+    assert payload["restored"]["targets"] == 0, payload
     assert payload["restored"]["vaoReplaced"] is True, payload
     assert payload["after"]["shown"] is True and payload["after"]["glError"] == 0, payload
     assert payload["after"]["rows"] == ["a2", "b3"], payload
