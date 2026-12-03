@@ -54,7 +54,7 @@ table's one string-valued row, `hover_mode`, is specified in §7.1.
 | `select` | on | Suppresses the `xy:select` event and the `select_clear` message, removes the modebar Selection menu, and (with `brush`) disables shift-drag. |
 | `brush` | on | Same conjunction: `canBrush = brush && select` (`53_interaction.ts:115`) gates every selection drag and the modebar Selection menu. |
 | `crosshair` | off | The two guide elements are created only when the flag is true (or `hover_mode` is unified, which borrows one as its spike line, §7.1), at init (`53_interaction.ts`). Not togglable after mount. |
-| `hover_mode` | `"x unified"` for `line_chart`/`area_chart`, else `"closest"` | Not a boolean: `"closest"`, `"x unified"`, or `"y unified"` (Plotly's `hovermode` spelling). Unified modes are specified in §7.1. Validated at construction; Plotly's per-series `"x"`/`"y"` modes raise with a pointer to the unified spelling. Polar charts resolve to `"closest"` client-side. Not togglable after mount. |
+| `hover_mode` | `"x unified"` for `line_chart`/`area_chart` (unless the tooltip sets `title`, `fields`, or `render`), else `"closest"` | Not a boolean: `"closest"`, `"x unified"`, or `"y unified"` (Plotly's `hovermode` spelling). Unified modes are specified in §7.1. Validated at construction; Plotly's per-series `"x"`/`"y"` modes raise with a pointer to the unified spelling. Polar charts resolve to `"closest"` client-side. Not togglable after mount. |
 | `navigation` | on | Master gate on pointer-drag pan, wheel zoom, box-zoom drags, dblclick reset, and every modebar viewport control. Selection-mode double-click clear is a selection action and is unaffected. |
 | `pan` | on | Plain-drag pan is ignored, the modebar Pan button is not built, and every zoom-enabled axis is contained (§2.2). Requires `navigation`. Pans `pan_axes` (§2.1). |
 | `zoom` | on | Master zoom gate: wheel zoom, box zoom, and the zoom actions inside the modebar menu are all ignored. The same dropdown can remain for view history when `history` is on. Requires `navigation`. Zooms `zoom_axes` (§2.1). |
@@ -429,9 +429,13 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
 - **Snap.** Pass 1: every eligible series finds its row nearest the cursor
   along the hover dimension (in axis-coordinate space, so log axes snap by
   screen distance); the row nearest in pixels wins and fixes the hover
-  position. A candidate outside the plot rect (scrolled past an edge) cannot
-  win, so it never shadows another series' point inside the plot. There is no
-  distance cap on the winner — anywhere over the plot snaps. Pass 2: every series reports its row nearest that position, kept only
+  position. A candidate outside the plot along the hover dimension (scrolled
+  past the left or right edge under x unified) cannot win, so it never shadows
+  another series' point inside the plot. The check is one-dimensional on
+  purpose: a point above or below the visible y range still answers for its x,
+  as in Plotly, since the readout reports values at the snapped x rather than
+  marks on screen. There is no distance cap on the winner — anywhere over the
+  plot snaps. Pass 2: every series reports its row nearest that position, kept only
   within 20 CSS px of it (Plotly's default `hoverdistance`), so a series that
   ends early or samples elsewhere is not reported as if it were at that x.
   Rows hidden by a legend category filter never answer.

@@ -145,8 +145,8 @@ def tooltip_title_demo():
 Line and area charts use unified hover by default (`hover_mode="x unified"`,
 Plotly's `hovermode` spelling): the cursor only has to be somewhere over the
 plot. It snaps to the nearest x, a vertical spike line marks it, and one
-tooltip lists each series that has a point there, under the x value as its
-heading. Other charts report the mark under the cursor (`"closest"`); pass
+tooltip lists each series with a point within 20 px of that x, under the x
+value as its heading. Other charts report the mark under the cursor (`"closest"`); pass
 `hover_mode="x unified"` to opt them in, or `hover_mode="closest"` to opt a
 line or area chart out.
 Plotly's per-series `"x"`/`"y"` modes are not available; passing either raises

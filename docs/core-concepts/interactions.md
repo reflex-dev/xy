@@ -41,9 +41,9 @@ def browser_behavior_demo():
 
 `hover_mode` chooses what hover reports. `"closest"`, the default for most
 charts, reads the mark under the cursor. `"x unified"`, the default for line
-and area charts, snaps to the nearest x anywhere over the
-plot and lists the series that have a point there in one tooltip, with a spike
-line at that x; `"y unified"` does the same along y. Polar charts keep
+and area charts (unless their tooltip sets `title=`, `fields=`, or `render=`),
+snaps to the nearest x anywhere over the plot and lists the series with a
+point within 20 px of it in one tooltip, with a spike line at that x; `"y unified"` does the same along y. Polar charts keep
 `"closest"`. See
 [Show Every Series at One X](/docs/xy/components/tooltips/#show-every-series-at-one-x).
 

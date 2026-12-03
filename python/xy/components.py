@@ -3737,7 +3737,9 @@ class Chart(Component):
             crosshair: Whether plot-aligned hover guides are shown.
             hover_mode: ``"closest"``, ``"x unified"``, or ``"y unified"``;
                 see :func:`interaction_config`. Unset, line and area charts
-                use ``"x unified"`` and every other chart ``"closest"``.
+                use ``"x unified"`` unless their tooltip sets ``title``,
+                ``fields``, or ``render``; every other chart uses
+                ``"closest"``.
             navigation: Whether browser pan and zoom navigation is enabled.
             pan: Whether plain-drag panning is enabled.
             pan_axes: Declared axis IDs translated by pan gestures.
