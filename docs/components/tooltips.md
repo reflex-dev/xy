@@ -274,7 +274,8 @@ each placeholder is replaced with the value from the hovered row.
 
 ### How do I show all series values at the hovered x, like Plotly's unified hover?
 
-Line and area charts already do this by default. For other charts, pass
+Line and area charts already do this by default, unless their tooltip sets
+`title=`, `fields=`, or `render=`. For those, and for other charts, pass
 `hover_mode="x unified"`, e.g. `xy.scatter_chart(..., hover_mode="x unified")`.
 The cursor snaps to the nearest x anywhere over the plot and one tooltip lists
 each series whose nearest point is within 20 px of that x. Pass `hover_mode="closest"` to turn it
