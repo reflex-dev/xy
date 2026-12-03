@@ -749,3 +749,47 @@ def test_unified_readout_honors_source_column_labels_and_formats(tmp_path: Path)
         label="unified hover source-key probe",
     )
     assert result["lines"] == ["1", "Revenue1.2"], result
+
+
+_CLOSEST_CANONICAL_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const sent = [];
+    view.comm = { send: (m) => sent.push(m) };
+    const [px, py] = view._projectDataPoint("x", "y", 2, 20);
+    move(px - view.plot.x, py - view.plot.y);
+    const pick = sent.find((m) => m.type === "pick");
+    const before = text()[0];
+    // The kernel answers with the canonical row: the NaN row 0 was dropped
+    // from the shipped copy, so it is one past the shipped index.
+    view._onKernelMsg({ type: "pick_result", seq: pick.seq,
+      row: { trace: pick.trace, index: pick.index + 1, x: 2, y: 20 } }, []);
+    document.body.setAttribute("data-xy-closest-canonical-probe", JSON.stringify({
+      before, after: text()[0], shipped: pick.index,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-closest-canonical-probe"
+)
+
+
+def test_closest_exact_reply_keeps_the_hovered_rows_fields(tmp_path: Path) -> None:
+    # The kernel's canonical index can differ from the shipped one (NaN rows
+    # are dropped before shipping, §19). The reply answers the current hover,
+    # so a field resolved for the hovered row must not be re-read at the
+    # canonical index, which names a different shipped row.
+    data = {"day": [0, 1, 2, 3], "revenue": [float("nan"), 10.0, 20.0, 30.0]}
+    chart = xy.line_chart(
+        xy.line(x="day", y="revenue", data=data),
+        xy.tooltip(title="{revenue}"),
+        width=640,
+        height=360,
+        hover=True,
+    )
+    assert _mode(chart) is None
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _CLOSEST_CANONICAL_PROBE),
+        "data-xy-closest-canonical-probe",
+        label="closest canonical-index probe",
+    )
+    assert result == {"before": "20", "after": "20", "shipped": 1}, result

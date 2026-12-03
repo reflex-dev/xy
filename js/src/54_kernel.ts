@@ -882,8 +882,14 @@ Object.assign(ChartView.prototype, {
       // while the pick was in flight) has no mapping source and describes a
       // mark that no longer exists — a miss.
       if (!this._normalizePickRow(msg.row)) { this._hideTooltip(); return; }
+      // The sequence check above already ties this reply to the current
+      // hover, so match the local row by trace alone: the kernel answers with
+      // the canonical row index, which differs from the shipped one once NaN
+      // rows or an LOD subset were dropped (interaction.py `resolve_pick`).
+      // Comparing indices would skip the merge and re-read same-trace fields
+      // at the canonical index, i.e. from a different shipped row.
       const local = this._lastRow;
-      if (local && local.trace === msg.row.trace && local.index === msg.row.index) {
+      if (local && local.trace === msg.row.trace) {
         for (const [key, value] of Object.entries(local)) {
           if (msg.row[key] === undefined) msg.row[key] = value;
         }
