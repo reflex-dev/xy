@@ -599,15 +599,31 @@ Object.assign(ChartView.prototype, {
     if (idx >= 0 && idx < column.length) {
       // The nearest DISTINCT neighbour on each side: a repeated timestamp is
       // a zero gap, and falling back to the column mean for it printed two
-      // timestamps 500 ms apart as the same second. The walk past repeats is
-      // capped, so the lookup stays O(1).
+      // timestamps 500 ms apart as the same second. Steps double past a run
+      // of repeats, then a binary search finds where the run ends, so a run
+      // of any length costs O(log run) reads.
       const here = at(idx);
+      const n = column.length;
+      const differs = (j) => Math.abs(at(j) - here) > 0;
       const distinct = (step) => {
-        for (let j = idx + step, k = 0; j >= 0 && j < column.length && k < 64; j += step, k++) {
-          const d = Math.abs(at(j) - here);
-          if (d > 0) return d;
+        let same = idx;
+        let span = 1;
+        let next = idx + step;
+        while (next >= 0 && next < n && !differs(next)) {
+          same = next;
+          span *= 2;
+          next = idx + step * span;
         }
-        return Infinity;
+        if (next < 0 || next >= n) {
+          next = step > 0 ? n - 1 : 0;
+          if (next === same || !differs(next)) return Infinity;
+        }
+        while (Math.abs(next - same) > 1) {
+          const mid = same + Math.trunc((next - same) / 2);
+          if (differs(mid)) next = mid;
+          else same = mid;
+        }
+        return Math.abs(at(next) - here);
       };
       const gap = Math.min(distinct(-1), distinct(1));
       if (Number.isFinite(gap)) return gap;

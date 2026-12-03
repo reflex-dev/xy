@@ -9698,6 +9698,23 @@ export class ChartView {
     };
   }
 
+  // Marks that keep their own hover geometry under a band mode (§7.3).
+  _ownHoverTrace(g) {
+    return !!(g && (g.heatmap || g._cpuRibbon || g._cpuFunnel || g._cpuRect || g._segmentCpu));
+  }
+
+  // The hit under the pointer when it is one of those marks, else null. Run
+  // only when the chart has such a mark, so a plain line chart's band hover
+  // pays no pick readback. `_pickAt` can answer with a band-eligible point on
+  // top, so the CPU hit test is consulted too.
+  _ownHoverHitAt(cssX, cssY) {
+    if (!this.gpuTraces.some((g) => !g._legendHidden && this._ownHoverTrace(g))) return null;
+    const pick = this._pickAt(cssX, cssY);
+    if (pick && this._ownHoverTrace(pick.g)) return pick;
+    const hover = this._hoverAt(cssX, cssY);
+    return hover && this._ownHoverTrace(hover.g) ? hover : null;
+  }
+
   _bandTarget(g, dim, cssX, cssY) {
     const [dataX, dataY] = this._dataFromCanvas(cssX, cssY, g.xAxis, g.yAxis);
     return dim === "x" ? dataX : dataY;
@@ -9709,7 +9726,7 @@ export class ChartView {
       if (g.tier === "density" || g._legendHidden) continue;
       // Marks with their own hover geometry never join a band (§7.3); bars
       // do, by their footprint along the position axis.
-      if (g.heatmap || g._cpuRibbon || g._cpuFunnel || g._cpuRect || g._segmentCpu) continue;
+      if (this._ownHoverTrace(g)) continue;
       if (!g._cpu || !g._cpu.x || !g._cpu.y) continue;
       const target = this._bandTarget(g, dim, cssX, cssY);
       if (!Number.isFinite(target)) continue;
@@ -10165,11 +10182,25 @@ export class ChartView {
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const bandMode = this._tooltipBandMode();
-    // With no band at the pointer, fall through to the nearest path: marks
-    // that never join a band (heatmaps, rectangles, ribbons, funnels,
-    // segments) keep their own hover geometry (§7.3) instead of going dark.
-    if (bandMode && this._hoverBand(e, cssX, cssY, bandMode)) return;
-    const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    // Marks that never join a band (heatmaps, rectangles, ribbons, funnels,
+    // segments) keep their own hover geometry (§7.3): directly over one, its
+    // own readout wins over the band; with no band at the pointer, hover
+    // falls through to the nearest path instead of going dark.
+    let hit = null;
+    if (bandMode) {
+      hit = this._ownHoverHitAt(cssX, cssY);
+      if (hit) {
+        if (this._hoverTargets && this._hoverTargets.length) {
+          // Leaving a band for the mark: drop it before the nearest path.
+          this._hoverId = -1;
+          this._pickSeq = (this._pickSeq || 0) + 1;
+          this._hideTooltip();
+        }
+      } else if (this._hoverBand(e, cssX, cssY, bandMode)) {
+        return;
+      }
+    }
+    hit = hit || this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     if (!hit) {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;

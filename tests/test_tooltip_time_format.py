@@ -718,3 +718,19 @@ def test_browser_repeated_timestamps_keep_their_sampling_resolution() -> None:
     )
     payload = _run_format_probe(chart, "data-xy-repeat", _REPEATED_TIMES_PROBE, "repeated times")
     assert payload == [500, 500], payload
+
+
+def test_browser_long_repeated_runs_keep_their_sampling_resolution() -> None:
+    """A run of repeats longer than any fixed walk (here 300 rows) still finds
+    the next distinct timestamp, not the column mean."""
+    offsets = [0] * 300 + [500] * 300 + [180_000] * 300
+    times = [START + dt.timedelta(milliseconds=ms) for ms in offsets]
+    chart = xy.line_chart(
+        xy.line("time", "value", data={"time": times, "value": [float(i) for i in range(900)]}),
+        xy.tooltip(mode="nearest"),
+        width=640,
+        height=360,
+    )
+    probe = _REPEATED_TIMES_PROBE.replace("[1, 2]", "[150, 450, 750]")
+    payload = _run_format_probe(chart, "data-xy-repeat", probe, "long repeated times")
+    assert payload == [500, 500, 179500], payload

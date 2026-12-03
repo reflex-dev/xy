@@ -447,7 +447,9 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   on the anchor slot, and the title takes the category label lookup. Bars
   get no active dot: the bar is the mark. Density tiers, rectangles,
   ribbons, funnels, heatmaps and segments keep their own hover geometry and
-  never join a band; legend-hidden series are out (§10). Polar charts have
+  never join a band: with the pointer directly over one, its own readout wins
+  over the band, and with no band at the pointer hover falls through to the
+  nearest path (`_ownHoverHitAt`, `test_browser_excluded_mark_under_the_pointer_wins_over_the_band`); legend-hidden series are out (§10). Polar charts have
   no band axis and fall back to nearest.
 - The tooltip shows the band coordinate as its title (or the authored
   `title` template resolved against the anchor series' row), then one row per

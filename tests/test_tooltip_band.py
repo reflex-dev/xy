@@ -1597,3 +1597,68 @@ def test_browser_nearest_exact_reply_keeps_the_hovered_rows_fields() -> None:
             chromium, document, Path(td) / "canonical.html", "data-xy-canonical", label="canonical"
         )
     assert payload == {"before": "20", "after": "20", "shipped": 1}, payload
+
+
+_MIXED_MARKS_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    view._raf = null;
+    view.comm = { send: () => {} };
+    for (let i = 0; i < 200 && !(view.gpuTraces.length === 2 && view.gpuTraces.every((g) => g._cpu || g._cpuHeatmap)); i++) await sleep(25);
+    const rect = view.canvas.getBoundingClientRect();
+    const hover = (px, py) => view._hover({
+      clientX: rect.left + px - view.plot.x, clientY: rect.top + py - view.plot.y,
+    });
+    const read = () => ({
+      shown: view.tooltip.style.display === "block",
+      targets: (view._hoverTargets || []).length,
+      heat: !!(view._hoverTarget && view._hoverTarget.heatmap),
+    });
+    const hm = view.gpuTraces.find((g) => g.heatmap);
+    const h = hm.heatmap;
+    const [hx, hy] = view._projectDataPoint(
+      hm.xAxis, hm.yAxis, (h.xRange[0] + h.xRange[1]) / 2, (h.yRange[0] + h.yRange[1]) / 2,
+    );
+    const ln = view.gpuTraces.find((g) => !g.heatmap);
+    const [lx, ly] = view._projectDataPoint(ln.xAxis, ln.yAxis, 8, 8);
+    hover(lx, ly);
+    const band = read();
+    hover(hx, hy);
+    const onHeat = read();
+    hover(lx, ly);
+    const backToBand = read();
+    document.body.setAttribute("data-xy-mixed", JSON.stringify({ band, onHeat, backToBand }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-mixed-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_excluded_mark_under_the_pointer_wins_over_the_band() -> None:
+    """In a chart with a band series and a heatmap, the pointer directly over
+    the heatmap gets the heatmap's own readout (§7.3), not the line's band;
+    away from it the band comes back."""
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the mixed-marks probe")
+    chart = xy.chart(
+        xy.heatmap([[1.0, 2.0], [3.0, 4.0]], x=[0.0, 1.0], y=[0.0, 1.0], name="field"),
+        xy.line([0.0, 2.0, 4.0, 6.0, 8.0], [0.0, 2.0, 4.0, 6.0, 8.0], name="trend"),
+        xy.tooltip(mode="x"),
+        width=480,
+        height=360,
+    )
+    document = probe_document(chart, _MIXED_MARKS_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        payload = run_browser_probe(
+            chromium, document, Path(td) / "mixed.html", "data-xy-mixed", label="mixed"
+        )
+    assert payload["band"] == {"shown": True, "targets": 1, "heat": False}, payload
+    assert payload["onHeat"] == {"shown": True, "targets": 0, "heat": True}, payload
+    assert payload["backToBand"] == payload["band"], payload
