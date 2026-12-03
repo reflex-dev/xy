@@ -902,8 +902,14 @@ Object.assign(ChartView.prototype, {
         msg.row[channel] = value;
         if (kind === undefined) delete msg.row[`${channel}_kind`];
       }
+      // The sequence check above already ties this reply to the current
+      // hover, so match the local row by trace alone: the kernel answers with
+      // the canonical row index, which differs from the shipped one once NaN
+      // rows or an LOD subset were dropped (interaction.py `resolve_pick`).
+      // Comparing indices skipped the merge, so fields resolved for the
+      // hovered row were lost from the exact readout.
       const local = this._lastRow;
-      if (local && local.trace === msg.row.trace && local.index === msg.row.index) {
+      if (local && local.trace === msg.row.trace) {
         for (const [key, value] of Object.entries(local)) {
           if (msg.row[key] === undefined) msg.row[key] = value;
         }

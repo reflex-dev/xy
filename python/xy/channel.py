@@ -285,7 +285,10 @@ def handle_message(
                 row = fig.pick(trace_id, index, drill_seq)
         except (TypeError, ValueError, OverflowError):
             return None
-        if row is not None and callbacks.on_hover is not None:
+        # A shared-axis band picks every row it shows; all but its primary row
+        # are `silent`, so on_hover fires once per band (interaction §7.3).
+        silent = content.get("silent") is True
+        if row is not None and callbacks.on_hover is not None and not silent:
             callbacks.on_hover(row)
         # Reply ships even when row is None (stale drill_seq): the client
         # clears its hover state on the empty result.

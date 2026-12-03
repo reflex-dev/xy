@@ -137,7 +137,8 @@ const original=v._bandCandidate.bind(v); let calls=0;
 v._bandCandidate=(...args)=> ++calls===1 ? original(...args) : null;
 const sent=[];v.comm={send:m=>sent.push(m)};
 const rect=v.canvas.getBoundingClientRect();
-v._hover({clientX:rect.left+v.plot.w/2,clientY:rect.top+4});
+const [px,py]=v._projectDataPoint(g.xAxis,g.yAxis,1,2);
+v._hover({clientX:rect.left+px-v.plot.x,clientY:rect.top+py-v.plot.y});
 return {sent, rows:v._bandRows, calls};
 """,
         tmp_path,

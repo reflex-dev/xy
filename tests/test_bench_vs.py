@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import signal
 import time
 
 import benchmarks.bench_vs as bench_vs
@@ -38,6 +39,48 @@ def test_run_enforces_budget_as_hard_measurement_timeout(monkeypatch) -> None:
         "skipped(over budget)",
     ]
     assert elapsed < 0.5
+
+
+def test_hard_timeout_stops_a_worker_that_has_not_yet_made_its_group(monkeypatch) -> None:
+    # The deadline can expire before the forked worker reaches os.setsid() (a
+    # slow fork from a large test process on a loaded runner). Its process
+    # group does not exist yet, so killpg finds nothing; the worker itself
+    # must still be stopped instead of being left to run out its measurement.
+    real_setsid = bench_vs.os.setsid
+
+    def late_setsid():
+        time.sleep(0.6)
+        real_setsid()
+
+    monkeypatch.setattr(bench_vs.os, "setsid", late_setsid)
+    monkeypatch.setattr(
+        bench_vs,
+        "ADAPTERS",
+        {"slow": lambda _x, _y: (lambda: None, lambda _fig: 0)},
+    )
+
+    def slow_measure(_build, _render, _artifact):
+        time.sleep(1)
+        raise AssertionError("the hard deadline did not interrupt the measurement")
+
+    monkeypatch.setattr(bench_vs, "_measure", slow_measure)
+    exitcodes = []
+    real_stop = bench_vs._stop_process_tree
+
+    def recording_stop(process):
+        real_stop(process)
+        exitcodes.append(process.exitcode)
+
+    monkeypatch.setattr(bench_vs, "_stop_process_tree", recording_stop)
+
+    started = time.perf_counter()
+    report = bench_vs.run([10], 0.02, libraries=["slow"])
+    elapsed = time.perf_counter() - started
+
+    assert report["results"]["slow"][0]["status"] == "skipped(hard timeout after 0.02s budget)"
+    assert elapsed < 0.5
+    # Stopped by the SIGTERM fallback, not by the later SIGKILL escalation.
+    assert exitcodes == [-signal.SIGTERM], exitcodes
 
 
 def test_hard_timeout_includes_browser_ttfr(monkeypatch) -> None:

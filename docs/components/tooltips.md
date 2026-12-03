@@ -25,6 +25,9 @@ angle out, since the cursor is already sitting on it. An authored spoke label
 survives, so a radar category reads `power` rather than a number, and
 `labels={"x": ...}` opts the angle back in formatted through the theta axis.
 Explicit `title=` and `fields=` continue to control a customized readout.
+Line and area charts are the exception: they default to the
+[shared tooltip along x](#shared-tooltip-along-an-axis), which lists every
+series at the hovered x.
 
 ~~~python demo exec
 import reflex_xy
@@ -206,6 +209,9 @@ tooltip_title_chart = xy.line_chart(
         title="Day {day}",
         fields=["revenue", "forecast", "margin"],
         format={"revenue": ",.0f", "forecast": ",.0f", "margin": ".1%"},
+        # One readout per hovered mark; a line chart otherwise lists every
+        # series at the hovered x.
+        mode="nearest",
     ),
     xy.legend(loc="upper left"),
     title="Daily revenue vs forecast",
@@ -282,7 +288,13 @@ their footprint: a grouped bar chart lists every series of the category under
 the pointer, with one cursor on the category centre — and no active dots, since
 the bar is already the mark. `mode="y"` does the same along
 the y axis — useful for horizontal layouts, but available on any Cartesian
-chart. The default, `mode="nearest"`, keeps the 12 px nearest-point behavior.
+chart. `mode="nearest"` keeps the 12 px nearest-point behavior.
+
+`line_chart` and `area_chart` use `mode="x"` by default, as Plotly's line
+charts use `"x unified"`, unless their tooltip has a custom `render`, which is
+written for one hovered row, or the chart is polar. Every other chart defaults to `mode="nearest"`.
+An explicit `mode` always wins, so `xy.tooltip(mode="nearest")` returns a line
+chart to the single-point tooltip.
 
 ~~~python demo exec
 import reflex_xy

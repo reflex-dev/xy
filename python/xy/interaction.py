@@ -223,7 +223,13 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
     t = _trace(fig, trace_id)
     if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
         return None
     axis_id = t.x_axis if dim == "x" else t.y_axis
     target = float(fig._axis_coord(axis_id, value))

@@ -9698,21 +9698,41 @@ export class ChartView {
     };
   }
 
+  // Marks that keep their own hover geometry under a band mode (§7.3).
+  _ownHoverTrace(g) {
+    return !!(g && (g.tier === "density" || g.heatmap || g._cpuRibbon || g._cpuFunnel || g._cpuRect || g._segmentCpu));
+  }
+
+  // The hit under the pointer when it is one of those marks, else null. Run
+  // only when the chart has such a mark, so a plain line chart's band hover
+  // pays no pick readback. `_pickAt` can answer with a band-eligible point on
+  // top, so the CPU hit test is consulted too.
+  _ownHoverHitAt(cssX, cssY) {
+    if (!this.gpuTraces.some((g) => !g._legendHidden && this._ownHoverTrace(g))) return null;
+    const pick = this._pickAt(cssX, cssY);
+    if (pick && this._ownHoverTrace(pick.g)) return pick;
+    const hover = this._hoverAt(cssX, cssY);
+    return hover && this._ownHoverTrace(hover.g) ? hover : null;
+  }
+
   _bandTarget(g, dim, cssX, cssY) {
     const [dataX, dataY] = this._dataFromCanvas(cssX, cssY, g.xAxis, g.yAxis);
     return dim === "x" ? dataX : dataY;
   }
 
   _bandEligible(g) {
-    return g && g.tier !== "density" && !g._legendHidden && !g.heatmap
-      && !g._cpuRibbon && !g._cpuFunnel && !g._cpuRect && !g._segmentCpu
+    return g && !g._legendHidden && !this._ownHoverTrace(g)
       && g._cpu && g._cpu.x && g._cpu.y;
   }
 
   _bandHits(cssX, cssY, dim) {
     const candidates = [];
     for (const g of this.gpuTraces) {
-      if (!this._bandEligible(g)) continue;
+      if (g.tier === "density" || g._legendHidden) continue;
+      // Marks with their own hover geometry never join a band (§7.3); bars
+      // do, by their footprint along the position axis.
+      if (this._ownHoverTrace(g)) continue;
+      if (!g._cpu || !g._cpu.x || !g._cpu.y) continue;
       const target = this._bandTarget(g, dim, cssX, cssY);
       if (!Number.isFinite(target)) continue;
       const c = this._bandCandidate(g, dim, target);
@@ -9776,18 +9796,20 @@ export class ChartView {
       const target = this._bandTarget(
         c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
       );
-      const next = this._bandCandidate(c.g, dim, target);
+      const next = Number.isFinite(target) ? this._bandCandidate(c.g, dim, target) : null;
       candidates[k] = next;
       if (next) {
         next.pickAlong = dim;
         next.pickValue = target;
         candidates[k] = next;
+      } else if (this.comm) {
+        // Kept, it could pass the filter below and go out as a plain index
+        // pick, which the kernel reads as a canonical row: an M4 vertex index
+        // is not one. Drop it instead.
+        candidates[k] = null;
       }
     }
-    const hits = candidates.filter((c) => c && (
-      (c.pickAlong && this.comm)
-      || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi)
-    ));
+    const hits = candidates.filter((c) => c && ((c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi)));
     let center = null;
     if (hi - lo > 1.5) {
       // A footprint band: the cursor and title sit on its centre (the
@@ -9801,19 +9823,25 @@ export class ChartView {
     return { hits, anchor, dim, center };
   }
 
-  _hoverBand(e, cssX, cssY, dim) {
+  // Returns whether a band now owns the hover; false lets `_hover` fall
+  // through to the nearest path.
+  _hoverBand(e, cssX, cssY, dim): boolean {
     const p = this.plot;
     const inside = cssX >= 0 && cssX <= p.w && cssY >= 0 && cssY <= p.h;
     const band = inside ? this._bandHits(cssX, cssY, dim) : null;
     if (!band || !band.hits.length) {
-      const had = this._hoverId !== -1 || !!(this._hoverTargets && this._hoverTargets.length);
-      this._hoverId = -1;
-      this._hoverTarget = null;
-      this._lastHoverXY = null;
-      this._pickSeq = (this._pickSeq || 0) + 1;
-      this._hideTooltip();
-      if (had) this._drawKeepPick();
-      return;
+      // Drop a band that was up; the caller then tries the nearest path. A
+      // nearest hover is left alone, so its pick seq stays current while the
+      // pointer moves over the same non-band mark.
+      if (this._hoverTargets && this._hoverTargets.length) {
+        this._hoverId = -1;
+        this._hoverTarget = null;
+        this._lastHoverXY = null;
+        this._pickSeq = (this._pickSeq || 0) + 1;
+        this._hideTooltip();
+        this._drawKeepPick();
+      }
+      return false;
     }
     this._lastHoverXY = { clientX: e.clientX, clientY: e.clientY };
     const key = band.hits.map((h) => `${h.trace}:${h.index}`).join("|");
@@ -9824,7 +9852,7 @@ export class ChartView {
         const rect = this.root.getBoundingClientRect();
         this._placeTooltip(e.clientX - rect.left, e.clientY - rect.top);
       }
-      return;
+      return true;
     }
     this._bandKey = key;
     this._hoverTargets = band.hits;
@@ -9868,6 +9896,7 @@ export class ChartView {
     this._dispatchBandHover(e.clientX, e.clientY, false);
     this._requestBandPicks();
     this._drawKeepPick();
+    return true;
   }
 
   _nearestPolarCpuIndex(g, cssX, cssY) {
@@ -10159,23 +10188,28 @@ export class ChartView {
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const bandMode = this._tooltipBandMode();
-    let hit;
+    // Marks that never join a band (heatmaps, rectangles, ribbons, funnels,
+    // segments) keep their own hover geometry (§7.3): directly over one, its
+    // own readout wins over the band; with no band at the pointer, hover
+    // falls through to the nearest path instead of going dark.
+    let hit = null;
     if (bandMode) {
-      if (!this.gpuTraces.some((g) => !g._legendHidden && !this._bandEligible(g))) {
-        this._hoverBand(e, cssX, cssY, bandMode);
+      hit = this._ownHoverHitAt(cssX, cssY);
+      if (hit) {
+        if (this._hoverTargets && this._hoverTargets.length) {
+          // Leaving a band for the mark: drop it before the nearest path.
+          this._hoverId = -1;
+          this._pickSeq = (this._pickSeq || 0) + 1;
+          this._hideTooltip();
+        }
+      } else if (this._hoverBand(e, cssX, cssY, bandMode)) {
         return;
       }
-      // Excluded geometries retain their ordinary hit test, including in a
-      // mixed chart where an eligible series could otherwise mask them.
-      hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
-      if (!hit || this._bandEligible(hit.g)) {
-        this._hoverBand(e, cssX, cssY, bandMode);
-        return;
-      }
-      this._clearBandHover();
-    } else {
-      hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     }
+    hit = hit || this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    // A failed decimated band re-snap cannot fall through to an index-only
+    // nearest pick either: that index still addresses an M4 vertex.
+    if (bandMode && hit?.g.tier === "decimated" && this._bandEligible(hit.g)) hit = null;
     if (!hit) {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;

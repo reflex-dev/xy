@@ -75,3 +75,48 @@ def test_probe_process_deadline_preserves_dom_diagnostics(monkeypatch, tmp_path)
     assert failure is None and "missing result" in dom
     # Launch (15), navigation (15), result wait (20), plus DOM capture/cleanup.
     assert captured["timeout"] >= 15 + 15 + 20 + 15
+
+
+def test_navigation_timeout_still_returns_available_dom(tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    import pytest
+
+    from conftest import run_browser_probe
+    from xy.export import find_chromium
+
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("Chromium unavailable")
+    release = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            release.wait(25)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    document = f"""<body data-navigation='{{"ready":true}}'>
+<img src="http://127.0.0.1:{server.server_port}/never-load"></body>"""
+    try:
+        result = run_browser_probe(
+            chromium,
+            document,
+            tmp_path / "navigation.html",
+            "data-navigation",
+            label="navigation diagnostics",
+        )
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert result == {"ready": True}
