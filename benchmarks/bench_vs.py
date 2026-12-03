@@ -244,22 +244,24 @@ def _measurement_worker(send, factory, x, y, n, capture_artifact, chromium) -> N
 
 
 def _stop_process_tree(process) -> None:
-    """Terminate a worker and renderer descendants, escalating to SIGKILL."""
+    """Terminate a worker and renderer descendants, escalating to SIGKILL.
+
+    The worker's process group exists only once it has run ``os.setsid()``. A
+    deadline can expire before that (a slow fork on a loaded host), and then
+    ``killpg`` finds no group; signal the worker itself instead, which has no
+    descendants yet, rather than leaving it to run out its measurement.
+    """
     if not process.is_alive():
         process.join()
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError:
+    except OSError:  # includes ProcessLookupError: no group yet
         process.terminate()
     process.join(timeout=0.25)
     if process.is_alive():
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         except OSError:
             process.kill()
         process.join()
