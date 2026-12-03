@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,5 +46,6 @@ for(const name of ['between','ramp','dropout']) {
  records[name]={pointer:target,...state};
  await page.screenshot({path:join(outputDirectory,`${name}.png`)});
 }
+records._capture={code_head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),browser:'/usr/bin/chromium',seed:7,method:'Real mouse events, XY WebGL client, and canonical channel.handle_message replies'};
 writeFileSync(join(outputDirectory,'metadata.json'),JSON.stringify(records,null,2));
 await browser.close();

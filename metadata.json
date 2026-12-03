@@ -170,9 +170,9 @@
     ]
   },
   "_capture": {
-    "code_head": "5ee15543d05b86cec3fe55b8224869d651c9b376",
+    "code_head": "7a92391ed14f29f79951ceca104a347992602b6c",
     "browser": "/usr/bin/chromium",
-    "renderer": "WebGL2, SwiftShader, actual pointer events and canonical dispatcher replies",
-    "seed": 7
+    "seed": 7,
+    "method": "Real mouse events, XY WebGL client, and canonical channel.handle_message replies"
   }
 }

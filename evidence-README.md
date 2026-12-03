@@ -13,7 +13,9 @@ events; the chart, tooltip, cursor and dots are rendered by XY.
 `metadata.json` records pointer positions, sampled hit indices, exact replies
 and the code head. PNGs are unedited browser screenshots.
 
-Reproduce from a configured XY checkout at the recorded code head:
+To reproduce, copy `evidence_serve.py` and `evidence_capture.mjs` from this
+branch into a configured XY checkout at the `code_head` in `metadata.json`.
+Run the following commands from that checkout:
 
 ```sh
 node js/build.mjs
