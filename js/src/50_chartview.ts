@@ -9890,7 +9890,7 @@ export class ChartView {
       // A point band's footprint is its own coordinate, which changes nothing.
       const spans = band.hits
         .filter((h) => Number.isFinite(h.dLo) && Number.isFinite(h.dHi))
-        .map((h) => ({ lo: h.dLo, hi: h.dHi, xAxis: h.g.xAxis, yAxis: h.g.yAxis }));
+        .map((h) => ({ lo: h.dLo, hi: h.dHi, xAxis: h.g.xAxis, yAxis: h.g.yAxis, g: h.g, index: h.index }));
       this._bandCursor = {
         dim,
         xAxis: ag.xAxis,

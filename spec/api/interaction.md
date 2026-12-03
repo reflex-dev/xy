@@ -444,7 +444,8 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   and bars. During width transitions, band extents, perpendicular visibility
   and ordinary bar hover use the shader's interpolated width, not the settled
   width; interpolation is active only with the same three transition buffers
-  as the bar shader. A bar's footprint along its position axis
+  as the bar shader. Cursor spans are recomputed on every draw, including
+  the final transition frame, without requiring pointer movement. A bar's footprint along its position axis
   (`pos ± width/2`, in plot pixels) is its band extent: the pointer anywhere over the bar selects
   it, and bars whose footprints touch chain into one band — so the slots of
   a grouped category read as one band listing every series, a stacked

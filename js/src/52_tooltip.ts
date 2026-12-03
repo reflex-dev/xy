@@ -860,8 +860,19 @@ Object.assign(ChartView.prototype, {
     let spanLo = Infinity;
     let spanHi = -Infinity;
     for (const s of a.spans || []) {
-      const e0 = edge(s.lo, s.xAxis, s.yAxis);
-      const e1 = edge(s.hi, s.xAxis, s.yAxis);
+      let e0, e1;
+      if (s.g?.trace.bar && (s.g.orientation === 1 ? "y" : "x") === a.dim) {
+        // Read the current shader footprint on every frame, including the
+        // final frame after transition buffers are released.
+        const [x, y] = this._cpuPointValue(s.g, s.index);
+        const span = this._barSpanAcross(s.g, s.index, a.dim, x, y);
+        if (!span) continue;
+        const origin = a.dim === "x" ? p.x : p.y;
+        [e0, e1] = span.map((v) => v + origin);
+      } else {
+        e0 = edge(s.lo, s.xAxis, s.yAxis);
+        e1 = edge(s.hi, s.xAxis, s.yAxis);
+      }
       if (!Number.isFinite(e0) || !Number.isFinite(e1)) continue;
       spanLo = Math.min(spanLo, e0, e1);
       spanHi = Math.max(spanHi, e0, e1);

@@ -240,3 +240,78 @@ return {pixels,shown:v.tooltip.style.display==='block',targets:v._hoverTargets?.
     assert (out["pixels"] > 0) == visible, out
     assert out["shown"] == visible, out
     assert out["targets"] == int(visible), out
+
+
+@pytest.mark.parametrize("previous,width", [(0.2, 0.8), (0.8, 0.2)])
+def test_animated_bar_hover_boundaries_match_pixel_edges(previous, width, tmp_path):
+    chart = xy.bar_chart(
+        xy.bar([0.5], [2], width=width, color="#8055d9"),
+        xy.x_axis(domain=(0, 1)),
+        xy.y_axis(domain=(0, 3)),
+        xy.tooltip(mode="x"),
+        width=640,
+        height=360,
+    )
+    body = """
+const g=v.gpuTraces[0], b=g._cpuBar;
+g._transitionPrevPosBuf=v._upload(b.pos);
+g._transitionPrevValue1Buf=v._upload(b.value1);
+g._transitionPrevValue0Buf=v._upload(new Float32Array([0]));
+g._transitionPrevWidth=PREVIOUS;g._transitionPositionProgress=0.5;
+v._drawNow();
+const c=document.createElement('canvas');c.width=v.canvas.width;c.height=v.canvas.height;
+const ctx=c.getContext('2d');ctx.drawImage(v.canvas,0,0);
+const data=ctx.getImageData(0,0,c.width,c.height).data;
+let left=Infinity,right=-Infinity;
+for(let i=0;i<data.length;i+=4) {
+ if(data[i+3]>0&&Math.abs(data[i]-128)<12&&Math.abs(data[i+1]-85)<12&&Math.abs(data[i+2]-217)<12) {
+  const x=(i/4)%c.width;left=Math.min(left,x);right=Math.max(right,x);
+ }
+}
+const scale=v.canvas.getBoundingClientRect().width/c.width;
+const rect=v.canvas.getBoundingClientRect();
+const [,py]=v._projectDataPoint(g.xAxis,g.yAxis,0.5,1);
+const hits=[];
+for(const x of [left-2,left+2,right-2,right+2]) {
+ const px=(x+0.5)*scale;
+ const [dx,dy]=v._dataFromCanvas(px,py-v.plot.y,g.xAxis,g.yAxis);
+ const band=v._bandCandidate(g,'x',dx);
+ hits.push({hover:!!v._barHover(g,dx,dy),band:px>=band.lo&&px<=band.hi});
+}
+return {left,right,hits};
+""".replace("PREVIOUS", str(previous))
+    out = probe(chart, body, tmp_path)
+    assert out["right"] > out["left"], out
+    assert out["hits"] == [{"hover": hit, "band": hit} for hit in [False, True, True, False]], out
+
+
+def test_bar_cursor_refreshes_after_width_animation_without_pointer_move(tmp_path):
+    chart = xy.bar_chart(
+        xy.bar([1.25], [2], width=0.1),
+        xy.x_axis(domain=(0, 1)),
+        xy.y_axis(domain=(0, 3)),
+        xy.tooltip(mode="x"),
+        width=640,
+        height=360,
+    )
+    out = probe(
+        chart,
+        """
+const g=v.gpuTraces[0], b=g._cpuBar;
+g._transitionPrevPosBuf=v._upload(b.pos);
+g._transitionPrevValue1Buf=v._upload(b.value1);
+g._transitionPrevValue0Buf=v._upload(new Float32Array([0]));
+g._transitionPrevWidth=1.2;g._transitionPositionProgress=0.5;
+v._drawNow();
+const rect=v.canvas.getBoundingClientRect();
+const [,py]=v._projectDataPoint(g.xAxis,g.yAxis,0,2);
+v._hover({clientX:rect.left+v.plot.w*0.98,clientY:rect.top+py-v.plot.y});
+const during=v._tooltipCursor?.style.display;
+g._transitionPositionProgress=1;
+g._transitionPrevPosBuf=null;g._transitionPrevValue1Buf=null;g._transitionPrevValue0Buf=null;
+v._drawNow();
+return {during,after:v._tooltipCursor?.style.display};
+""",
+        tmp_path,
+    )
+    assert out == {"during": "block", "after": "none"}
