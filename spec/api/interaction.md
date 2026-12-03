@@ -448,9 +448,11 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
   value for that property wins), the series name (or the other axis's tooltip
   label, defaulting to `"y"`/`"x"`) in `tooltip_label`, and its value in
   `tooltip_value`. `format=` and `labels=` keys may name the channel
-  (`"x"`/`"y"`) or the source column bound to it (`"revenue"`, via the
-  tooltip `aliases`), resolved as the closest-point readout resolves labels
-  (`_defaultTooltipLabel`). Rows with an identical name, value, and color
+  (`"x"`/`"y"`) or the source column bound to it (`"revenue"`). A column
+  key applies only to the row whose trace that column feeds (tooltip
+  `sources`), so two series that bind `revenue` and `margin` to `y` each get
+  their own format and label; otherwise the channel key applies. Rows with
+  an identical name, value, and color
   collapse (one composed series drawn as two marks).
 - **Spike and placement.** The hover-dimension crosshair line (`crosshair_x`
   for x unified) is the spike: it marks the snapped position across the plot

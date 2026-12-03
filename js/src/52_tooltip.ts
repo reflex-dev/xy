@@ -923,32 +923,38 @@ Object.assign(ChartView.prototype, {
     const tooltip = this.spec.tooltip || {};
     const formats = tooltip.format || {};
     const labels = tooltip.labels || {};
-    const aliases = tooltip.aliases || {};
+    const sources = tooltip.sources || {};
     const dim = state.dim;
     const other = dim === "x" ? "y" : "x";
     // Keys may name the channel ("y") or the source column bound to it
-    // ("revenue"), exactly as the closest-point readout resolves labels.
-    const formatFor = (channel) => {
-      for (const [field, alias] of Object.entries(aliases)) {
-        if (alias === channel && typeof formats[field] === "string") return formats[field];
+    // ("revenue"). Several series can bind different columns to the same
+    // channel, so a column key applies only to the series whose trace it
+    // feeds (`tooltip.sources`), never to every row on that channel.
+    const keyFor = (dict, trace, channel) => {
+      for (const [field, entries] of Object.entries(sources)) {
+        if (typeof dict[field] !== "string" || !Array.isArray(entries)) continue;
+        if (entries.some((e) => e && e.trace === trace && e.channel === channel)) {
+          return dict[field];
+        }
       }
-      return formats[channel];
+      return typeof dict[channel] === "string" ? dict[channel] : undefined;
     };
     const text = (row, channel) => {
       const value = row[channel];
       if (value === undefined || value === null) return null;
       if (typeof value === "string") return value;
-      return this._formatTooltipValue(value, row[`${channel}_kind`], formatFor(channel));
+      return this._formatTooltipValue(
+        value, row[`${channel}_kind`], keyFor(formats, row.trace, channel),
+      );
     };
     const items = [];
     const heading = text(state.rows[state.winnerAt], dim);
     if (heading) items.push({ kind: "title", value: heading });
-    const fallbackLabel = this._defaultTooltipLabel(other, other, labels, aliases).label;
     const seen = new Set();
     state.rows.forEach((row, k) => {
       const value = text(row, other);
       if (value === null) return;
-      const label = this._tooltipSeriesName(row) ?? fallbackLabel;
+      const label = this._tooltipSeriesName(row) ?? keyFor(labels, row.trace, other) ?? other;
       const color = this._seriesColorCss(state.hits[k].g);
       // A composed series can emit more than one mark for the same data
       // (a line plus its point markers); one row per visible series.

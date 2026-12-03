@@ -793,3 +793,26 @@ def test_closest_exact_reply_keeps_the_hovered_rows_fields(tmp_path: Path) -> No
         label="closest canonical-index probe",
     )
     assert result == {"before": "20", "after": "20", "shipped": 1}, result
+
+
+def test_unified_readout_resolves_source_keys_per_series(tmp_path: Path) -> None:
+    # Two unnamed series bind different source columns to "y"; each row must
+    # take its own column's format and label, not the first alias for "y".
+    data = {"day": [1, 2, 3], "revenue": [1234.0, 2000.0, 3000.0], "margin": [0.183, 0.2, 0.25]}
+    chart = xy.line_chart(
+        xy.line(x="day", y="revenue", data=data),
+        xy.line(x="day", y="margin", data=data),
+        xy.tooltip(
+            labels={"revenue": "Revenue", "margin": "Margin"},
+            format={"revenue": ",.0f", "margin": ".1%"},
+        ),
+        width=640,
+        height=360,
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _SOURCE_KEYS_PROBE),
+        "data-xy-source-keys-probe",
+        label="unified hover per-series source-key probe",
+    )
+    assert result["lines"] == ["1", "Revenue1,234", "Margin18.3%"], result

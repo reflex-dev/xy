@@ -184,7 +184,8 @@ def unified_hover_demo():
   unnamed series, `labels=` supplies the label from the other axis
   (`labels["y"]` under `"x unified"`, `labels["x"]` under `"y unified"`). Both
   accept the channel name or the source column, e.g.
-  `xy.tooltip(labels={"revenue": "Revenue"}, format={"revenue": ".1f"})`.
+  `xy.tooltip(labels={"revenue": "Revenue"}, format={"revenue": ".1f"})`. A
+  source-column key applies only to the series drawn from that column.
   `title=` and `fields=` templates describe one hovered row and are not used
   by the unified readout, so a line or area chart with either keeps
   `"closest"` unless you set `hover_mode` yourself.
