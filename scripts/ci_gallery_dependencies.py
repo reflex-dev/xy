@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
@@ -21,12 +22,17 @@ from urllib.request import urlopen
 
 LOCK = Path(__file__).with_name("ci_gallery_ffmpeg.lock.json")
 HOSTS = {"archive.ubuntu.com", "security.ubuntu.com"}
+DOWNLOAD_HOSTS = HOSTS | {"snapshot.ubuntu.com"}
 
 
 def load_lock(path: Path = LOCK) -> list[dict]:
     data = json.loads(path.read_text())
     if data.get("schema_version") != 1 or data.get("platform") != "ubuntu-24.04-amd64":
         raise ValueError("unsupported gallery dependency lock")
+    snapshot = data.get("snapshot", "")
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", snapshot):
+        raise ValueError("gallery dependency lock requires a dated Ubuntu snapshot")
+    datetime.strptime(snapshot, "%Y%m%dT%H%M%SZ")
     packages = data["packages"]
     seen: set[str] = set()
     names: set[str] = set()
@@ -47,6 +53,9 @@ def load_lock(path: Path = LOCK) -> list[dict]:
             or url.fragment
         ):
             raise ValueError(f"unsafe or duplicate gallery dependency: {filename}")
+        package["snapshot_url"] = (
+            f"https://snapshot.ubuntu.com/ubuntu/{snapshot}/{url.path.removeprefix('/ubuntu/')}"
+        )
         seen.add(filename)
         names.add(package["name"])
     if "ffmpeg" not in names:
@@ -88,7 +97,11 @@ def download(directory: Path, packages: list[dict]) -> None:
             if original.netloc == "archive.ubuntu.com"
             else "archive.ubuntu.com"
         )
-        urls = [package["url"], urlunsplit(original._replace(netloc=alternate))]
+        urls = [
+            package["url"],
+            urlunsplit(original._replace(netloc=alternate)),
+            package["snapshot_url"],
+        ]
         last_error: Exception | None = None
         for url in urls:
             # Partial downloads are never promoted into the cache/artifact.
@@ -97,7 +110,7 @@ def download(directory: Path, packages: list[dict]) -> None:
             try:
                 with os.fdopen(fd, "wb") as output, urlopen(url, timeout=20) as response:
                     final = urlsplit(response.geturl())
-                    if final.scheme != "https" or final.netloc not in HOSTS:
+                    if final.scheme != "https" or final.netloc not in DOWNLOAD_HOSTS:
                         raise ValueError("gallery package download redirected outside Ubuntu HTTPS")
                     remaining = package["size"]
                     deadline = time.monotonic() + 40
@@ -181,6 +194,7 @@ def refresh_lock(path: Path) -> None:
     CI only consumes the committed lock; it never resolves floating dependencies.
     """
     names = [p["name"] for p in load_lock(path)]
+    snapshot = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory(prefix="xy-gallery-apt-") as temporary:
         root = Path(temporary)
         for child in ("lists/partial", "archives/partial", "sources.list.d"):
@@ -272,6 +286,7 @@ APT::Update::Error-Mode "any";
         updated = {
             "schema_version": 1,
             "platform": "ubuntu-24.04-amd64",
+            "snapshot": snapshot,
             "source": "Ubuntu noble, noble-updates and noble-security; authenticated with ubuntu-archive-keyring",
             "packages": sorted(packages, key=lambda p: p["name"]),
         }

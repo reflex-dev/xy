@@ -24,7 +24,14 @@ def bundle(tmp_path):
     }
     lock = tmp_path / "lock.json"
     lock.write_text(
-        json.dumps({"schema_version": 1, "platform": "ubuntu-24.04-amd64", "packages": [package]})
+        json.dumps(
+            {
+                "schema_version": 1,
+                "platform": "ubuntu-24.04-amd64",
+                "snapshot": "20261027T000000Z",
+                "packages": [package],
+            }
+        )
     )
     directory = tmp_path / "bundle"
     directory.mkdir()
@@ -171,3 +178,54 @@ def test_download_rejects_redirect_outside_official_hosts(bundle, monkeypatch):
     with pytest.raises((ValueError, RuntimeError)):
         deps.download(directory, deps.load_lock(lock))
     assert list(directory.iterdir()) == []
+
+
+@pytest.mark.parametrize("corrupt_snapshot", [False, True])
+def test_removed_package_uses_dated_snapshot_and_verifies_bytes(
+    bundle, monkeypatch, corrupt_snapshot
+):
+    lock, directory, package = bundle
+    path = directory / package["filename"]
+    data = path.read_bytes()
+    path.unlink()
+    requests = []
+    snapshot_url = (
+        "https://snapshot.ubuntu.com/ubuntu/20261027T000000Z/pool/universe/f/ffmpeg/test.deb"
+    )
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return snapshot_url
+
+    def fetch(url, *, timeout):
+        requests.append(url)
+        if url != snapshot_url:
+            raise deps.HTTPError(url, 404, "Not Found", {}, None)
+        return Response(b"x" * len(data) if corrupt_snapshot else data)
+
+    monkeypatch.setattr(deps, "urlopen", fetch)
+    if corrupt_snapshot:
+        with pytest.raises(RuntimeError):
+            deps.download(directory, deps.load_lock(lock))
+        assert list(directory.iterdir()) == []
+    else:
+        deps.download(directory, deps.load_lock(lock))
+        assert path.read_bytes() == data
+    assert requests == [
+        package["url"],
+        package["url"].replace("archive.ubuntu.com", "security.ubuntu.com"),
+        snapshot_url,
+    ]
+
+
+@pytest.mark.parametrize("snapshot", [None, "latest", "20261327T000000Z", "../escape"])
+def test_lock_rejects_missing_or_invalid_snapshot(bundle, snapshot):
+    lock, _, _ = bundle
+    data = json.loads(lock.read_text())
+    if snapshot is None:
+        del data["snapshot"]
+    else:
+        data["snapshot"] = snapshot
+    lock.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        deps.load_lock(lock)
