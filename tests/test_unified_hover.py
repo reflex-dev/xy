@@ -816,3 +816,42 @@ def test_unified_readout_resolves_source_keys_per_series(tmp_path: Path) -> None
         label="unified hover per-series source-key probe",
     )
     assert result["lines"] == ["1", "Revenue1,234", "Margin18.3%"], result
+
+
+_EDGE_NEIGHBOR_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const at = (v) => view._projectDataPoint("x", "y", v, 0)[0] - view.plot.x;
+    move(0, view.plot.h - 2);
+    document.body.setAttribute("data-xy-edge-neighbor-probe", JSON.stringify({
+      offPlot: at(-0.03), inPlot: at(0.17),
+      unified: !!view._unified, heading: view._unified ? text()[0] : null,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-edge-neighbor-probe"
+)
+
+
+@pytest.mark.parametrize("ordered", [True, False], ids=["sorted", "unsorted"])
+def test_edge_snap_uses_the_series_in_plot_neighbor(tmp_path: Path, ordered: bool) -> None:
+    # The cursor sits on the left plot edge. The series' nearest point is just
+    # past that edge, but its next point is inside the plot and must answer
+    # instead of the whole series dropping out of the readout.
+    xs = [-0.03, 0.17, 5.0, 9.0]
+    ys = [1.0, 2.0, 3.0, 4.0]
+    if not ordered:
+        xs, ys = xs[::-1], ys[::-1]
+    chart = xy.line_chart(
+        xy.line(xs, ys, name="A"),
+        xy.x_axis(domain=(0.0, 10.0)),
+        width=640,
+        height=360,
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _EDGE_NEIGHBOR_PROBE),
+        "data-xy-edge-neighbor-probe",
+        label="unified hover edge-neighbor probe",
+    )
+    assert result["offPlot"] < -0.5 < 0.5 < result["inPlot"] < 20, result
+    assert result["unified"] is True and result["heading"] == "0.17", result

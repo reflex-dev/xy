@@ -429,9 +429,11 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
 - **Snap.** Pass 1: every eligible series finds its row nearest the cursor
   along the hover dimension (in axis-coordinate space, so log axes snap by
   screen distance); the row nearest in pixels wins and fixes the hover
-  position. A candidate outside the plot along the hover dimension (scrolled
-  past the left or right edge under x unified) cannot win, so it never shadows
-  another series' point inside the plot. The check is one-dimensional on
+  position. Pass 1 searches only the visible span along the hover dimension:
+  a row scrolled past the left or right edge (under x unified) cannot win, so
+  it never shadows another series' point inside the plot, and a series whose
+  nearest row is just past the edge answers with its nearest row inside the
+  plot instead of dropping out. The check is one-dimensional on
   purpose: a point above or below the visible y range still answers for its x,
   as in Plotly, since the readout reports values at the snapped x rather than
   marks on screen. There is no distance cap on the winner — anywhere over the

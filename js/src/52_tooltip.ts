@@ -729,13 +729,17 @@ Object.assign(ChartView.prototype, {
   },
 
   // Row whose `dim` coordinate is nearest `value`, measured in axis-coordinate
-  // space so log and other monotone scales snap by what the eye sees.
-  _unifiedNearestIndex(g, dim, value) {
+  // space so log and other monotone scales snap by what the eye sees. With
+  // `range` ([lo, hi] in that space), only rows inside it may answer: pass 1
+  // uses it to search the visible span, so a point just past the plot edge
+  // yields to the same series' neighbor inside the plot.
+  _unifiedNearestIndex(g, dim, value, range = null) {
     const axis = this._axis(dim === "x" ? g.xAxis : g.yAxis);
     const target = this._axisCoord(axis, value);
     const n = this._unifiedCount(g);
     if (!n || !Number.isFinite(target)) return -1;
     const coordAt = (i) => this._axisCoord(axis, this._unifiedValue(g, dim, i));
+    const inRange = (c) => !range || (c >= range[0] && c <= range[1]);
     const transitioning = Number.isFinite(g._transitionPositionProgress)
       && !!(g._transitionPrevXValues || g._transitionPrevYValues);
     if (!transitioning && !g._visMap && this._unifiedSorted(g, dim, n)) {
@@ -749,11 +753,16 @@ Object.assign(ChartView.prototype, {
         if (values[mid] < encoded) lo = mid + 1;
         else hi = mid;
       }
+      // The two rows bracketing the target are the only candidates: on a
+      // monotone axis every other row lies beyond one of them, so when both
+      // fall outside `range` no row of this series is inside it.
       let best = -1;
       let bestDist = Infinity;
       for (const i of [lo - 1, lo]) {
         if (i < 0 || i >= n) continue;
-        const d = Math.abs(coordAt(i) - target);
+        const c = coordAt(i);
+        if (!inRange(c)) continue;
+        const d = Math.abs(c - target);
         if (d < bestDist) { bestDist = d; best = i; }
       }
       return best;
@@ -767,7 +776,9 @@ Object.assign(ChartView.prototype, {
     for (let k = 0; k < count; k++) {
       const i = rows ? rows[k] : k;
       if (i >= n) continue;
-      const d = Math.abs(coordAt(i) - target);
+      const c = coordAt(i);
+      if (!inRange(c)) continue;
+      const d = Math.abs(c - target);
       if (d < bestDist) { bestDist = d; best = i; }
     }
     return best;
@@ -800,15 +811,23 @@ Object.assign(ChartView.prototype, {
     const traces = (this.gpuTraces || []).filter((g) => this._unifiedHoverable(g));
     const extent = dim === "x" ? this.plot.w : this.plot.h;
     let win = null;
+    // The visible span along `dim`, in each trace's axis-coordinate space.
+    const visibleRange = (g) => {
+      const axis = this._axis(axisOf(g));
+      const a = this._axisCoord(axis, cursorValue(g, -0.5));
+      const b = this._axisCoord(axis, cursorValue(g, extent + 0.5));
+      return Number.isFinite(a) && Number.isFinite(b) ? [Math.min(a, b), Math.max(a, b)] : null;
+    };
     for (const g of traces) {
       const value = cursorValue(g, cursor);
       if (!Number.isFinite(value)) continue;
-      const index = this._unifiedNearestIndex(g, dim, value);
+      const index = this._unifiedNearestIndex(g, dim, value, visibleRange(g));
       if (index < 0) continue;
       const p = this._unifiedPx(g, index);
       if (!p) continue;
       // A point scrolled past the plot edge cannot be the snapped position,
-      // and must not shadow another series' point inside the plot.
+      // and must not shadow another series' point inside the plot. The range
+      // above already excludes such rows; this guards rounding at the edge.
       const at = along(p);
       if (at < -0.5 || at > extent + 0.5) continue;
       const dist = Math.abs(at - cursor);
