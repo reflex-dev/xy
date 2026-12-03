@@ -180,8 +180,10 @@ def unified_hover_demo():
   closest-point hover.
 - Each row shows a color chip (`tooltip_swatch` slot), the series name
   (`tooltip_label`), and its value (`tooltip_value`). `tooltip(format=...)`
-  keyed by `"x"`/`"y"` formats the heading and values, and `labels=` keyed by
-  `"x"`/`"y"` names unnamed series; `title=` and `fields=` templates describe
+  keyed by `"x"`/`"y"` formats the heading and values. A series' name labels
+  its row; for an unnamed series, `labels=` supplies the label from the other
+  axis (`labels["y"]` under `"x unified"`, `labels["x"]` under `"y unified"`).
+  `title=` and `fields=` templates describe
   one hovered row and are not used by the unified readout, so a line or area
   chart with either keeps `"closest"` unless you set `hover_mode` yourself.
 - The spike line is the crosshair line, so the `crosshair_x`/`crosshair_y`
@@ -271,7 +273,7 @@ each placeholder is replaced with the value from the hovered row.
 Line and area charts already do this by default. For other charts, pass
 `hover_mode="x unified"`, e.g. `xy.scatter_chart(..., hover_mode="x unified")`.
 The cursor snaps to the nearest x anywhere over the plot and one tooltip lists
-each series that has a point at that x. Pass `hover_mode="closest"` to turn it
+each series whose nearest point is within 20 px of that x. Pass `hover_mode="closest"` to turn it
 off on a line or area chart.
 
 ### How do I disable tooltips on a chart?
