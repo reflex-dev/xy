@@ -310,6 +310,9 @@ existing `xy:hover` two-stage behavior is preserved: the payload
 re-dispatches with `exact: true` when the kernel's f64 pick reply lands, and
 on static/standalone charts `points[].row` comes from browser-resident data
 with no exact upgrade — the same honesty rule the LOD tiers follow.
+Under a unified `hover_mode` (interaction spec §7.1) `points` lists every
+series reported at the snapped position, the payload adds `"hover_mode"`,
+and the `exact: true` re-dispatch waits until every row's pick has answered.
 
 **The active flag is trustworthy.** `active: true` is always eventually
 followed by an `active: false` when the pointer leaves the chart, even when

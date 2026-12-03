@@ -7280,7 +7280,12 @@ export class ChartView {
   }
 
   _drawHoverState() {
-    const hit = this._hoverTarget;
+    // A unified readout marks every reported point, not only the winner.
+    const hits = this._unified ? this._unified.hits : [this._hoverTarget];
+    for (const hit of hits) this._drawHoverTarget(hit);
+  }
+
+  _drawHoverTarget(hit) {
     if (!hit || !hit.g) return;
     const g = hit.g;
     if (g.trace.kind !== "scatter" || g.tier === "density" || g._legendHidden) return;
@@ -9659,6 +9664,16 @@ export class ChartView {
     const rect = this.canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
+    const mode = this._hoverMode();
+    if (mode !== "closest" && this._unifiedHover(e, cssX, cssY, mode)) return;
+    // Nothing answered a unified readout here (or the mode is closest): drop
+    // any unified state so the closest-point path below starts clean rather
+    // than treating the old winner as "still hovered".
+    if (this._unified) {
+      this._hideTooltip();
+      this._hoverId = -1;
+      this._hoverTarget = null;
+    }
     const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     if (!hit) {
       const hadHover = this._hoverId !== -1;

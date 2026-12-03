@@ -39,6 +39,12 @@ def browser_behavior_demo():
     return reflex_xy.chart(chart, height="360px")
 ~~~
 
+`hover_mode` chooses what hover reports. The default, `"closest"`, reads the
+mark under the cursor. `"x unified"` snaps to the nearest x anywhere over the
+plot and lists every series' value there in one tooltip, with a spike line at
+that x; `"y unified"` does the same along y. See
+[Show Every Series at One X](/docs/xy/components/tooltips/#show-every-series-at-one-x).
+
 Standalone HTML keeps these local browser behaviors. It cannot invoke Python
 because no kernel or server is attached.
 

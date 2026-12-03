@@ -861,6 +861,9 @@ Object.assign(ChartView.prototype, {
     } else if (msg.type === "append") {
       this._applyAppend(msg, buffers);
     } else if (msg.type === "pick_result") {
+      // A unified readout issues one pick per row on consecutive sequence
+      // numbers (52_tooltip.ts); each reply refines its own row.
+      if (this._unifiedOwnsPick(msg.seq)) { this._applyUnifiedPick(msg); return; }
       if (msg.seq !== undefined && msg.seq !== this._pickSeq) return;
       if (!msg.row) { this._hideTooltip(); return; }
       // The kernel returns exact values for the picked trace only. Rehydrate
@@ -877,16 +880,7 @@ Object.assign(ChartView.prototype, {
       // A reply for a trace no longer in gpuTraces (dropped by a data update
       // while the pick was in flight) has no mapping source and describes a
       // mark that no longer exists — a miss.
-      const rowG = this.gpuTraces.find((t) => t.trace.id === msg.row.trace);
-      if (!rowG) { this._hideTooltip(); return; }
-      for (const channel of ["x", "y"]) {
-        if (typeof msg.row[channel] !== "number") continue;
-        const [value, kind] = this._sourceDisplayValue(
-          rowG, channel, msg.row[channel], msg.row[`${channel}_kind`],
-        );
-        msg.row[channel] = value;
-        if (kind === undefined) delete msg.row[`${channel}_kind`];
-      }
+      if (!this._normalizePickRow(msg.row)) { this._hideTooltip(); return; }
       const local = this._lastRow;
       if (local && local.trace === msg.row.trace && local.index === msg.row.index) {
         for (const [key, value] of Object.entries(local)) {

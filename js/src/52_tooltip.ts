@@ -1,6 +1,11 @@
 import { fmtCategory, fmtNumberSpec, fmtValue } from "./30_ticks";
 import { ChartView } from "./50_chartview";
 
+// Plotly's default `hoverdistance`: how far (CSS px, along the hover
+// dimension) a series' point may sit from the snapped position and still be
+// reported in a unified readout.
+const UNIFIED_HOVER_DISTANCE_PX = 20;
+
 // ChartView tooltip resolution: map a hovered vertex back to its source
 // row, denormalize units, and compose the tooltip lines/DOM. Split out of
 // 50_chartview.js; augments the prototype so `this.*` is unchanged.
@@ -479,7 +484,7 @@ Object.assign(ChartView.prototype, {
 
   _tooltipLines(items) {
     return items.map((item) => (
-      item.kind === "field" ? `${item.label}: ${item.value}` : item.value
+      item.kind === "field" || item.kind === "series" ? `${item.label}: ${item.value}` : item.value
     ));
   },
 
@@ -492,7 +497,16 @@ Object.assign(ChartView.prototype, {
         row.textContent = item.value;
       } else {
         this._applySlot(row, "tooltip_row");
-        if (item.kind === "field") {
+        if (item.kind === "series") {
+          // Unified hover rows identify their series by its paint, like the
+          // legend does. The color rides a custom property so `tooltip_swatch`
+          // styles can restyle (or replace) the chip without losing it.
+          const swatch = document.createElement("span");
+          this._applySlot(swatch, "tooltip_swatch");
+          if (item.color) swatch.style.setProperty("--xy-tooltip-swatch-paint", item.color);
+          row.appendChild(swatch);
+        }
+        if (item.kind === "field" || item.kind === "series") {
           const label = document.createElement("span");
           this._applySlot(label, "tooltip_label");
           label.textContent = item.label;
@@ -545,6 +559,10 @@ Object.assign(ChartView.prototype, {
   _hideTooltip() {
     this.tooltip.style.display = "none";
     this._tooltipAnchor = null;
+    if (this._unified) {
+      this._unified = null;
+      this._hideUnifiedSpike();
+    }
   },
 
   // A hidden retained anchor is off-screen and may return after another draw.
@@ -553,19 +571,25 @@ Object.assign(ChartView.prototype, {
     const pos = this._tooltipAnchorPx();
     if (!pos) {
       this.tooltip.style.display = "none";
+      if (this._unified) this._hideUnifiedSpike();
       return;
     }
     this.tooltip.style.display = "block";
-    this._placeTooltip(pos.lx, pos.ly);
+    this._placeTooltip(pos.lx, pos.ly, !!this._unified);
+    if (this._unified) this._positionUnifiedSpike(pos);
   },
 
-  _placeTooltip(lx, ly) {
+  _placeTooltip(lx, ly, flipX = false) {
     const tw = this.tooltip.offsetWidth;
     const th = this.tooltip.offsetHeight;
     const edge = 4;
     const gap = 12;
     const maxLeft = Math.max(edge, this.size.w - tw - edge);
-    const left = Math.max(edge, Math.min(lx + gap, maxLeft));
+    // A unified readout sits beside its hover line; clamping it back over the
+    // line would cover the very points it describes, so it flips sides.
+    const left = flipX && lx + gap + tw > this.size.w - edge
+      ? Math.max(edge, lx - gap - tw)
+      : Math.max(edge, Math.min(lx + gap, maxLeft));
     const below = ly + gap;
     const above = ly - th - gap;
     const top = below + th <= this.size.h - edge ? below : Math.max(edge, above);
@@ -608,5 +632,412 @@ Object.assign(ChartView.prototype, {
       const rect = this.root.getBoundingClientRect();
       this._placeTooltip(clientX - rect.left, clientY - rect.top);
     }
+  },
+  // -- unified hover (interaction spec §7.1: Plotly `hovermode`) -------------
+  //
+  // `hover_mode="x unified"` answers "what does every series read at this x?"
+  // instead of "which mark is under the cursor?". The cursor only needs to be
+  // somewhere over the plot: it snaps to the nearest data position along the
+  // hover dimension, every eligible series contributes its point at that
+  // position, and one readout lists them under a shared heading, with a spike
+  // line marking the snapped position. "y unified" is the transpose.
+
+  _hoverMode() {
+    const mode = this.interaction?.hover_mode;
+    if (mode !== "x unified" && mode !== "y unified") return "closest";
+    // Polar has no single "x" to align on; it keeps closest-point hover.
+    if (this.spec?.coords === "polar") return "closest";
+    return mode;
+  },
+
+  // Series that answer a unified readout: plain (x, y) marks with a retained
+  // CPU column — line, scatter, area, bar/column. Area-shaped geometry with no
+  // single value per position (rect marks, ribbons, funnels, heatmaps,
+  // segments), density tiers, legend-hidden series, and error bands (a band is
+  // its series' uncertainty, not a series) stay out; when nothing answers, the
+  // caller falls back to closest-point hover so those charts keep a readout.
+  _unifiedHoverable(g) {
+    if (!g || !g.trace || g.tier === "density" || g._legendHidden) return false;
+    if (g._cpuRibbon || g._cpuFunnel || g._cpuHeatmap || g._cpuRect || g._segmentCpu) return false;
+    if (g.heatmap || g.trace.kind === "error_band") return false;
+    const cpu = g._cpu;
+    return !!(cpu && cpu.x && cpu.y && cpu.x.length && cpu.y.length);
+  },
+
+  _unifiedCount(g) {
+    const cpu = g._cpu;
+    return Math.min(cpu.x.length, cpu.y.length, g.n || cpu.x.length);
+  },
+
+  // Decoded data value of row `i` on one channel, following an in-flight
+  // position transition exactly like the drawn geometry does.
+  _unifiedValue(g, dim, i) {
+    const cpu = g._cpu;
+    const values = cpu[dim];
+    const meta = dim === "x" ? (cpu.xMeta || g.xMeta) : (cpu.yMeta || g.yMeta);
+    const prev = dim === "x" ? g._transitionPrevXValues : g._transitionPrevYValues;
+    const progress = g._transitionPositionProgress;
+    const encoded = prev && Number.isFinite(progress)
+      ? prev[i] + (values[i] - prev[i]) * progress
+      : values[i];
+    return encoded / (meta.scale || 1) + meta.offset;
+  },
+
+  // Whether a channel is non-decreasing, cached per column identity and
+  // length so an append (new arrays or a longer view) re-checks. Sorted
+  // columns — every line and time series — snap with a binary search, so a
+  // multi-million-row series costs O(log n) per pointermove instead of O(n).
+  _unifiedSorted(g, dim, n) {
+    const values = g._cpu[dim];
+    const cache = g._unifiedSortCache || (g._unifiedSortCache = {});
+    const hit = cache[dim];
+    if (hit && hit.values === values && hit.n === n) return hit.sorted;
+    let sorted = true;
+    let prev = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const v = values[i];
+      if (!(v >= prev)) { sorted = false; break; }
+      prev = v;
+    }
+    cache[dim] = { values, n, sorted };
+    return sorted;
+  },
+
+  // Row whose `dim` coordinate is nearest `value`, measured in axis-coordinate
+  // space so log and other monotone scales snap by what the eye sees.
+  _unifiedNearestIndex(g, dim, value) {
+    const axis = this._axis(dim === "x" ? g.xAxis : g.yAxis);
+    const target = this._axisCoord(axis, value);
+    const n = this._unifiedCount(g);
+    if (!n || !Number.isFinite(target)) return -1;
+    const coordAt = (i) => this._axisCoord(axis, this._unifiedValue(g, dim, i));
+    const transitioning = Number.isFinite(g._transitionPositionProgress)
+      && !!(g._transitionPrevXValues || g._transitionPrevYValues);
+    if (!transitioning && !g._visMap && this._unifiedSorted(g, dim, n)) {
+      const meta = dim === "x" ? (g._cpu.xMeta || g.xMeta) : (g._cpu.yMeta || g.yMeta);
+      const encoded = (value - meta.offset) * (meta.scale || 1);
+      const values = g._cpu[dim];
+      let lo = 0;
+      let hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (values[mid] < encoded) lo = mid + 1;
+        else hi = mid;
+      }
+      let best = -1;
+      let bestDist = Infinity;
+      for (const i of [lo - 1, lo]) {
+        if (i < 0 || i >= n) continue;
+        const d = Math.abs(coordAt(i) - target);
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      return best;
+    }
+    // Unsorted or category-filtered rows: a linear scan over what is drawn
+    // (a filtered category's rows must not answer, interaction spec §10).
+    let best = -1;
+    let bestDist = Infinity;
+    const rows = g._visMap || null;
+    const count = rows ? rows.length : n;
+    for (let k = 0; k < count; k++) {
+      const i = rows ? rows[k] : k;
+      if (i >= n) continue;
+      const d = Math.abs(coordAt(i) - target);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    return best;
+  },
+
+  // Canvas-relative pixel position of row `i`, or null when it cannot draw.
+  _unifiedPx(g, i) {
+    const x = this._unifiedValue(g, "x", i);
+    const y = this._unifiedValue(g, "y", i);
+    const [cx, cy] = this._projectDataPoint(g.xAxis || "x", g.yAxis || "y", x, y);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+    return [cx - this.plot.x, cy - this.plot.y];
+  },
+
+  // Two passes, mirroring Plotly: the series position nearest the cursor
+  // along `dim` wins and fixes the hover position; then every series reports
+  // its own point nearest that position, kept only within the hover distance
+  // (so a series that ends early or samples elsewhere does not report a
+  // far-away point as if it were "at" this x).
+  _unifiedHits(cssX, cssY, dim) {
+    const axisOf = (g) => (dim === "x" ? g.xAxis || "x" : g.yAxis || "y");
+    const cursorValue = (g, px) => {
+      const [dx, dy] = this._dataFromCanvas(
+        dim === "x" ? px : cssX, dim === "y" ? px : cssY, g.xAxis || "x", g.yAxis || "y",
+      );
+      return dim === "x" ? dx : dy;
+    };
+    const along = (p) => (dim === "x" ? p[0] : p[1]);
+    const cursor = dim === "x" ? cssX : cssY;
+    const traces = (this.gpuTraces || []).filter((g) => this._unifiedHoverable(g));
+    let win = null;
+    for (const g of traces) {
+      const value = cursorValue(g, cursor);
+      if (!Number.isFinite(value)) continue;
+      const index = this._unifiedNearestIndex(g, dim, value);
+      if (index < 0) continue;
+      const p = this._unifiedPx(g, index);
+      if (!p) continue;
+      const dist = Math.abs(along(p) - cursor);
+      if (!win || dist < win.dist) win = { g, index, p, dist };
+    }
+    if (!win) return null;
+    const position = along(win.p);
+    const extent = dim === "x" ? this.plot.w : this.plot.h;
+    if (position < -0.5 || position > extent + 0.5) return null;
+    const hits = [];
+    for (const g of traces) {
+      let index = win.index;
+      if (g !== win.g) {
+        const value = cursorValue(g, position);
+        if (!Number.isFinite(value)) continue;
+        index = this._unifiedNearestIndex(g, dim, value);
+        if (index < 0) continue;
+      }
+      const p = g === win.g ? win.p : this._unifiedPx(g, index);
+      if (!p || Math.abs(along(p) - position) > UNIFIED_HOVER_DISTANCE_PX) continue;
+      // `index` is a shipped row (what _localRow and the kernel pick speak);
+      // the hover marker addresses the drawn buffer, which a category filter
+      // compacts.
+      const drawIndex = g._visMap ? g._visMap.indexOf(index) : index;
+      hits.push({ trace: g.trace.id, index, drawIndex, g, synthetic: true, axis: axisOf(g) });
+    }
+    const winner = hits.find((h) => h.g === win.g) || null;
+    return winner ? { dim, position, hits, winner } : null;
+  },
+
+  // Returns true when the unified readout handled this pointer position; false
+  // lets the caller run closest-point hover (nothing answered here).
+  _unifiedHover(e, cssX, cssY, mode) {
+    const dim = mode === "y unified" ? "y" : "x";
+    const found = this._unifiedHits(cssX, cssY, dim);
+    if (!found) return false;
+    const { hits, winner } = found;
+    const key = hits.map((h) => `${h.trace}:${h.index}`).join(",");
+    this._lastHoverXY = { clientX: e.clientX, clientY: e.clientY };
+    const g = winner.g;
+    const xAxis = g.xAxis || "x";
+    const yAxis = g.yAxis || "y";
+    // The readout rides the snapped position along `dim` and follows the
+    // cursor across it, so it stays beside the hand without covering points.
+    const [cursorX, cursorY] = this._dataFromCanvas(cssX, cssY, xAxis, yAxis);
+    const snapped = this._unifiedValue(g, dim, winner.index);
+    if (this._unified && this._unified.key === key) {
+      if (this._tooltipAnchor) {
+        if (dim === "x") this._tooltipAnchor.y = cursorY;
+        else this._tooltipAnchor.x = cursorX;
+        this._repositionTooltip();
+      }
+      return true;
+    }
+    if (this._unified || this._hoverId !== -1) this._hideTooltip();
+    const rows = hits.map((h) => this._localRow(h));
+    const winnerAt = hits.indexOf(winner);
+    this._unified = { dim, key, hits, rows, winnerAt, pending: 0, pickBase: -1 };
+    this._hoverId = winner.trace * 1e9 + winner.index;
+    this._hoverTarget = winner;
+    this._lastRow = rows[winnerAt];
+    this._tooltipAnchor = dim === "x"
+      ? { xAxis, yAxis, x: snapped, y: cursorY }
+      : { xAxis, yAxis, x: cursorX, y: snapped };
+    if (![this._tooltipAnchor.x, this._tooltipAnchor.y].every(Number.isFinite)) {
+      this._tooltipAnchor = null;
+    }
+    this._renderUnifiedTooltip();
+    if (this._interactionFlag("hover")) {
+      this._dispatchChartEvent("hover", {
+        row: rows[winnerAt],
+        trace: winner.trace,
+        index: winner.index,
+        view: this._eventView("hover"),
+        ...this._unifiedHoverPayload(e.clientX, e.clientY, false),
+      });
+    }
+    if (this.comm) {
+      // One exact pick per row (§16), on consecutive sequence numbers so each
+      // reply finds its row. Only the winner's pick reaches `on_hover`; the
+      // others are `silent`, so a Python callback still fires once per hover.
+      const base = (this._pickSeq || 0) + 1;
+      this._pickSeq = base + hits.length - 1;
+      this._unified.pickBase = base;
+      this._unified.pending = hits.length;
+      hits.forEach((hit, k) => {
+        const req: any = { type: "pick", seq: base + k, trace: hit.trace, index: hit.index };
+        if (k !== winnerAt) req.silent = true;
+        const hg = hit.g;
+        if (hg && hg.tier === "density" && hg.drill && hg.drill.seq !== undefined) {
+          req.drill_seq = hg.drill.seq;
+        }
+        this.comm.send(req);
+      });
+    }
+    this._drawKeepPick();
+    return true;
+  },
+
+  _unifiedItems(state) {
+    const tooltip = this.spec.tooltip || {};
+    const formats = tooltip.format || {};
+    const labels = tooltip.labels || {};
+    const dim = state.dim;
+    const other = dim === "x" ? "y" : "x";
+    const text = (row, channel) => {
+      const value = row[channel];
+      if (value === undefined || value === null) return null;
+      if (typeof value === "string") return value;
+      return this._formatTooltipValue(value, row[`${channel}_kind`], formats[channel]);
+    };
+    const items = [];
+    const heading = text(state.rows[state.winnerAt], dim);
+    if (heading) items.push({ kind: "title", value: heading });
+    const fallbackLabel = typeof labels[other] === "string" ? labels[other] : other;
+    const seen = new Set();
+    state.rows.forEach((row, k) => {
+      const value = text(row, other);
+      if (value === null) return;
+      const label = this._tooltipSeriesName(row) ?? fallbackLabel;
+      const color = this._seriesColorCss(state.hits[k].g);
+      // A composed series can emit more than one mark for the same data
+      // (a line plus its point markers); one row per visible series.
+      const id = `${label}\u0000${value}\u0000${color}`;
+      if (seen.has(id)) return;
+      seen.add(id);
+      items.push({ kind: "series", label, value, color });
+    });
+    return items;
+  },
+
+  _renderUnifiedTooltip(options: any = {}) {
+    const state = this._unified;
+    if (!state || this.spec.show_tooltip === false) {
+      this.tooltip.style.display = "none";
+      return;
+    }
+    const items = this._unifiedItems(state);
+    if (!this._customTooltip) this._renderBuiltinTooltip(items);
+    if (this.a11yLive && options.announce !== false) {
+      const announcement = this._tooltipLines(items).join(", ");
+      if (this.a11yLive.textContent !== announcement) this.a11yLive.textContent = announcement;
+    }
+    this.tooltip.style.display = "block";
+    const pos = this._tooltipAnchorPx();
+    if (pos) {
+      this._placeTooltip(pos.lx, pos.ly, true);
+      this._positionUnifiedSpike(pos);
+    } else {
+      this.tooltip.style.display = "none";
+      this._hideUnifiedSpike();
+    }
+  },
+
+  // The spike reuses the crosshair line for the hover dimension, so the
+  // existing `crosshair_x` / `crosshair_y` slots and `--chart-crosshair` token
+  // style it. With `crosshair=True` the other line keeps following the cursor.
+  _positionUnifiedSpike(pos) {
+    const state = this._unified;
+    if (!state) return;
+    const line = state.dim === "x" ? this.crosshairX : this.crosshairY;
+    if (!line) return;
+    line.style.display = "block";
+    if (state.dim === "x") {
+      line.style.left = pos.lx + "px";
+      line.style.top = this.plot.y + "px";
+      line.style.height = this.plot.h + "px";
+    } else {
+      line.style.left = this.plot.x + "px";
+      line.style.top = pos.ly + "px";
+      line.style.width = this.plot.w + "px";
+    }
+  },
+
+  _hideUnifiedSpike() {
+    if (this._interactionFlag("crosshair")) return; // the cursor owns the lines
+    if (this.crosshairX) this.crosshairX.style.display = "none";
+    if (this.crosshairY) this.crosshairY.style.display = "none";
+  },
+
+  _unifiedHoverPayload(clientX, clientY, exact) {
+    const state = this._unified;
+    const payload = this._hoverPayload(
+      state.rows[state.winnerAt], state.hits[state.winnerAt], clientX, clientY, exact,
+    );
+    payload.points = state.rows.map((row, k) => {
+      const g = state.hits[k].g;
+      return {
+        trace: (g && g.trace && g.trace.name) || row.trace,
+        index: row.index,
+        row,
+        x_axis: (g && g.xAxis) || "x",
+        y_axis: (g && g.yAxis) || "y",
+        color: this._seriesColorCss(g),
+      };
+    });
+    payload.hover_mode = `${state.dim} unified`;
+    return payload;
+  },
+
+  // Whether a `pick_result` sequence belongs to the live unified readout.
+  _unifiedOwnsPick(seq) {
+    const state = this._unified;
+    return !!state && state.pickBase > 0 && Number.isInteger(seq)
+      && seq >= state.pickBase && seq < state.pickBase + state.hits.length;
+  },
+
+  // Exact f64 replacement for one row of the unified readout (§16). A null
+  // row (a drill swap raced the pick) keeps the instant local value rather
+  // than collapsing the whole readout.
+  _applyUnifiedPick(msg) {
+    const state = this._unified;
+    const k = msg.seq - state.pickBase;
+    state.pending = Math.max(0, state.pending - 1);
+    const local = state.rows[k];
+    const exact = msg.row && this._normalizePickRow(msg.row);
+    if (exact && local && exact.trace === local.trace && exact.index === local.index) {
+      for (const [key, value] of Object.entries(local)) {
+        if (exact[key] === undefined) exact[key] = value;
+      }
+      this._applySharedTooltipFields(exact);
+      state.rows[k] = exact;
+      if (k === state.winnerAt) {
+        this._lastRow = exact;
+        const snapped = exact[state.dim];
+        if (this._tooltipAnchor && typeof snapped === "number" && Number.isFinite(snapped)) {
+          this._tooltipAnchor[state.dim] = snapped;
+        }
+      }
+      this._renderUnifiedTooltip({ announce: false });
+    }
+    if (state.pending === 0 && this._interactionFlag("hover") && this._lastHoverXY) {
+      const xy = this._lastHoverXY;
+      const winner = state.hits[state.winnerAt];
+      this._dispatchChartEvent("hover", {
+        row: state.rows[state.winnerAt],
+        trace: winner.trace,
+        index: winner.index,
+        exact: true,
+        view: this._eventView("hover"),
+        ...this._unifiedHoverPayload(xy.clientX, xy.clientY, true),
+      });
+    }
+  },
+
+  // Kernel rows carry raw axis coordinates; a category axis's code becomes its
+  // label exactly as _localRow did for the instant readout. Returns null for a
+  // trace the client no longer holds (dropped by a data update in flight).
+  _normalizePickRow(row) {
+    const rowG = this.gpuTraces.find((t) => t.trace.id === row.trace);
+    if (!rowG) return null;
+    for (const channel of ["x", "y"]) {
+      if (typeof row[channel] !== "number") continue;
+      const [value, kind] = this._sourceDisplayValue(
+        rowG, channel, row[channel], row[`${channel}_kind`],
+      );
+      row[channel] = value;
+      if (kind === undefined) delete row[`${channel}_kind`];
+    }
+    return row;
   },
 });

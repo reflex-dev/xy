@@ -38,6 +38,7 @@ primitive or structural descendant is a separate DOM element.
 | `tooltip_row` | One tooltip field row |
 | `tooltip_label` | One tooltip field label |
 | `tooltip_value` | One formatted tooltip value |
+| `tooltip_swatch` | Series color chip on a unified-hover row (`--xy-tooltip-swatch-paint`) |
 | `modebar` | Mode/tool bar container |
 | `modebar_drag_handle` | Draggable grip revealed beside the toolbar |
 | `modebar_control_group` | Selection, pan, and export control group |

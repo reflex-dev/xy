@@ -167,6 +167,7 @@ AxisTickLabelStrategy: TypeAlias = str
 DefaultDragAction: TypeAlias = Literal[
     "auto", "none", "pan", "zoom", "select", "select-x", "select-y", "select-lasso"
 ]
+HoverMode: TypeAlias = Literal["closest", "x unified", "y unified"]
 ZoomLimit: TypeAlias = tuple[Optional[float], Optional[float]]
 ZoomLimits: TypeAlias = Union[ZoomLimit, Mapping[str, ZoomLimit]]
 
@@ -355,6 +356,7 @@ class Interaction(Component):
     select: Optional[bool] = None
     brush: Optional[bool] = None
     crosshair: Optional[bool] = None
+    hover_mode: Optional[HoverMode] = None
     navigation: Optional[bool] = None
     pan: Optional[bool] = None
     pan_axes: Optional[tuple[str, ...]] = None
@@ -3489,6 +3491,7 @@ def interaction_config(
     select: Optional[bool] = None,
     brush: Optional[bool] = None,
     crosshair: Optional[bool] = None,
+    hover_mode: Optional[HoverMode] = None,
     navigation: Optional[bool] = None,
     pan: Optional[bool] = None,
     pan_axes: Optional[tuple[str, ...]] = None,
@@ -3513,6 +3516,13 @@ def interaction_config(
         select: Whether shift-drag box selection is enabled.
         brush: Whether brush selection is enabled.
         crosshair: Whether plot-aligned hover guides are shown.
+        hover_mode: How hover finds what to report, named after Plotly's
+            ``hovermode``. ``"closest"`` (the default) reports the mark under
+            the cursor. ``"x unified"`` snaps to the nearest x anywhere over
+            the plot and lists every series' value at that x in one tooltip,
+            with a vertical spike line; ``"y unified"`` is the same along y.
+            Series whose point at that position is more than 20 px away are
+            left out. Polar charts keep closest-point hover.
         navigation: Whether pointer drag and wheel gestures pan or zoom the chart.
         pan: Whether plain-drag pan is enabled. ``False`` ignores plain-drag
             pan gestures and contains every zoom-enabled axis to its home
@@ -3559,6 +3569,7 @@ def interaction_config(
         select=select,
         brush=brush,
         crosshair=crosshair,
+        hover_mode=hover_mode,
         navigation=navigation,
         pan=pan,
         pan_axes=pan_axes,
@@ -3675,6 +3686,7 @@ class Chart(Component):
         select: Optional[bool] = None,
         brush: Optional[bool] = None,
         crosshair: Optional[bool] = None,
+        hover_mode: Optional[HoverMode] = None,
         navigation: Optional[bool] = None,
         pan: Optional[bool] = None,
         pan_axes: Optional[tuple[str, ...]] = None,
@@ -3716,6 +3728,8 @@ class Chart(Component):
             select: Whether shift-drag box selection is enabled.
             brush: Whether brush selection is enabled.
             crosshair: Whether plot-aligned hover guides are shown.
+            hover_mode: ``"closest"`` (default), ``"x unified"``, or
+                ``"y unified"``; see :func:`interaction_config`.
             navigation: Whether browser pan and zoom navigation is enabled.
             pan: Whether plain-drag panning is enabled.
             pan_axes: Declared axis IDs translated by pan gestures.
@@ -3761,6 +3775,7 @@ class Chart(Component):
         self._select_switch = select
         self.brush = brush
         self.crosshair = crosshair
+        self.hover_mode = hover_mode
         self.navigation = navigation
         self.pan = pan
         self.pan_axes = pan_axes
@@ -3902,6 +3917,7 @@ class Chart(Component):
             or self._select_switch is not None
             or self.brush is not None
             or self.crosshair is not None
+            or self.hover_mode is not None
             or self.navigation is not None
             or self.pan is not None
             or self.pan_axes is not None
@@ -3922,6 +3938,7 @@ class Chart(Component):
                 select=self._select_switch,
                 brush=self.brush,
                 crosshair=self.crosshair,
+                hover_mode=self.hover_mode,
                 navigation=self.navigation,
                 pan=self.pan,
                 pan_axes=self.pan_axes,
@@ -3944,6 +3961,7 @@ class Chart(Component):
                 select=node.select,
                 brush=node.brush,
                 crosshair=node.crosshair,
+                hover_mode=node.hover_mode,
                 navigation=node.navigation,
                 pan=node.pan,
                 pan_axes=node.pan_axes,

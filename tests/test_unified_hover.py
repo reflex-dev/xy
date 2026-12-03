@@ -1,0 +1,357 @@
+"""Unified hover — Plotly's ``hovermode="x unified"`` (interaction spec §7.1).
+
+Python half: the ``hover_mode`` switch validates, reaches the wire spec from
+both the chart keyword and ``interaction_config``, and a ``silent`` pick
+refines a unified row without firing ``on_hover`` again. Browser half drives
+the real render client in headless Chromium: the cursor snaps to the nearest
+x anywhere over the plot, every series reports its value there, the spike line
+marks the snapped x, kernel exact-value replies refine each row, and closest
+mode is unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import xy
+from conftest import run_browser_probe
+from xy._figure import Figure
+from xy.channel import ChannelCallbacks, handle_message
+from xy.export import find_chromium
+
+_RENDER_CALL = 'xy.renderStandalone(document.getElementById("chart"), spec, buf);'
+_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+
+
+def _weekly(**kwargs) -> xy.Chart:
+    return xy.line_chart(
+        xy.line(_DAYS, [5, 5, 5, 11, 0], name="Booked"),
+        xy.line(_DAYS, [0, 2, 5, 5, 0], name="Held"),
+        xy.line(_DAYS, [0, 1, 4, 3, 0], name="Qualified held"),
+        width=640,
+        height=360,
+        **kwargs,
+    )
+
+
+# -- Python surface -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["closest", "x unified", "y unified"])
+def test_hover_mode_reaches_the_wire_from_chart_and_config(mode: str) -> None:
+    by_kwarg = _weekly(hover_mode=mode).figure()._interaction_spec()
+    by_config = (
+        xy.line_chart(xy.line([0, 1], [0, 1]), xy.interaction_config(hover_mode=mode))
+        .figure()
+        ._interaction_spec()
+    )
+    assert by_kwarg["hover_mode"] == mode
+    assert by_config["hover_mode"] == mode
+
+
+def test_hover_mode_is_absent_until_set() -> None:
+    assert "hover_mode" not in _weekly().figure()._interaction_spec()
+
+
+@pytest.mark.parametrize("bad", ["x", "y", "unified", "X Unified", True, 1])
+def test_hover_mode_rejects_unknown_modes(bad) -> None:
+    with pytest.raises(ValueError, match="hover_mode must be one of"):
+        Figure().set_interaction(hover_mode=bad)
+
+
+def test_plain_axis_mode_names_the_unified_spelling() -> None:
+    with pytest.raises(ValueError, match="'x unified'"):
+        Figure().set_interaction(hover_mode="x")
+
+
+def test_silent_pick_refines_without_firing_on_hover() -> None:
+    fig = Figure().scatter([0.0, 1.0, 2.0], [3.0, 4.0, 5.0])
+    fired: list[dict] = []
+    callbacks = ChannelCallbacks(on_hover=fired.append)
+
+    loud = handle_message(fig, {"type": "pick", "seq": 7, "trace": 0, "index": 1}, None, callbacks)
+    quiet = handle_message(
+        fig, {"type": "pick", "seq": 8, "trace": 0, "index": 2, "silent": True}, None, callbacks
+    )
+
+    assert loud is not None and quiet is not None
+    assert loud[0]["seq"] == 7 and loud[0]["row"]["y"] == 4.0
+    assert quiet[0]["seq"] == 8 and quiet[0]["row"]["y"] == 5.0
+    assert [row["index"] for row in fired] == [1]
+
+
+# -- browser ------------------------------------------------------------------
+
+
+def _run(tmp_path: Path, document: str, attribute: str, label: str) -> dict:
+    chromium = find_chromium()
+    if chromium is None:
+        pytest.skip("Chromium unavailable")
+    return run_browser_probe(
+        chromium, document, tmp_path / f"{attribute}.html", attribute, label=label
+    )
+
+
+_PROBE_PRELUDE = """
+  const view = xy.renderStandalone(document.getElementById("chart"), spec, buf);
+  try {
+    view._drawNow();
+    const c = view.canvas;
+    const r = c.getBoundingClientRect();
+    const move = (cssX, cssY) => c.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: r.left + cssX, clientY: r.top + cssY, bubbles: true, cancelable: true,
+    }));
+    // Canvas-relative pixel x of category `i` on the x axis.
+    const pxOf = (i) => view._projectDataPoint("x", "y", i, 0)[0] - view.plot.x;
+    const text = () => [...view.tooltip.children].map((row) => row.textContent);
+    const shown = () => view.tooltip.style.display === "block";
+    const spike = () => view.root.querySelector('[data-xy-slot="crosshair_x"]');
+    const hovers = [];
+    view.root.addEventListener("xy:hover", (e) => hovers.push(e.detail));
+"""
+
+_PROBE_CATCH = """
+  } catch (err) {
+    document.body.setAttribute("%s-error", String((err && err.stack) || err));
+  }
+"""
+
+_UNIFIED_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    // Between Wed (2) and Thu (3), nearer Thu, well away from any line.
+    const between = pxOf(2) + 0.7 * (pxOf(3) - pxOf(2));
+    move(between, 4);
+    const lines = text();
+    const snappedHeading = lines[0] === "Thu";
+    const everySeries = JSON.stringify(lines.slice(1))
+      === JSON.stringify(["Booked11", "Held5", "Qualified held3"]);
+    const swatches = [...view.tooltip.querySelectorAll('[data-xy-slot="tooltip_swatch"]')];
+    const swatchesPainted = swatches.length === 3 && swatches.every(
+      (s) => /^rgb\\(/.test(s.style.getPropertyValue("--xy-tooltip-swatch-paint")));
+    const line = spike();
+    const spikeAtThu = !!line && line.style.display === "block"
+      && Math.abs(parseFloat(line.style.left) - (pxOf(3) + view.plot.x)) < 0.6;
+    // The readout sits beside the spike, never over it.
+    const tipLeft = parseFloat(view.tooltip.style.left);
+    const tipRight = tipLeft + view.tooltip.offsetWidth;
+    const besideSpike = tipLeft > parseFloat(line.style.left)
+      || tipRight < parseFloat(line.style.left);
+
+    const event = hovers[hovers.length - 1];
+    const eventCarriesEveryPoint = !!event && event.points.length === 3
+      && event.hover_mode === "x unified" && event.row.x === "Thu"
+      && event.points.map((p) => p.trace).join("|") === "Booked|Held|Qualified held";
+
+    // Moving vertically at the same x keeps the readout: no new hover event.
+    const before = hovers.length;
+    move(between, view.plot.h - 4);
+    const stableAtSameX = hovers.length === before && text()[0] === "Thu" && shown();
+
+    // Crossing the midpoint re-snaps to Wed.
+    move(pxOf(2) + 0.3 * (pxOf(3) - pxOf(2)), 4);
+    const resnapped = text()[0] === "Wed" && hovers.length === before + 1;
+
+    // Leaving clears the readout and the spike (crosshair is off).
+    c.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    const cleared = !shown() && spike().style.display === "none" && view._unified === null;
+
+    document.body.setAttribute("data-xy-unified-probe", JSON.stringify({
+      snappedHeading, everySeries, swatchesPainted, spikeAtThu, besideSpike,
+      eventCarriesEveryPoint, stableAtSameX, resnapped, cleared,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-unified-probe"
+)
+
+
+def test_x_unified_snaps_to_nearest_x_and_lists_every_series(tmp_path: Path) -> None:
+    html = _weekly(hover_mode="x unified", hover=True).to_html()
+    assert _RENDER_CALL in html
+    result = _run(
+        tmp_path,
+        html.replace(_RENDER_CALL, _UNIFIED_PROBE),
+        "data-xy-unified-probe",
+        label="unified hover probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_KERNEL_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const sent = [];
+    view.comm = { send: (m) => sent.push(m) };
+    move(pxOf(3), 4);
+    const picks = sent.filter((m) => m.type === "pick");
+    const onePickPerRow = picks.length === 3
+      && picks.every((m, k) => m.seq === picks[0].seq + k)
+      && picks.map((m) => m.trace).join(",") === "0,1,2";
+    // Exactly one pick may fire Python's on_hover.
+    const oneLoudPick = picks.filter((m) => m.silent !== true).length === 1;
+
+    // The exact reply for "Held" refines that row only.
+    const held = picks[1];
+    view._onKernelMsg({ type: "pick_result", seq: held.seq,
+      row: { trace: held.trace, index: held.index, x: 3, y: 5.25 } }, []);
+    const refined = JSON.stringify(text())
+      === JSON.stringify(["Thu", "Booked11", "Held5.25", "Qualified held3"]);
+    // A null reply (a drill swap raced the pick) keeps the local value.
+    view._onKernelMsg({ type: "pick_result", seq: picks[2].seq, row: null }, []);
+    const nullKeepsRow = shown() && text()[3] === "Qualified held3";
+    const exactBefore = hovers.filter((d) => d.exact).length;
+    view._onKernelMsg({ type: "pick_result", seq: picks[0].seq,
+      row: { trace: 0, index: 3, x: 3, y: 11 } }, []);
+    // Once every row has answered, one exact event carries all of them.
+    const exactEvents = hovers.filter((d) => d.exact);
+    const exactOnceComplete = exactBefore === 0 && exactEvents.length === 1
+      && exactEvents[0].points.length === 3
+      && exactEvents[0].points[1].row.y === 5.25;
+
+    // A late reply for an abandoned readout must not resurrect it.
+    c.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    view._onKernelMsg({ type: "pick_result", seq: held.seq,
+      row: { trace: held.trace, index: held.index, x: 3, y: 5.25 } }, []);
+    const staleIgnored = !shown();
+
+    document.body.setAttribute("data-xy-unified-kernel-probe", JSON.stringify({
+      onePickPerRow, oneLoudPick, refined, nullKeepsRow, exactOnceComplete, staleIgnored,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-unified-kernel-probe"
+)
+
+
+def test_x_unified_refines_each_row_from_kernel_picks(tmp_path: Path) -> None:
+    html = _weekly(hover_mode="x unified", hover=True).to_html()
+    result = _run(
+        tmp_path,
+        html.replace(_RENDER_CALL, _KERNEL_PROBE),
+        "data-xy-unified-kernel-probe",
+        label="unified hover kernel probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_CLOSEST_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    move(pxOf(2) + 0.5 * (pxOf(3) - pxOf(2)), 4);
+    const nothingBetweenPoints = !shown();
+    const noSpike = spike() === null;
+    document.body.setAttribute("data-xy-closest-probe", JSON.stringify({
+      nothingBetweenPoints, noSpike,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-closest-probe"
+)
+
+
+def test_closest_mode_is_unchanged(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        _weekly().to_html().replace(_RENDER_CALL, _CLOSEST_PROBE),
+        "data-xy-closest-probe",
+        label="closest hover probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_DISTANCE_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    // "Dense" samples every 0.1; "Sparse" only at 0 and 10. At x=5 the sparse
+    // series has no point within the hover distance, so it is left out.
+    const xAt = (v) => view._projectDataPoint("x", "y", v, 0)[0] - view.plot.x;
+    move(xAt(5.02), 4);
+    const midOnlyDense = JSON.stringify(text().slice(1)) === JSON.stringify(["Dense5"]);
+    move(xAt(10), 4);
+    const endBoth = text().length === 3 && text()[0] === "10";
+    // Binary search on the sorted column agrees with a full scan.
+    const g = view.gpuTraces[0];
+    let agree = true;
+    for (let v = -1; v <= 11; v += 0.037) {
+      const fast = view._unifiedNearestIndex(g, "x", v);
+      let best = -1, bestDist = Infinity;
+      for (let i = 0; i < g._cpu.x.length; i++) {
+        const d = Math.abs(view._unifiedValue(g, "x", i) - v);
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      const tie = Math.abs(Math.abs(view._unifiedValue(g, "x", fast) - v) - bestDist) < 1e-9;
+      if (fast !== best && !tie) agree = false;
+    }
+    const sortedCached = g._unifiedSortCache.x.sorted === true;
+    document.body.setAttribute("data-xy-distance-probe", JSON.stringify({
+      midOnlyDense, endBoth, agree, sortedCached,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-distance-probe"
+)
+
+
+def test_series_beyond_the_hover_distance_are_left_out(tmp_path: Path) -> None:
+    dense_x = [i / 10 for i in range(101)]
+    chart = xy.line_chart(
+        xy.line(dense_x, [round(v, 1) for v in dense_x], name="Dense"),
+        xy.line([0.0, 10.0], [1.0, 2.0], name="Sparse"),
+        width=640,
+        height=360,
+        hover_mode="x unified",
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _DISTANCE_PROBE),
+        "data-xy-distance-probe",
+        label="unified hover distance probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_Y_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const yAt = (v) => view._projectDataPoint("x", "y", 0, v)[1] - view.plot.y;
+    move(view.plot.w / 2, yAt(2.1));
+    const heading = text()[0] === "2";
+    const rows = JSON.stringify(text().slice(1)) === JSON.stringify(["A1", "B3"]);
+    const line = view.root.querySelector('[data-xy-slot="crosshair_y"]');
+    const horizontalSpike = !!line && line.style.display === "block"
+      && Math.abs(parseFloat(line.style.top) - (yAt(2) + view.plot.y)) < 0.6
+      && spike().style.display === "none";
+    document.body.setAttribute("data-xy-y-probe", JSON.stringify({
+      heading, rows, horizontalSpike,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-y-probe"
+)
+
+
+def test_y_unified_is_the_transpose(tmp_path: Path) -> None:
+    chart = xy.scatter_chart(
+        xy.scatter([1.0, 5.0], [2.0, 8.0], name="A"),
+        xy.scatter([3.0, 6.0], [2.0, 9.0], name="B"),
+        width=640,
+        height=360,
+        hover_mode="y unified",
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _Y_PROBE),
+        "data-xy-y-probe",
+        label="y unified probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+def test_polar_keeps_closest_hover() -> None:
+    chart = xy.polar_chart(xy.line([0.0, 1.0, 2.0], [1.0, 2.0, 3.0]), hover_mode="x unified")
+    spec = chart.figure()._interaction_spec()
+    # The setting rides the wire unchanged; the client resolves polar to
+    # closest (52_tooltip.ts `_hoverMode`), so pin that branch textually.
+    assert spec["hover_mode"] == "x unified"
+    source = (Path(__file__).resolve().parents[1] / "js" / "src" / "52_tooltip.ts").read_text()
+    assert 'if (this.spec?.coords === "polar") return "closest";' in source
+    assert json.dumps(spec)  # wire-serializable

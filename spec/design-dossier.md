@@ -716,6 +716,9 @@ Part I said "60fps" without defining what has to happen inside a frame. The budg
 
 **Hover semantics per tier** (the doc previously defined hover only for direct draws):
 - *Tier 0/1:* GPU pick → point ID → exact source-row readout (f64/i64, via §16).
+  Unified hover (`hover_mode="x unified"`, interaction spec §7.1) replaces the
+  pick with a CPU snap along one axis — binary search on sorted columns — and
+  refines every reported row through the same exact pick.
 - *Tier 2 (aggregated):* the pick target is a **bin**, not a point. Hover shows bin
   summary (count, x/y range, aggregate value). Click-to-drill spawns a worker query
   that returns the top-k underlying rows from the column store — honest about

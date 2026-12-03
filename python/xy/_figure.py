@@ -490,6 +490,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         select: Optional[bool] = None,
         brush: Optional[bool] = None,
         crosshair: Optional[bool] = None,
+        hover_mode: Optional[str] = None,
         navigation: Optional[bool] = None,
         pan: Optional[bool] = None,
         pan_axes: Optional[tuple[str, ...]] = None,
@@ -538,6 +539,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
             updates["zoom_limits"] = zoom_limits
         if default_drag_action is not None:
             updates["default_drag_action"] = self._default_drag_action(default_drag_action)
+        if hover_mode is not None:
+            updates["hover_mode"] = self._hover_mode(hover_mode)
         if link_group is not None:
             group = self._optional_text(link_group, "interaction link_group")
             if not group:
@@ -804,6 +807,21 @@ class Figure(AnnotationsMixin, PayloadMixin):
             choices = ", ".join(repr(mode) for mode in sorted(allowed))
             raise ValueError(f"interaction default_drag_action must be one of {choices}")
         return value
+
+    @staticmethod
+    def _hover_mode(value: Any) -> str:
+        """Validate a Plotly-style ``hovermode`` (interaction spec §7.1)."""
+        allowed = ("closest", "x unified", "y unified")
+        if isinstance(value, str) and value in allowed:
+            return value
+        choices = ", ".join(repr(mode) for mode in allowed)
+        hint = ""
+        if value in ("x", "y"):
+            hint = (
+                f"; per-series floating labels (Plotly's {value!r}) are not "
+                f"supported, use {value + ' unified'!r} for one readout of every series"
+            )
+        raise ValueError(f"interaction hover_mode must be one of {choices}{hint}")
 
     @staticmethod
     def _zoom_limit_pair(value: Any, label: str) -> list[Optional[float]]:
@@ -1869,6 +1887,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
             spec["default_drag_action"] = self._default_drag_action(
                 self.interaction["default_drag_action"]
             )
+        if "hover_mode" in self.interaction:
+            spec["hover_mode"] = self._hover_mode(self.interaction["hover_mode"])
         link_group = self.interaction.get("link_group")
         if link_group is not None:
             group = self._optional_text(link_group, "interaction link_group")

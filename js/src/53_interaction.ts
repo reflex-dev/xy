@@ -145,7 +145,9 @@ Object.assign(ChartView.prototype, {
     });
     this._listen(this.selLasso, "pointercancel", cancelLassoHandleDrag);
 
-    if (this._interactionFlag("crosshair")) {
+    // Unified hover (`hover_mode`) draws its spike line with the crosshair's
+    // line, so it needs the elements even when the cursor crosshair is off.
+    if (this._interactionFlag("crosshair") || this._hoverMode() !== "closest") {
       this.crosshairX = document.createElement("div");
       this.crosshairX.style.cssText =
         "position:absolute;display:none;pointer-events:none;z-index:3;width:1px;";
@@ -616,7 +618,7 @@ Object.assign(ChartView.prototype, {
   },
 
   _updateCrosshair(e) {
-    if (!this.crosshairX || !this.crosshairY) return;
+    if (!this.crosshairX || !this.crosshairY || !this._interactionFlag("crosshair")) return;
     const rect = this.canvas.getBoundingClientRect();
     const rootRect = this.root.getBoundingClientRect();
     const x = e.clientX - rect.left;

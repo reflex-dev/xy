@@ -52,7 +52,8 @@ the switch is never set. The non-boolean viewport keys — `default_drag_action`
 | `click` | off | `_click` returns immediately: no `xy:click` event and no `click` message to the kernel. |
 | `select` | on | Suppresses the `xy:select` event and the `select_clear` message, removes the modebar Selection menu, and (with `brush`) disables shift-drag. |
 | `brush` | on | Same conjunction: `canBrush = brush && select` (`53_interaction.ts:115`) gates every selection drag and the modebar Selection menu. |
-| `crosshair` | off | The two guide elements are created only when the flag is true, at init (`53_interaction.ts:80`). Not togglable after mount. |
+| `crosshair` | off | The two guide elements are created only when the flag is true (or `hover_mode` is unified, which borrows one as its spike line, §7.1), at init (`53_interaction.ts`). Not togglable after mount. |
+| `hover_mode` | `"closest"` | Not a boolean: `"closest"`, `"x unified"`, or `"y unified"` (Plotly's `hovermode` spelling). Unified modes are specified in §7.1. Validated at construction; Plotly's per-series `"x"`/`"y"` modes raise with a pointer to the unified spelling. Polar charts resolve to `"closest"` client-side. Not togglable after mount. |
 | `navigation` | on | Master gate on pointer-drag pan, wheel zoom, box-zoom drags, dblclick reset, and every modebar viewport control. Selection-mode double-click clear is a selection action and is unaffected. |
 | `pan` | on | Plain-drag pan is ignored, the modebar Pan button is not built, and every zoom-enabled axis is contained (§2.2). Requires `navigation`. Pans `pan_axes` (§2.1). |
 | `zoom` | on | Master zoom gate: wheel zoom, box zoom, and the zoom actions inside the modebar menu are all ignored. The same dropdown can remain for view history when `history` is on. Requires `navigation`. Zooms `zoom_axes` (§2.1). |
@@ -163,7 +164,7 @@ aliases for `ranges.x`/`ranges.y` (`50_chartview.ts`, `_eventView`).
 
 | Event | Detail |
 | --- | --- |
-| `xy:hover` | `{row, trace, index, view}` plus the structured payload `{active: true, cursor: {px, data}, points}` (view-state.md §7.1) — genuinely additive; the kernel's exact-value reply re-dispatches with `exact: true` and a refreshed payload. `cursor.px` is chart-root-relative pixels; `cursor.data` is keyed by **exact axis ID** with one entry per declared axis; each `points[]` entry carries `trace` (series name), `index`, `row`, its `x_axis`/`y_axis` bindings, and the series `color`. |
+| `xy:hover` | `{row, trace, index, view}` plus the structured payload `{active: true, cursor: {px, data}, points}` (view-state.md §7.1) — genuinely additive; the kernel's exact-value reply re-dispatches with `exact: true` and a refreshed payload. `cursor.px` is chart-root-relative pixels; `cursor.data` is keyed by **exact axis ID** with one entry per declared axis; each `points[]` entry carries `trace` (series name), `index`, `row`, its `x_axis`/`y_axis` bindings, and the series `color`. Under a unified `hover_mode`, `points[]` holds every reported series and the payload adds `hover_mode` (§7.1). |
 | `xy:leave` | `{view, active: false}` with `source: "leave"`. Dispatched by canvas pointer exit and by a document-level missed-leave backstop: browsers skip boundary events when the element under a stationary cursor changes (page scroll, hit-test churn), so while a pointer-owned readout is live, a `pointerover` whose target left the chart root runs the same exit path (`53_interaction.ts` `_pointerHoverExit`). Keyboard readouts are exempt — they survive mouse movement elsewhere and are dismissed by `Escape`. |
 | `xy:click` | `{x, y, view, row, trace, index}`; `row`/`trace`/`index` are `null` when the click hit no mark. |
 | `xy:brush` | `{range: {x0, x1, y0, y1}, view}` for box/axis-range drags, or `{polygon: [[x, y], …], view}` for lasso. |
@@ -397,6 +398,62 @@ The hover tooltip is anchored in data space, not at the cursor
 - Keyboard traversal can focus a point outside the current view; its readout
   keeps the edge-clamped placement (the anchor is dropped when its
   projection starts outside the plot rect).
+
+### 7.1 Unified hover (`hover_mode`)
+
+`hover_mode="x unified"` mirrors Plotly's `hovermode="x unified"`: the cursor
+does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
+(`_unifiedHits`, `_unifiedHover`), wired from `_hover` in `50_chartview.ts`.
+`"y unified"` is the same contract with the axes swapped.
+
+- **Eligible series.** Plain (x, y) marks with a retained CPU column: line,
+  scatter, area, bar/column. Rect marks (histogram, box), ribbons, funnels,
+  heatmaps, segments, density tiers, legend-hidden series, and `error_band`
+  do not answer. When no eligible series answers, the pointer falls through to
+  closest-point hover, so those charts keep their readout.
+- **Snap.** Pass 1: every eligible series finds its row nearest the cursor
+  along the hover dimension (in axis-coordinate space, so log axes snap by
+  screen distance); the row nearest in pixels wins and fixes the hover
+  position. There is no distance cap on the winner — anywhere over the plot
+  snaps. Pass 2: every series reports its row nearest that position, kept only
+  within 20 CSS px of it (Plotly's default `hoverdistance`), so a series that
+  ends early or samples elsewhere is not reported as if it were at that x.
+  Rows hidden by a legend category filter never answer.
+- **Cost.** A non-decreasing column (every line and time series) snaps by
+  binary search, O(log n) per pointermove; sortedness is checked once per
+  column identity and length (an append re-checks). Unsorted, category-
+  filtered, and mid-transition columns use a linear scan, the same cost as
+  closest-point CPU hover.
+- **Readout.** Title: the snapped position's value on the hover axis (a
+  category label, or the value formatted with `tooltip(format={"x": ...})`
+  when set). One `series` row per reported series in trace order: a
+  `tooltip_swatch` chip painted with the series color (via
+  `--xy-tooltip-swatch-paint`), the series name (or the other axis's tooltip
+  label, defaulting to `"y"`/`"x"`) in `tooltip_label`, and its value in
+  `tooltip_value`. Rows with an identical name, value, and color collapse
+  (one composed series drawn as two marks).
+- **Spike and placement.** The hover-dimension crosshair line (`crosshair_x`
+  for x unified) is the spike: it marks the snapped position across the plot
+  and is styled by the existing crosshair slot and `--chart-crosshair` token.
+  With `crosshair=True` the other line keeps following the cursor. The
+  readout is anchored in data space at (snapped position, cursor) — so it
+  rides through pans and zooms like §7 — and sits beside the spike, flipping
+  to the far side instead of clamping over it at the plot edge. Moving along
+  the spike without changing the reported rows only repositions it.
+- **Highlight.** Every reported scatter point gets the hover marker (a line
+  has none, matching closest mode).
+- **Events and picks.** `xy:hover` fires once per change of the reported row
+  set: `row`/`trace`/`index` describe the winning series, `points[]` lists
+  every reported series, and `hover_mode` names the mode. With a kernel
+  attached the client sends one `pick` per row on consecutive `seq` values;
+  all but the winner's carry `silent: true`, so Python `on_hover` still fires
+  once per hover. Each `pick_result` refines its own row in place (a `null`
+  row keeps the local value). When every row has answered, one `exact: true`
+  `xy:hover` carries all of them. Replies for an abandoned readout are
+  ignored.
+- **Unchanged.** Click picks the mark under the cursor; keyboard traversal
+  walks points one at a time (§8). Standalone HTML keeps unified hover from
+  its retained CPU columns.
 
 ## 8. Unconditional behavior
 

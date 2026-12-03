@@ -286,7 +286,10 @@ def handle_message(
             )
         except (TypeError, ValueError):
             return None
-        if row is not None and callbacks.on_hover is not None:
+        # A unified readout (hover_mode="x unified") picks every row it shows;
+        # all but the winner are `silent`, so on_hover fires once per hover.
+        silent = content.get("silent") is True
+        if row is not None and callbacks.on_hover is not None and not silent:
             callbacks.on_hover(row)
         # Reply ships even when row is None (stale drill_seq): the client
         # clears its hover state on the empty result.

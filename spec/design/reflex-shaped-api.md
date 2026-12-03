@@ -327,6 +327,7 @@ DOM chrome slots:
 | `tooltip_row` | One tooltip row |
 | `tooltip_label` | One tooltip field label |
 | `tooltip_value` | One tooltip field value |
+| `tooltip_swatch` | Series color chip on a unified-hover row |
 | `modebar` | Modebar container |
 | `modebar_drag_handle` | Draggable modebar grip |
 | `modebar_control_group` | Main control group |

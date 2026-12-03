@@ -140,6 +140,51 @@ def tooltip_title_demo():
     return reflex_xy.chart(tooltip_title_chart, height="320px")
 ~~~
 
+## Show Every Series at One X
+
+By default the tooltip reports the mark under the cursor, so comparing series
+means hovering each point in turn. Set `hover_mode="x unified"` (Plotly's
+`hovermode` spelling) and the cursor only has to be somewhere over the plot:
+it snaps to the nearest x, a vertical spike line marks it, and one tooltip
+lists every series' value there under the x value as its heading.
+
+~~~python demo exec
+import reflex_xy
+import xy
+
+unified_days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+unified_hover_chart = xy.line_chart(
+    xy.line(unified_days, [5, 5, 5, 11, 0, 0, 0], name="Booked"),
+    xy.line(unified_days, [0, 2, 5, 5, 0, 0, 0], name="Held"),
+    xy.line(unified_days, [0, 1, 4, 3, 0, 0, 0], name="Qualified held"),
+    xy.legend(),
+    title="Weekly momentum",
+    hover_mode="x unified",
+)
+
+
+def unified_hover_demo():
+    return reflex_xy.chart(unified_hover_chart, height="320px")
+~~~
+
+- `"x unified"` snaps along x; `"y unified"` snaps along y and draws a
+  horizontal spike. `"closest"` is the default.
+- Line, scatter, area, and bar/column series take part. A series whose nearest
+  point is more than 20 px from the snapped x is left out rather than reported
+  at the wrong x. Charts with no such series, and polar charts, keep
+  closest-point hover.
+- Each row shows a color chip (`tooltip_swatch` slot), the series name
+  (`tooltip_label`), and its value (`tooltip_value`). `tooltip(format=...)`
+  and `labels=` keyed by `"x"`/`"y"` apply; `title=` and `fields=` templates
+  describe one hovered row and are not used by the unified readout.
+- The spike line is the crosshair line, so the `crosshair_x`/`crosshair_y`
+  slots and the `--chart-crosshair` token style it.
+- The `xy:hover` event lists every reported series in `points`. Python
+  `on_hover` still fires once per hover, with the row nearest the cursor.
+
+The same setting is available as `xy.interaction_config(hover_mode=...)`.
+
 ## Exact and Resident Readout
 
 Standalone HTML composes tooltips from the values resident in its payload.
@@ -213,6 +258,12 @@ heatmap value) can be used as tooltip fields.
 
 Use braced field names in `title=`, e.g. `xy.tooltip(title="Month {month}")` —
 each placeholder is replaced with the value from the hovered row.
+
+### How do I show all series values at the hovered x, like Plotly's unified hover?
+
+Pass `hover_mode="x unified"` to the chart, e.g.
+`xy.line_chart(..., hover_mode="x unified")`. The cursor snaps to the nearest x
+anywhere over the plot and one tooltip lists every series at that x.
 
 ### How do I disable tooltips on a chart?
 
