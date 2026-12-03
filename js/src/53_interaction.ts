@@ -147,7 +147,7 @@ Object.assign(ChartView.prototype, {
 
     // Unified hover (`hover_mode`) draws its spike line with the crosshair's
     // line, so it needs the elements even when the cursor crosshair is off.
-    if (this._interactionFlag("crosshair") || this._hoverMode() !== "closest") {
+    if (this._interactionFlag("crosshair") || this._hoverUnified()) {
       this.crosshairX = document.createElement("div");
       this.crosshairX.style.cssText =
         "position:absolute;display:none;pointer-events:none;z-index:3;width:1px;";

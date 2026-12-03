@@ -47,6 +47,10 @@ from .dom import validate_dom_slots
 
 _FigureCheckpoint: TypeAlias = tuple[ColumnStoreCheckpoint, int, dict[str, list[str]], int]
 
+#: `hover_mode` values, Plotly's `hovermode` spelling (interaction spec §7.1).
+#: The client mirrors them as HOVER_* constants in js/src/52_tooltip.ts.
+HOVER_MODES: tuple[str, ...] = ("closest", "x unified", "y unified")
+
 # "selection not passed" sentinel for state_patch_message: None is meaningful
 # there (clear the selection), so absence needs its own marker.
 _STATE_UNSET: Any = object()
@@ -811,10 +815,9 @@ class Figure(AnnotationsMixin, PayloadMixin):
     @staticmethod
     def _hover_mode(value: Any) -> str:
         """Validate a Plotly-style ``hovermode`` (interaction spec §7.1)."""
-        allowed = ("closest", "x unified", "y unified")
-        if isinstance(value, str) and value in allowed:
+        if isinstance(value, str) and value in HOVER_MODES:
             return value
-        choices = ", ".join(repr(mode) for mode in allowed)
+        choices = ", ".join(repr(mode) for mode in HOVER_MODES)
         hint = ""
         if value in ("x", "y"):
             hint = (

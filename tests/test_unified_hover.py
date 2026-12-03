@@ -26,11 +26,12 @@ _RENDER_CALL = 'xy.renderStandalone(document.getElementById("chart"), spec, buf)
 _DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"]
 
 
-def _weekly(**kwargs) -> xy.Chart:
-    return xy.line_chart(
-        xy.line(_DAYS, [5, 5, 5, 11, 0], name="Booked"),
-        xy.line(_DAYS, [0, 2, 5, 5, 0], name="Held"),
-        xy.line(_DAYS, [0, 1, 4, 3, 0], name="Qualified held"),
+def _weekly(*children, mark=xy.line, chart=xy.line_chart, **kwargs) -> xy.Chart:
+    return chart(
+        mark(_DAYS, [5, 5, 5, 11, 0], name="Booked"),
+        mark(_DAYS, [0, 2, 5, 5, 0], name="Held"),
+        mark(_DAYS, [0, 1, 4, 3, 0], name="Qualified held"),
+        *children,
         width=640,
         height=360,
         **kwargs,
@@ -353,5 +354,114 @@ def test_polar_keeps_closest_hover() -> None:
     # closest (52_tooltip.ts `_hoverMode`), so pin that branch textually.
     assert spec["hover_mode"] == "x unified"
     source = (Path(__file__).resolve().parents[1] / "js" / "src" / "52_tooltip.ts").read_text()
-    assert 'if (this.spec?.coords === "polar") return "closest";' in source
+    assert 'if (this.spec?.coords === "polar") return HOVER_CLOSEST;' in source
+    assert 'const HOVER_CLOSEST = "closest";' in source
     assert json.dumps(spec)  # wire-serializable
+
+
+_FILTERED_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    // Hide category "B" (code 1): rows 1 and 2 drop out, rows 0 and 3 stay,
+    // and the drawn count shrinks to 2 while shipped row 3 is still visible.
+    const g = view.gpuTraces[0];
+    view._filterScatterRows(g, new Set([1]));
+    view._drawNow();
+    const filtered = g.n === 2 && Array.from(g._visMap).join(",") === "0,3";
+    const xAt = (v) => view._projectDataPoint("x", "y", v, 0)[0] - view.plot.x;
+    move(xAt(2.9), 4);
+    const snapsVisibleRow = text()[0] === "3";
+    const hit = view._unified && view._unified.hits[0];
+    const shippedAndDrawn = !!hit && hit.index === 3 && hit.drawIndex === 1;
+    // A hidden row never answers, even right under the cursor.
+    move(xAt(1.1), 4);
+    const hiddenSkipped = text()[0] === "0";
+    document.body.setAttribute("data-xy-filtered-probe", JSON.stringify({
+      filtered, snapsVisibleRow, shippedAndDrawn, hiddenSkipped,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-filtered-probe"
+)
+
+
+def test_category_filtered_rows_keep_answering(tmp_path: Path) -> None:
+    chart = xy.scatter_chart(
+        xy.scatter([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 3.0, 4.0], color=["A", "B", "B", "A"]),
+        width=640,
+        height=360,
+        hover_mode="x unified",
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _FILTERED_PROBE),
+        "data-xy-filtered-probe",
+        label="unified hover category filter probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_HIDDEN_TOOLTIP_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    move(pxOf(3), 4);
+    const hiddenOnHover = !shown();
+    // A later frame reprojects the anchor; it must not reveal the box.
+    view._drawNow();
+    const hiddenAfterDraw = !shown();
+    const spikeStillMarksX = spike().style.display === "block";
+    const eventsStillFire = hovers.length === 1 && hovers[0].points.length === 3;
+    document.body.setAttribute("data-xy-hidden-tooltip-probe", JSON.stringify({
+      hiddenOnHover, hiddenAfterDraw, spikeStillMarksX, eventsStillFire,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-hidden-tooltip-probe"
+)
+
+
+def test_hidden_tooltip_stays_hidden_in_unified_mode(tmp_path: Path) -> None:
+    html = _weekly(xy.tooltip(show=False), hover_mode="x unified", hover=True).to_html()
+    result = _run(
+        tmp_path,
+        html.replace(_RENDER_CALL, _HIDDEN_TOOLTIP_PROBE),
+        "data-xy-hidden-tooltip-probe",
+        label="unified hover hidden tooltip probe",
+    )
+    assert result == {key: True for key in result}, result
+
+
+_KEYBOARD_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    move(pxOf(3), 4);
+    const unifiedFirst = !!view._unified && text().length === 4;
+    c.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowRight", bubbles: true, cancelable: true,
+    }));
+    const unifiedCleared = view._unified === null;
+    const spikeHidden = spike().style.display === "none";
+    const singlePoint = shown()
+      && !view.tooltip.querySelector('[data-xy-slot="tooltip_swatch"]');
+    // Back to the same snapped x: a fresh unified readout, not the stale
+    // same-position fast path over keyboard content.
+    move(pxOf(3), 8);
+    const unifiedAgain = !!view._unified && text().length === 4
+      && spike().style.display === "block";
+    document.body.setAttribute("data-xy-keyboard-probe", JSON.stringify({
+      unifiedFirst, unifiedCleared, spikeHidden, singlePoint, unifiedAgain,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-keyboard-probe"
+)
+
+
+def test_keyboard_readout_replaces_unified_state(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        # Keyboard traversal walks point marks, so the series are scatters.
+        _weekly(mark=xy.scatter, chart=xy.scatter_chart, hover_mode="x unified")
+        .to_html()
+        .replace(_RENDER_CALL, _KEYBOARD_PROBE),
+        "data-xy-keyboard-probe",
+        label="unified hover keyboard probe",
+    )
+    assert result == {key: True for key in result}, result

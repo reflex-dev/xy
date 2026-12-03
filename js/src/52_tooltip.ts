@@ -6,12 +6,23 @@ import { ChartView } from "./50_chartview";
 // reported in a unified readout.
 const UNIFIED_HOVER_DISTANCE_PX = 20;
 
+// `hover_mode` values (Plotly's `hovermode` spelling; `_figure.py` HOVER_MODES).
+const HOVER_CLOSEST = "closest";
+const HOVER_X_UNIFIED = "x unified";
+const HOVER_Y_UNIFIED = "y unified";
+
 // ChartView tooltip resolution: map a hovered vertex back to its source
 // row, denormalize units, and compose the tooltip lines/DOM. Split out of
 // 50_chartview.js; augments the prototype so `this.*` is unchanged.
 
 Object.assign(ChartView.prototype, {
   _showTooltip(hit, clientX, clientY) {
+    // A single-point readout (keyboard traversal) replaces any unified one:
+    // its highlights, spike, and same-position fast path must not linger.
+    if (this._unified) {
+      this._unified = null;
+      this._hideUnifiedSpike();
+    }
     const row = this._localRow(hit);
     this._lastRow = row;
     this._setTooltipAnchor(hit, row, clientX, clientY);
@@ -574,9 +585,13 @@ Object.assign(ChartView.prototype, {
       if (this._unified) this._hideUnifiedSpike();
       return;
     }
+    if (this._unified) {
+      // `tooltip(show=False)` keeps the box hidden; the spike still marks x.
+      this._positionUnifiedSpike(pos);
+      if (this.spec.show_tooltip === false) return;
+    }
     this.tooltip.style.display = "block";
     this._placeTooltip(pos.lx, pos.ly, !!this._unified);
-    if (this._unified) this._positionUnifiedSpike(pos);
   },
 
   _placeTooltip(lx, ly, flipX = false) {
@@ -644,10 +659,14 @@ Object.assign(ChartView.prototype, {
 
   _hoverMode() {
     const mode = this.interaction?.hover_mode;
-    if (mode !== "x unified" && mode !== "y unified") return "closest";
+    if (mode !== HOVER_X_UNIFIED && mode !== HOVER_Y_UNIFIED) return HOVER_CLOSEST;
     // Polar has no single "x" to align on; it keeps closest-point hover.
-    if (this.spec?.coords === "polar") return "closest";
+    if (this.spec?.coords === "polar") return HOVER_CLOSEST;
     return mode;
+  },
+
+  _hoverUnified() {
+    return this._hoverMode() !== HOVER_CLOSEST;
   },
 
   // Series that answer a unified readout: plain (x, y) marks with a retained
@@ -664,9 +683,13 @@ Object.assign(ChartView.prototype, {
     return !!(cpu && cpu.x && cpu.y && cpu.x.length && cpu.y.length);
   },
 
+  // Shipped-row count. A legend category filter compacts the drawn buffers
+  // and shrinks `g.n` to the drawn count, but snapping speaks shipped rows
+  // (`_visMap` selects which are visible), so bound by the full count.
   _unifiedCount(g) {
     const cpu = g._cpu;
-    return Math.min(cpu.x.length, cpu.y.length, g.n || cpu.x.length);
+    const rows = g._visMap ? (g._fullN ?? cpu.x.length) : (g.n || cpu.x.length);
+    return Math.min(cpu.x.length, cpu.y.length, rows);
   },
 
   // Decoded data value of row `i` on one channel, following an in-flight
@@ -802,7 +825,7 @@ Object.assign(ChartView.prototype, {
       // `index` is a shipped row (what _localRow and the kernel pick speak);
       // the hover marker addresses the drawn buffer, which a category filter
       // compacts.
-      const drawIndex = g._visMap ? g._visMap.indexOf(index) : index;
+      const drawIndex = g._visMap && g._visInv ? g._visInv[index] : index;
       hits.push({ trace: g.trace.id, index, drawIndex, g, synthetic: true, axis: axisOf(g) });
     }
     const winner = hits.find((h) => h.g === win.g) || null;
@@ -810,9 +833,11 @@ Object.assign(ChartView.prototype, {
   },
 
   // Returns true when the unified readout handled this pointer position; false
-  // lets the caller run closest-point hover (nothing answered here).
-  _unifiedHover(e, cssX, cssY, mode) {
-    const dim = mode === "y unified" ? "y" : "x";
+  // lets the caller run closest-point hover (closest mode, or nothing answered).
+  _unifiedHover(e, cssX, cssY) {
+    const mode = this._hoverMode();
+    if (mode === HOVER_CLOSEST) return false;
+    const dim = mode === HOVER_Y_UNIFIED ? "y" : "x";
     const found = this._unifiedHits(cssX, cssY, dim);
     if (!found) return false;
     const { hits, winner } = found;
@@ -912,8 +937,13 @@ Object.assign(ChartView.prototype, {
 
   _renderUnifiedTooltip(options: any = {}) {
     const state = this._unified;
-    if (!state || this.spec.show_tooltip === false) {
+    if (!state) return;
+    if (this.spec.show_tooltip === false) {
+      // No box, but the spike and the hover events still describe the x.
       this.tooltip.style.display = "none";
+      const pos = this._tooltipAnchorPx();
+      if (pos) this._positionUnifiedSpike(pos);
+      else this._hideUnifiedSpike();
       return;
     }
     const items = this._unifiedItems(state);
@@ -975,7 +1005,7 @@ Object.assign(ChartView.prototype, {
         color: this._seriesColorCss(g),
       };
     });
-    payload.hover_mode = `${state.dim} unified`;
+    payload.hover_mode = state.dim === "x" ? HOVER_X_UNIFIED : HOVER_Y_UNIFIED;
     return payload;
   },
 

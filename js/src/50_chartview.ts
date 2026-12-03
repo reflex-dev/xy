@@ -9664,8 +9664,7 @@ export class ChartView {
     const rect = this.canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
-    const mode = this._hoverMode();
-    if (mode !== "closest" && this._unifiedHover(e, cssX, cssY, mode)) return;
+    if (this._unifiedHover(e, cssX, cssY)) return;
     // Nothing answered a unified readout here (or the mode is closest): drop
     // any unified state so the closest-point path below starts clean rather
     // than treating the old winner as "still hovered".

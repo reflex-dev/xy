@@ -440,6 +440,11 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
   rides through pans and zooms like §7 — and sits beside the spike, flipping
   to the far side instead of clamping over it at the plot edge. Moving along
   the spike without changing the reported rows only repositions it.
+  `tooltip(show=False)` hides the box on every frame; the spike, highlights,
+  and events still describe the snapped position.
+- **Hand-off.** A single-point readout (keyboard traversal) clears the
+  unified state, spike, and highlights before it shows; the next pointer
+  move builds a fresh unified readout.
 - **Highlight.** Every reported scatter point gets the hover marker (a line
   has none, matching closest mode).
 - **Events and picks.** `xy:hover` fires once per change of the reported row
