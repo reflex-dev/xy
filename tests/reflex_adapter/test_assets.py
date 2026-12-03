@@ -347,3 +347,11 @@ def test_wrapper_mirrors_reflex_connection_options():
         "reconnection: false",
     ):
         assert needle in jsx, f"wrapper lost reflex connection option: {needle}"
+
+
+def test_wrapper_sends_current_token_in_connect_auth():
+    """The namespace's affinity identity is the tab's current token, read on
+    every (re)connect: session-backed Reflex replaces the token after the
+    shared transport's query string was fixed (namespace.py on_connect)."""
+    jsx = (ADAPTER_ASSETS / "XYChart.jsx").read_text(encoding="utf-8")
+    assert "auth: (callback) => callback({ token: getToken() })," in jsx

@@ -40,8 +40,8 @@ state, wrong for data buffers. The integration splits every chart into:
 
 Sharing the connection is the point, not an economy: the data plane inherits
 the app connection's lifecycle (connect/reconnect/visibility handling that
-Reflex's frontend already implements), its origin/CORS posture, its query
-`?token=` identity, and any future connection-level auth — for free, forever,
+Reflex's frontend already implements), its origin/CORS posture, its client
+token identity, and any future connection-level auth — for free, forever,
 because it *is* the same connection. Operationally, anything that can proxy
 the Reflex app can serve charts; there is no second route to forward, no
 per-request HTTP overhead, no SSE keep-alive tuning.
@@ -104,6 +104,14 @@ manager and the other multiplexes onto it. One websocket in the browser's
 network tab, two namespaces inside it. React effect ordering means the chart
 often connects first; mirroring the options exactly is what makes that safe
 (the backend sees an identical connection either way).
+
+The namespace's own CONNECT packet also carries
+`auth: (callback) => callback({token: getToken()})`, read on every
+(re)connect. The query string belongs to the shared transport and is fixed
+when it opens, but session-backed Reflex replaces the tab's client token after
+that (`new_token`, binding it to the browser session): a fresh tab opens the
+transport with a blank token. The auth payload is the identity §3.3 checks;
+the query string is only the fallback for a wrapper that predates it.
 
 The wrapper explicitly calls `connect()` on the newly created namespace if it
 is not already active, after installing its diagnostic listeners. It must not rely on the manager's
@@ -367,13 +375,16 @@ replacement is never removed.
 
 ### 3.3 Access control
 
-The connection's `?token=` (the Reflex client token) is captured at
-namespace connect. A state token embeds the client token it was minted for,
-and `sub`/`msg` refuse a figure whose embedded client token differs from the
-connection's (`err: figure belongs to another session`). Tokens carry
-nothing their own client doesn't already know. When Reflex grows real
-connection auth, it lands on this same connection and the data plane
-inherits it (§1).
+The Reflex client token is captured at namespace connect: the `token` of
+the CONNECT auth payload, else the `?token=` query parameter (§2). The grammar
+treats it as opaque (any text without `|` or whitespace, up to 256
+characters), so the UUIDs of Reflex before session binding and the
+session-bound `<nonce>.<tag>` tokens after it both work. A state token embeds
+the client token it was minted for, and `sub`/`msg` refuse a figure whose
+embedded client token differs from the connection's (`err: figure belongs to
+another session`). Tokens carry nothing their own client doesn't already know.
+When Reflex grows real connection auth, it lands on this same connection and
+the data plane inherits it (§1).
 
 One deliberate consequence of rebuild-from-state: subscribing to a
 never-registered token of your *own* session materializes a default-state

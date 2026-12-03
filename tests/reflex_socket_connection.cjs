@@ -22,7 +22,7 @@ async function until(check, label) {
   }
 }
 
-function loadWrapper(endpoint) {
+function loadWrapper(endpoint, getToken = () => "session-token") {
   let effects = [];
   const renders = [];
   const windows = {};
@@ -63,7 +63,7 @@ function loadWrapper(endpoint) {
   );
   const loaded = factory(
     io, { EVENT: endpoint, TRANSPORT: "websocket" }, { version: "test" },
-    (url) => new URL(url), () => "session-token",
+    (url) => new URL(url), getToken,
     (callback) => effects.push(callback), (current) => ({ current }),
     (value) => [value, () => {}], jsx, ChartView, windows,
     fetchStub, decodeFrame, renderStandalone,
@@ -117,7 +117,15 @@ for (const order of ["warm-manager", "open-warm-manager", "legacy-auto-connect",
     });
     await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${http.address().port}`;
-    const loaded = loadWrapper(`${origin}/_event`);
+    // Session-backed Reflex replaces the tab's token after the transport
+    // opened (`new_token`); each namespace CONNECT must carry the current one.
+    let token = "session-token";
+    const connectTokens = [];
+    server.of("/_xy").use((socket, next) => {
+      connectTokens.push(socket.handshake.auth.token);
+      next();
+    });
+    const loaded = loadWrapper(`${origin}/_event`, () => token);
     let app;
     const mounts = [];
     const makeApp = () => io(`${origin}/_event`, {
@@ -143,6 +151,7 @@ for (const order of ["warm-manager", "open-warm-manager", "legacy-auto-connect",
       assert.equal(namespaceConnections, 1, "one namespace CONNECT per transport");
       assert.deepEqual([...loaded.renders[0].buffers], [0, 0, 128, 63, 0, 0, 0, 64]);
       assert.equal(subs.length, 1);
+      assert.deepEqual(connectTokens, ["session-token"]);
       assert.equal(socket.io.reconnection(), false, "Reflex owns reconnects");
       assert.equal(socket.io._autoConnect, order === "legacy-auto-connect" || order === "open-legacy-manager" || order === "xy-first");
 
@@ -161,8 +170,10 @@ for (const order of ["warm-manager", "open-warm-manager", "legacy-auto-connect",
       await delay(30);
       assert.equal(app.io._readyState, "closed");
       assert.equal(connections, 1);
+      token = "dc29f25269fc59b70e81af069d92ad87.57089f66c95b7a0c050ea9b9b5216e7b";
       app.connect();
       await until(() => loaded.renders.length === 5, "all mounts resubscribe after app reconnect");
+      assert.deepEqual(connectTokens, ["session-token", token], "reconnect sends the current token");
       assert.equal(connections, 2);
       assert.equal(namespaceConnections, 2);
       assert.equal(subs.length, 5);

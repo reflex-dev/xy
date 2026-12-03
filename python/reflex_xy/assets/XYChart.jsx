@@ -79,6 +79,10 @@ function xySocket() {
     protocols: [reflexEnvironment.version],
     autoUnref: false,
     query: { token: getToken() },
+    // The query above is the shared transport's, fixed when it opened, and
+    // session-backed Reflex replaces a tab's token after that (`new_token`).
+    // Send the current token on every (re)connect of this namespace instead.
+    auth: (callback) => callback({ token: getToken() }),
     reconnection: false, // the app plane owns manager reconnects
   });
   sharedSocket.on("connect", () => dbg("xy namespace connected"));
