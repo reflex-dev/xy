@@ -1026,12 +1026,3 @@ falls over. This is the path xy exists to replace.
   the transport cost across the kernel→browser boundary.
 - Single CI machine, one run; re-run in CI (`benchmark` job) or locally and
   expand the committed baselines across hardware, workloads, and competitors.
-
-### Benchmark worker cleanup
-
-The per-measurement worker creates its own process group. On timeout or
-completion, `benchmarks/bench_vs.py` signals the group (or the worker PID if
-`setsid` has not happened), waits on the process sentinel without reaping,
-and sweeps the group before `join`. The unreaped leader pins its PID/PGID
-until cleanup finishes. Neither `is_alive` nor `exitcode` may be read before
-that sweep; an already reaped worker is never signalled by numeric group ID.

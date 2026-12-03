@@ -39,6 +39,21 @@ are published.
 | small-data | full pipeline at N=1k/10k: prep+TTFR+interaction-ready | the "performance library must not lose the everyday case" check |
 | large-data | N=1M/10M/100M per mode ladder | scatter+line+heatmap scenarios |
 
+
+### 1.1 Measurement deadlines and worker cleanup
+
+The per-measurement worker creates its own process group. On timeout or
+completion, `benchmarks/bench_vs.py` sends SIGTERM to that group, or to the
+worker PID if `setsid` has not happened. The parent waits on the process
+sentinel for at most 0.25 seconds without reaping the worker. It then sends
+SIGKILL to the group (falling back to the worker PID if no group exists),
+even if the worker has exited, to stop any renderer descendants. Only then
+may `join` reap the worker.
+
+The unreaped leader pins its PID/PGID until the final sweep finishes.
+Neither `is_alive` nor `exitcode` may be read before that sweep; an already
+reaped worker is never signalled by numeric group ID.
+
 ## 2. Truthfulness/exactness checks (the novel part)
 
 Every performance scenario carries an **oracle assertion**; a run that fails
