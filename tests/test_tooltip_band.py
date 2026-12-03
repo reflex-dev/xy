@@ -35,25 +35,53 @@ UV = [4000.0, 3000.0, 2000.0, 2780.0, 1890.0, 2390.0, 3490.0]
 
 
 def test_tooltip_mode_option() -> None:
-    """`mode` rides the wire only when it is not the default, like the other
-    opt-in chrome switches, so existing specs stay byte-identical."""
+    """`mode` rides the wire only when it is not `"nearest"`, so a chart that
+    resolves to nearest keeps a byte-identical spec."""
+
+    def wire(chart):
+        return chart.figure().build_payload()[0].get("tooltip") or {}
+
     chart = xy.line_chart(xy.line(PAGES, PV, name="pv"), xy.tooltip(mode="x"))
-    assert chart.figure().build_payload()[0]["tooltip"]["mode"] == "x"
+    assert wire(chart)["mode"] == "x"
     chart = xy.line_chart(xy.line(PAGES, PV, name="pv"), xy.tooltip(mode="y"))
-    assert chart.figure().build_payload()[0]["tooltip"]["mode"] == "y"
-    default = xy.line_chart(xy.line(PAGES, PV, name="pv"), xy.tooltip())
-    assert "mode" not in default.figure().build_payload()[0].get("tooltip", {})
+    assert wire(chart)["mode"] == "y"
+    explicit = xy.line_chart(xy.line(PAGES, PV, name="pv"), xy.tooltip(mode="nearest"))
+    assert "mode" not in wire(explicit)
+    scatter = xy.scatter_chart(xy.scatter(PAGES, PV, name="pv"), xy.tooltip())
+    assert "mode" not in wire(scatter)
     with pytest.raises(ValueError, match="tooltip mode must be one of"):
         xy.tooltip(mode="unified")
-    with pytest.raises(ValueError, match="tooltip mode must be one of"):
-        xy.tooltip(mode=None)  # type: ignore[arg-type]
-    # Public dataclass: the new field appends after the released order.
-    assert xy.Tooltip(True, None, None, {}, None, {}, None, {}).mode == "nearest"
+    # Public dataclass: the new field appends after the released order, unset.
+    assert xy.Tooltip(True, None, None, {}, None, {}, None, {}).mode is None
     # A direct dataclass edit is re-validated at build.
     node = xy.tooltip()
     node.mode = "diagonal"
     with pytest.raises(ValueError, match="tooltip mode must be one of"):
         xy.line_chart(xy.line(PAGES, PV, name="pv"), node).figure()
+
+
+@pytest.mark.parametrize("make_chart", [xy.line_chart, xy.area_chart])
+def test_line_and_area_charts_default_to_the_x_band(make_chart) -> None:
+    """Unset, line and area charts use the shared-x band, as Plotly's line
+    charts use `"x unified"`; with or without a tooltip child."""
+    mark = xy.line if make_chart is xy.line_chart else xy.area
+    for children in ((), (xy.tooltip(),), (xy.tooltip(title="{x}", fields=["y"]),)):
+        chart = make_chart(mark(PAGES, PV, name="pv"), *children)
+        assert chart.figure().build_payload()[0]["tooltip"]["mode"] == "x"
+
+
+def test_custom_render_and_other_charts_keep_nearest_by_default() -> None:
+    """A custom `render` describes one hovered row, so it keeps nearest unless
+    the mode is set; every other chart kind defaults to nearest."""
+
+    def mode(chart):
+        return (chart.figure().build_payload()[0].get("tooltip") or {}).get("mode")
+
+    assert mode(xy.line_chart(xy.line(PAGES, PV), xy.tooltip(render=object()))) is None
+    assert mode(xy.line_chart(xy.line(PAGES, PV), xy.tooltip(render=object(), mode="x"))) == "x"
+    assert mode(xy.scatter_chart(xy.scatter(PAGES, PV))) is None
+    assert mode(xy.bar_chart(xy.bar(PAGES, PV))) is None
+    assert mode(xy.chart(xy.line(PAGES, PV))) is None
 
 
 def test_tooltip_cursor_is_a_public_dom_slot() -> None:
@@ -128,6 +156,7 @@ _BAND_PROBE = """
     const dotsAfter = [near(lit, dotPx, pvPx, [136, 132, 216]), near(lit, dotPx, uvPx, [130, 202, 157])];
     const aboveB = { ...state(), anchorLeft: bx, plotH: view.plot.h, dotsBefore, dotsAfter };
     const picksAfterB = sent.filter((m) => m.type === "pick").map((m) => [m.trace, m.index]);
+    const loudPicksAfterB = sent.filter((m) => m.type === "pick" && m.silent !== true).length;
     // Same band, lower and slightly right: content stays, tooltip follows.
     hover(bCss + 3, view.plot.h - 4);
     const sameBand = state();
@@ -148,7 +177,7 @@ _BAND_PROBE = """
     const uvHidden = state();
     document.body.setAttribute("data-xy-bandtip", JSON.stringify({
       aboveB, sameBand, pastMid, beforeMid, outside, uvHidden,
-      picksAfterB, picksAfterSame,
+      picksAfterB, loudPicksAfterB, picksAfterSame,
       hoverPoints: hovers.map((h) => [(h.points || []).length, h.trace, h.index, h.row && h.row.x]),
     }));
   } catch (err) {
@@ -201,6 +230,8 @@ def test_browser_x_band_selects_by_horizontal_position_only() -> None:
         assert after > before + 30, (s["dotsBefore"], s["dotsAfter"])
     # One exact pick per series in the band.
     assert sorted(payload["picksAfterB"]) == [[0, 1], [1, 1]], payload["picksAfterB"]
+    # Only the primary pick may fire Python's on_hover; the rest are silent.
+    assert payload["loudPicksAfterB"] == 1, payload["loudPicksAfterB"]
 
     # Moving inside the same band re-places the tooltip and sends nothing new.
     t = payload["sameBand"]
@@ -251,18 +282,28 @@ _NEAREST_PROBE = """
 """
 
 
-def test_browser_default_mode_still_needs_the_pointer_near_a_point() -> None:
-    """The default is unchanged: far above the points there is no tooltip and
-    no cursor element is ever created."""
+@pytest.mark.parametrize(
+    ("tooltip", "expected"),
+    [
+        # Nearest is unchanged: far above the points there is no tooltip and
+        # no cursor element is ever created.
+        ({"mode": "nearest"}, {"shown": False, "cursor": False, "targets": 0}),
+        # Unset, a line chart is a shared-x band: the same pointer lists both
+        # series with a cursor line.
+        ({}, {"shown": True, "cursor": True, "targets": 2}),
+    ],
+    ids=["nearest", "line-chart-default"],
+)
+def test_browser_pointer_far_above_the_points(tooltip, expected) -> None:
     chromium = find_chromium()
     if not chromium:
         pytest.skip("no chromium available for the nearest tooltip probe")
-    document = probe_document(_recharts_chart(), _NEAREST_PROBE)
+    document = probe_document(_recharts_chart(**tooltip), _NEAREST_PROBE)
     with tempfile.TemporaryDirectory() as td:
         payload = run_browser_probe(
             chromium, document, Path(td) / "nearest.html", "data-xy-nearest", label="nearest"
         )
-    assert payload == {"shown": False, "cursor": False, "targets": 0}, payload
+    assert payload == expected, payload
 
 
 _Y_BAND_PROBE = """
@@ -1322,8 +1363,7 @@ def test_browser_a_mixed_axis_band_keeps_each_footprint_on_its_own_axis() -> Non
   const at = (v) => view._projectDataPoint(g.xAxis, g.yAxis, v, 0)[0];
   hover(at(1), 8);
   done({ state: state(), spans: (view._bandCursor || {}).spans || null,
-         plotX: view.plot.x, plotW: view.plot.w,
-         cursorLeft: (view._bandCursor || {}) && state().cursorLeft });
+         plotX: view.plot.x, plotW: view.plot.w });
 """,
         "mixed axis band",
     )
@@ -1457,3 +1497,103 @@ def test_browser_decimated_band_resolves_canonical_rows(walk: bool, tmp_path: Pa
     assert payload["states"][0]["rows"][0]["index"] > 500_000
     assert all(m["along"] == "x" for m in requests)
     assert any(m["index"] < 10_000 and m["value"] > 500_000 for m in requests)
+
+
+_EXCLUDED_MARK_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    view._raf = null;
+    view.comm = { send: () => {} };
+    for (let i = 0; i < 200 && !view.gpuTraces[0]; i++) await sleep(25);
+    const rect = view.canvas.getBoundingClientRect();
+    view._hover({ clientX: rect.left + view.plot.w * 0.25, clientY: rect.top + view.plot.h * 0.25 });
+    document.body.setAttribute("data-xy-excluded", JSON.stringify({
+      shown: view.tooltip.style.display === "block",
+      text: view.tooltip.textContent,
+      targets: (view._hoverTargets || []).length,
+    }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-excluded-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_band_mode_keeps_hover_on_marks_that_never_join_a_band() -> None:
+    """A heatmap never joins a band (§7.3). With no band at the pointer, hover
+    falls through to the mark's own geometry instead of going dark."""
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the excluded-mark probe")
+    chart = xy.chart(
+        xy.heatmap([[1.0, 2.0], [3.0, 4.0]], name="field"),
+        xy.tooltip(mode="x"),
+        width=480,
+        height=360,
+    )
+    document = probe_document(chart, _EXCLUDED_MARK_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        payload = run_browser_probe(
+            chromium, document, Path(td) / "excluded.html", "data-xy-excluded", label="excluded"
+        )
+    assert payload["shown"] is True and payload["targets"] == 0, payload
+
+
+_NEAREST_CANONICAL_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    view._raf = null;
+    const sent = [];
+    view.comm = { send: (m) => sent.push(m) };
+    for (let i = 0; i < 200 && !(view.gpuTraces[0] && view.gpuTraces[0]._cpu); i++) await sleep(25);
+    const rect = view.canvas.getBoundingClientRect();
+    const g = view.gpuTraces[0];
+    const [px, py] = view._projectDataPoint(g.xAxis, g.yAxis, 2, 20);
+    view._hover({ clientX: rect.left + px - view.plot.x, clientY: rect.top + py - view.plot.y });
+    const pick = sent.find((m) => m.type === "pick");
+    const before = view.tooltip.textContent;
+    // The kernel answers with the canonical row: the NaN row 0 was dropped
+    // from the shipped copy, so it is one past the shipped index.
+    view._onKernelMsg({ type: "pick_result", seq: pick.seq,
+      row: { trace: pick.trace, index: pick.index + 1, x: 2, y: 20 } }, []);
+    document.body.setAttribute("data-xy-canonical", JSON.stringify({
+      before, after: view.tooltip.textContent, shipped: pick.index,
+    }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-canonical-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_nearest_exact_reply_keeps_the_hovered_rows_fields() -> None:
+    """The kernel's canonical index can differ from the shipped one (NaN rows
+    are dropped before shipping, §19). The reply answers the current hover, so
+    fields resolved for the hovered row must survive the exact readout."""
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the canonical-index probe")
+    data = {"day": [0, 1, 2, 3], "revenue": [float("nan"), 10.0, 20.0, 30.0]}
+    chart = xy.line_chart(
+        xy.line(x="day", y="revenue", data=data),
+        xy.tooltip(title="{revenue}", mode="nearest"),
+        xy.interaction_config(hover=True),
+        width=640,
+        height=360,
+    )
+    document = probe_document(chart, _NEAREST_CANONICAL_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        payload = run_browser_probe(
+            chromium, document, Path(td) / "canonical.html", "data-xy-canonical", label="canonical"
+        )
+    assert payload == {"before": "20", "after": "20", "shipped": 1}, payload

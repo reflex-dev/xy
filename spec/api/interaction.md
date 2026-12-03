@@ -214,6 +214,9 @@ Kernel-side callbacks (`python/xy/channel.py`), wired through
 
 - `on_hover(row)` / `on_click(row)` — the picked row dict resolved by
   `fig.pick(trace, index, drill_seq)`. Not called when the pick misses.
+  A shared-axis band (§7.3) picks every row it lists but marks all except
+  its primary row `silent`, so `on_hover` fires once per band, with the row
+  `xy:hover` names as primary.
 - `on_view_change(view)` — `{"ranges", "source", "axes", "phase",
   "interaction_id"}`, plus `"x0"/"x1"/"y0"/"y1"` aliases when `x`/`y` are
   present. A legacy `{x0, x1, y0, y1}` message with no `ranges` is still
@@ -400,8 +403,13 @@ The hover tooltip is anchored in data space, not at the cursor
 
 ### 7.3 Shared-axis bands (`xy.tooltip(mode="x")`)
 
-`mode="nearest"` (the default) is the behaviour above: the pointer must land
-within 12 px of a mark. `mode="x"` (and `mode="y"`) trades that for Recharts'
+`mode="nearest"` is the behaviour above: the pointer must land within 12 px
+of a mark. Unset, `line_chart` and `area_chart` resolve to `mode="x"` (as
+Plotly's line charts use `"x unified"`) unless the tooltip has a custom
+`render`, which describes one hovered row; every other chart resolves to
+`"nearest"`. An explicit mode always wins. The resolution happens at build
+(`_default_tooltip_mode`, `components.py`), so a line chart with no tooltip
+child still ships `tooltip: {"mode": "x"}`. `mode="x"` (and `mode="y"`) trades that for Recharts'
 axis tooltip and Plotly's `hovermode="x unified"`: only the pointer's
 coordinate along the band axis picks the data, the perpendicular coordinate
 is ignored entirely, and the whole plot height (width) is the hit target.
@@ -424,7 +432,7 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   row. Sorted x uses neighbouring canonical rows; y scans canonical values;
   ties choose the earlier row and distances use the axis scale. The cursor
   remains at the selected band coordinate. Standalone HTML has only M4
-  samples, so retains sampled-coordinate joining and local readouts. This
+  samples, so it retains sampled-coordinate joining and local readouts. This
   tier decision is also recorded in dossier §28. Regression:
   `test_browser_decimated_band_resolves_canonical_rows` (1M-point ramps and
   random walks, real kernel replies, 60-position sweeps).
@@ -471,7 +479,8 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   per series in band order; `row`/`trace`/`index` describe the first. One
   `pick` goes to the kernel per series; each exact reply replaces its own row
   and re-renders, and the last one re-dispatches `xy:hover` with
-  `exact: true`.
+  `exact: true`. Every pick but the first carries `silent: true`, so the
+  kernel's `on_hover` runs once per band, for that first row.
 - `xy.tooltip(show=False, mode="x")` keeps the hover contract — `xy:hover`
   with `points[]`, the kernel picks, the active dots — and drops only the
   tooltip element and the cursor line, as nearest mode drops only the

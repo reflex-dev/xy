@@ -42,7 +42,7 @@ Every request is a dict with a `type`. Coordinate fields are JSON numbers in
 | --- | --- | --- |
 | `view` | `x0`, `x1`, `px?`, `seq?` | `tier_update`, or nothing |
 | `density_view` | `trace`, `x0`, `x1`, `y0`, `y1`, `w?`, `h?`, `seq?` | `density_update`, or nothing |
-| `pick` | `trace`, `index`, `drill_seq?`, `along?`, `value?`, `seq?` | `pick_result` |
+| `pick` | `trace`, `index`, `drill_seq?`, `along?`, `value?`, `seq?`, `silent?` | `pick_result` |
 | `click` | `trace`, `index`, `drill_seq?` | none (`on_click`) |
 | `view_change` | `ranges`, `source?`, `axes?`, `phase?`, `interaction_id?` (legacy `x0`/`x1`/`y0`/`y1` accepted) | none (`on_view_change`) |
 | `select` | `x0`, `x1`, `y0`, `y1` | `selection` |
@@ -90,13 +90,17 @@ through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
 
-For a decimated line/area band (§7.3), optional `along: "x"|"y"` and
+For a decimated line/area band (`spec/api/interaction.md` §7.3), optional `along: "x"|"y"` and
 finite numeric `value` select the nearest canonical point along the bound
 axis in axis-scale space. `index` remains the local sampled hit identity and
 is not dereferenced; `row.index` is canonical and may differ. This avoids
 view-dependent M4 indices and lets independently sampled series join. Other
 marks reject this coordinate query with `row: null`; malformed inputs never
 raise. The default index-based request remains unchanged.
+
+`silent: true` (exactly `true`) answers the pick but skips `on_hover`: a band
+picks every row it shows and lets only its primary row (the first, as in
+`xy:hover`) reach the callback, so `on_hover` fires once per band.
 
 **`click`** — same fields and same `fig.pick` resolution as `pick`, minus
 `seq`; it fires `on_click` and returns nothing.
@@ -576,6 +580,15 @@ Two independent version constants:
   cached client that does not recognize the hint renders the same correct
   first placement and merely forgoes later adaptive re-scoring. Ignoring it
   cannot produce a structurally wrong first-paint scene.
+  The shared-axis tooltip (`spec/api/interaction.md` §7.3) also stays at v14.
+  Its spec field `tooltip.mode` only changes how hover selects rows: a cached
+  v14 client ignores it and shows the nearest-point tooltip, a correct readout
+  of a smaller scope, and draws the same scene. Its request fields
+  `along`/`value` on `pick` (§2) are sent only by a client that knows band
+  mode, and such a client always ships with the kernel that answers them
+  (see below), so no version mismatch can drop them. An older kernel that did
+  receive them would treat the sampled `index` as canonical, which is why the
+  pairing matters, and why it is structural rather than negotiated.
 - **Transport frame.** `FRAME_MAGIC` `"XYBF"` with `FRAME_VERSION = 1`
   versions the binary envelope separately, so the transport and the renderer
   can evolve without coupling.

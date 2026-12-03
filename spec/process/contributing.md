@@ -63,8 +63,10 @@ Browser probe documents are served over loopback HTTP by
 `tests/browser_probe_runner.mjs`, so the probes also run under managed Chromium
 that prohibits `file://` navigation. The runner exposes the supplied test
 document and direct sibling fixtures (for relative module imports), and closes
-its temporary server after the probe. The 20-second probe
-budget accommodates the canonical-tooltip tests' 60-position kernel sweep.
+its temporary server after the probe. The harness kills the runner after 30
+seconds (`tests/conftest.py`), launch and navigation included; the runner ends
+its own navigation and result waits about 4 seconds before that, so a probe
+that never reports still returns its DOM for the failure message.
 
 When canonical API prose or examples change, run the focused docs gate:
 

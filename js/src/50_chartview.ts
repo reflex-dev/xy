@@ -9774,14 +9774,19 @@ export class ChartView {
       const target = this._bandTarget(
         c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
       );
-      const next = this._bandCandidate(c.g, dim, target);
+      const next = Number.isFinite(target) ? this._bandCandidate(c.g, dim, target) : null;
       if (next) {
         next.pickAlong = dim;
         next.pickValue = target;
         candidates[k] = next;
+      } else if (this.comm) {
+        // Kept, it could pass the filter below and go out as a plain index
+        // pick, which the kernel reads as a canonical row: an M4 vertex index
+        // is not one. Drop it instead.
+        candidates[k] = null;
       }
     }
-    const hits = candidates.filter((c) => (c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi));
+    const hits = candidates.filter((c) => c && ((c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi)));
     let center = null;
     if (hi - lo > 1.5) {
       // A footprint band: the cursor and title sit on its centre (the
@@ -9795,19 +9800,25 @@ export class ChartView {
     return { hits, anchor, dim, center };
   }
 
-  _hoverBand(e, cssX, cssY, dim) {
+  // Returns whether a band now owns the hover; false lets `_hover` fall
+  // through to the nearest path.
+  _hoverBand(e, cssX, cssY, dim): boolean {
     const p = this.plot;
     const inside = cssX >= 0 && cssX <= p.w && cssY >= 0 && cssY <= p.h;
     const band = inside ? this._bandHits(cssX, cssY, dim) : null;
     if (!band || !band.hits.length) {
-      const had = this._hoverId !== -1 || !!(this._hoverTargets && this._hoverTargets.length);
-      this._hoverId = -1;
-      this._hoverTarget = null;
-      this._lastHoverXY = null;
-      this._pickSeq = (this._pickSeq || 0) + 1;
-      this._hideTooltip();
-      if (had) this._drawKeepPick();
-      return;
+      // Drop a band that was up; the caller then tries the nearest path. A
+      // nearest hover is left alone, so its pick seq stays current while the
+      // pointer moves over the same non-band mark.
+      if (this._hoverTargets && this._hoverTargets.length) {
+        this._hoverId = -1;
+        this._hoverTarget = null;
+        this._lastHoverXY = null;
+        this._pickSeq = (this._pickSeq || 0) + 1;
+        this._hideTooltip();
+        this._drawKeepPick();
+      }
+      return false;
     }
     this._lastHoverXY = { clientX: e.clientX, clientY: e.clientY };
     const key = band.hits.map((h) => `${h.trace}:${h.index}`).join("|");
@@ -9818,7 +9829,7 @@ export class ChartView {
         const rect = this.root.getBoundingClientRect();
         this._placeTooltip(e.clientX - rect.left, e.clientY - rect.top);
       }
-      return;
+      return true;
     }
     this._bandKey = key;
     this._hoverTargets = band.hits;
@@ -9862,6 +9873,7 @@ export class ChartView {
     this._dispatchBandHover(e.clientX, e.clientY, false);
     this._requestBandPicks();
     this._drawKeepPick();
+    return true;
   }
 
   _nearestPolarCpuIndex(g, cssX, cssY) {
@@ -10153,10 +10165,10 @@ export class ChartView {
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const bandMode = this._tooltipBandMode();
-    if (bandMode) {
-      this._hoverBand(e, cssX, cssY, bandMode);
-      return;
-    }
+    // With no band at the pointer, fall through to the nearest path: marks
+    // that never join a band (heatmaps, rectangles, ribbons, funnels,
+    // segments) keep their own hover geometry (§7.3) instead of going dark.
+    if (bandMode && this._hoverBand(e, cssX, cssY, bandMode)) return;
     const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     if (!hit) {
       const hadHover = this._hoverId !== -1;

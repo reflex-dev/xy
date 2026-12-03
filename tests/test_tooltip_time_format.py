@@ -41,7 +41,10 @@ HOVER_INDEX = 1
 
 def _market_chart(**tooltip):
     """A two-series time-axis chart in the shape the report came from: a
-    datetime column bound to x on both traces, two probability columns on y."""
+    datetime column bound to x on both traces, two probability columns on y.
+    These probes read the single-row readout, so the mode is pinned to
+    nearest unless a probe asks for the band (line charts default to it)."""
+    tooltip.setdefault("mode", "nearest")
     return xy.line_chart(
         xy.step("time", "yes", data=DATA, where="post", name="Yes", color="#8884d8"),
         xy.step("time", "no", data=DATA, where="post", name="No", color="#82ca9d"),
@@ -223,7 +226,8 @@ def _sampled_chart(step: dt.timedelta, count: int = 40):
     values = [0.10 + 0.02 * i for i in range(count)]
     return xy.line_chart(
         xy.line("time", "value", data={"time": times, "value": values}, name="S"),
-        xy.tooltip(),
+        # The single-row readout, not the line chart's default band.
+        xy.tooltip(mode="nearest"),
         xy.interaction_config(hover=True),
         width=640,
         height=360,
@@ -550,7 +554,8 @@ def test_browser_channel_resolves_per_trace_not_per_figure() -> None:
     chart = xy.line_chart(
         xy.line(x="t", y="v", data=data, name="across"),
         xy.line(x="w", y="t", data=data, name="down"),
-        xy.tooltip(fields=["t"], format={"x": "%H:%M", "y": "%b %d, %Y"}),
+        # The hovered trace's single-row readout, not the default band.
+        xy.tooltip(fields=["t"], format={"x": "%H:%M", "y": "%b %d, %Y"}, mode="nearest"),
         xy.interaction_config(hover=True),
         width=640,
         height=360,
@@ -636,3 +641,80 @@ def test_browser_polar_angle_keeps_its_spoke_label_until_a_format_says_otherwise
     angle = payload["formatted"][0]
     assert angle.startswith("Direction"), angle
     assert abs(float(angle.removeprefix("Direction"))) < 1e-3, angle
+
+
+_COPIED_FIELD_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    for (let i = 0; i < 200 && !(view.gpuTraces[0] && view.gpuTraces[0]._cpu); i++) await sleep(25);
+    const g = view.gpuTraces[0];
+    const row = view._localRow({ g, trace: g.trace.id, index: 1 });
+    const items = view._tooltipItems(row);
+    document.body.setAttribute("data-xy-copied", JSON.stringify(
+      items.filter((it) => it.kind === "field").map((it) => [it.label, it.value]),
+    ));
+  } catch (err) {
+    document.body.setAttribute("data-xy-copied-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_copied_field_keeps_its_own_series_format() -> None:
+    """A field copied from another series formats as that series' column, not
+    as whatever the hovered series binds to the same channel: `margin` copied
+    onto a `revenue` row must not take revenue's `$` format and read `$0`."""
+    data = {
+        "month": [1.0, 2.0, 3.0],
+        "revenue": [42000.0, 47000.0, 45000.0],
+        "margin": [0.10, 0.12, 0.08],
+    }
+    chart = xy.line_chart(
+        xy.line(x="month", y="revenue", data=data, name="Revenue"),
+        xy.line(x="month", y="margin", data=data, name="Margin"),
+        xy.tooltip(fields=["revenue", "margin"], format={"revenue": "$,.0f"}, mode="nearest"),
+        width=640,
+        height=360,
+    )
+    payload = _run_format_probe(chart, "data-xy-copied", _COPIED_FIELD_PROBE, "copied field")
+    assert payload == [["revenue", "$47,000"], ["margin", "0.12"]], payload
+
+
+_REPEATED_TIMES_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    for (let i = 0; i < 200 && !(view.gpuTraces[0] && view.gpuTraces[0]._cpu); i++) await sleep(25);
+    const g = view.gpuTraces[0];
+    const res = [1, 2].map((index) =>
+      view._tooltipTimeResolution({ channel: "x", row: { trace: g.trace.id, index } }));
+    document.body.setAttribute("data-xy-repeat", JSON.stringify(res));
+  } catch (err) {
+    document.body.setAttribute("data-xy-repeat-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_repeated_timestamps_keep_their_sampling_resolution() -> None:
+    """A repeated timestamp is a zero gap. It must not send the resolution to
+    the column mean: rows 0 ms and 500 ms apart would then read as one second."""
+    offsets = [0, 0, 500, 500, 180_000, 180_000]
+    times = [START + dt.timedelta(milliseconds=ms) for ms in offsets]
+    chart = xy.line_chart(
+        xy.line("time", "value", data={"time": times, "value": [1.0, 2, 3, 4, 5, 6]}),
+        xy.tooltip(mode="nearest"),
+        width=640,
+        height=360,
+    )
+    payload = _run_format_probe(chart, "data-xy-repeat", _REPEATED_TIMES_PROBE, "repeated times")
+    assert payload == [500, 500], payload

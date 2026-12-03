@@ -4,6 +4,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
+// The Python harness kills this runner after 30 s (tests/conftest.py). Every
+// wait below ends by this deadline instead, so a probe that never reports
+// still returns its DOM for the failure message rather than a bare timeout.
+const deadline = Date.now() + 26_000;
+const remaining = () => Math.max(1_000, deadline - Date.now());
+
 const arguments_ = process.argv.slice(2);
 const executablePath = arguments_.shift();
 const resultAttribute = arguments_.pop();
@@ -40,7 +46,14 @@ if (pageUrl.startsWith("file:")) {
   const document = await readFile(new URL(pageUrl));
   const directory = dirname(fileURLToPath(pageUrl));
   documentServer = createServer(async (request, response) => {
-    const name = decodeURIComponent(new URL(request.url, "http://localhost").pathname.slice(1));
+    let name;
+    try {
+      name = decodeURIComponent(new URL(request.url, "http://localhost").pathname.slice(1));
+    } catch {
+      // A malformed escape must not reject this listener: an unhandled
+      // rejection would end the runner.
+      response.writeHead(404); response.end(); return;
+    }
     // Only direct sibling files, never parent paths or a directory listing.
     if (name.includes("/") || name.includes("\\") || name === "..") {
       response.writeHead(404); response.end(); return;
@@ -66,7 +79,7 @@ try {
     pageOptions.deviceScaleFactor = forcedScale;
   }
   const page = await browser.newPage(pageOptions);
-  await page.goto(targetUrl, { waitUntil: "load", timeout: 30_000 });
+  await page.goto(targetUrl, { waitUntil: "load", timeout: remaining() });
   const errorAttribute = `${resultAttribute}-error`;
   try {
     await page.waitForFunction(
@@ -75,7 +88,7 @@ try {
           document.body?.hasAttribute(result) || document.body?.hasAttribute(error),
         ),
       [resultAttribute, errorAttribute],
-      { timeout: 20_000 },
+      { timeout: remaining() },
     );
   } catch {
     // Return the current DOM.  The Python harness reports the missing result

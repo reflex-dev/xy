@@ -223,31 +223,64 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
     t = _trace(fig, trace_id)
     if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        # A client-supplied int too large for a float raises here rather than
+        # in ``math.isfinite``; the dispatcher's contract is None, not a raise.
+        value = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
         return None
     axis_id = t.x_axis if dim == "x" else t.y_axis
     target = float(fig._axis_coord(axis_id, value))
     if not math.isfinite(target):
         return None
     column = t.x.values if dim == "x" else t.y.values
+    x_log = fig._axis_scale(t.x_axis) == "log"
+    y_log = fig._axis_scale(t.y_axis) == "log"
 
-    def valid(i: int) -> bool:
-        return (
-            math.isfinite(t.x.values[i])
-            and math.isfinite(t.y.values[i])
-            and (t.base is None or math.isfinite(t.base.values[i]))
-            and (fig._axis_scale(t.x_axis) != "log" or t.x.values[i] > 0)
-            and (fig._axis_scale(t.y_axis) != "log" or t.y.values[i] > 0)
-        )
+    def valid(lo: int, hi: int) -> np.ndarray:
+        """Plottable-row mask for canonical rows ``lo:hi``, vectorized."""
+        xs = t.x.values[lo:hi]
+        ys = t.y.values[lo:hi]
+        mask = np.isfinite(xs) & np.isfinite(ys)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values[lo:hi])
+        if x_log:
+            mask &= xs > 0
+        if y_log:
+            mask &= ys > 0
+        return mask
+
+    def nearest_valid(start: int, step: int, stop: int) -> int:
+        """First valid row from ``start`` toward ``stop`` (exclusive), or -1.
+
+        Blocks double in size, so a row next to ``start`` costs one small
+        mask and a long NaN gap costs O(log gap) vectorized passes, not one
+        interpreted check per row.
+        """
+        block = 64
+        while (step > 0 and start < stop) or (step < 0 and start > stop):
+            if step > 0:
+                lo, hi = start, min(stop, start + block)
+            else:
+                lo, hi = max(stop + 1, start - block + 1), start + 1
+            hits = np.flatnonzero(valid(lo, hi))
+            if hits.size:
+                return lo + int(hits[0] if step > 0 else hits[-1])
+            start = hi if step > 0 else lo - 1
+            block *= 2
+        return -1
 
     if dim == "x":
         right = int(np.searchsorted(column, value))
-        left = right - 1
-        while left >= 0 and not valid(left):
-            left -= 1
-        while right < len(column) and not valid(right):
-            right += 1
-        candidates = [i for i in (left, right) if 0 <= i < len(column)]
+        candidates = [
+            i
+            for i in (nearest_valid(right - 1, -1, -1), nearest_valid(right, 1, len(column)))
+            if i >= 0
+        ]
         if not candidates:
             return None
         idx = min(
@@ -255,20 +288,13 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
         )
         # The left neighbour can be the last of several equal x's. Preserve
         # the same first-valid-row tie rule as the y scan and local hover.
-        first = int(np.searchsorted(column, column[idx]))
-        while first < idx and not valid(first):
-            first += 1
-        idx = first
+        first = nearest_valid(int(np.searchsorted(column, column[idx])), 1, idx)
+        if first >= 0:
+            idx = first
     else:
         coords = fig._axis_coord(axis_id, column)
         distances = np.abs(coords - target)
-        mask = np.isfinite(t.x.values) & np.isfinite(t.y.values) & np.isfinite(distances)
-        if t.base is not None:
-            mask &= np.isfinite(t.base.values)
-        if fig._axis_scale(t.x_axis) == "log":
-            mask &= t.x.values > 0
-        if fig._axis_scale(t.y_axis) == "log":
-            mask &= t.y.values > 0
+        mask = valid(0, len(column)) & np.isfinite(distances)
         if not mask.any():
             return None
         idx = int(np.argmin(np.where(mask, distances, np.inf)))
