@@ -49,6 +49,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import io
 import json
@@ -59,6 +60,7 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable
+from multiprocessing.connection import wait as wait_for_process
 from pathlib import Path
 from typing import Any
 
@@ -244,25 +246,30 @@ def _measurement_worker(send, factory, x, y, n, capture_artifact, chromium) -> N
 
 
 def _stop_process_tree(process) -> None:
-    """Terminate a worker and renderer descendants, escalating to SIGKILL."""
-    if not process.is_alive():
-        process.join()
+    """Stop the owned worker group before reaping its leader.
+
+    ``is_alive``, ``exitcode`` and ``join`` can reap an exited worker. Until
+    group cleanup finishes, wait only on its sentinel: an unreaped leader pins
+    the numeric PID/PGID, so the final sweep cannot hit a recycled group.
+    The caller owns this child and must not poll/reap it before this function.
+    """
+    if process._popen is None or process._popen.returncode is not None:
+        # Already reaped: its numeric identity is no longer safe to signal.
         return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
-        pass
-    except OSError:
-        process.terminate()
-    process.join(timeout=0.25)
-    if process.is_alive():
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            process.kill()
-        process.join()
+        # The worker may not have called setsid yet. Signal its pinned PID,
+        # then sweep again before join in case a late setsid made a group.
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.pid, signal.SIGTERM)
+    wait_for_process([process.sentinel], timeout=0.25)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.pid, signal.SIGKILL)
+    process.join()
 
 
 def _run_measurement_process(
@@ -293,7 +300,8 @@ def _run_measurement_process(
             try:
                 result = receive.recv()
             except EOFError:
-                result = {"status": f"failed(worker exited with code {process.exitcode})"}
+                _stop_process_tree(process)
+                return {"status": f"failed(worker exited with code {process.exitcode})"}
             _stop_process_tree(process)
             return result
         _stop_process_tree(process)
