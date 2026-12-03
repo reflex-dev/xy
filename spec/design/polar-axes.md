@@ -142,12 +142,19 @@ Eight properties this pins down, each of which has matching coverage:
   full text stays in `title`/ARIA. Nothing is reserved when the author supplied an
   `anchor` (an explicit plot-relative placement they own, still resolved against
   the plot) or a four-tuple `padding` (which already states the box the plot
-  should occupy, and remains the way to hand-reserve a caption band), and nothing
-  is reserved for a figure whose angular axis is `tick_label_strategy="none"` —
-  that early return skips the whole recut, and it is the donut/gauge case whose
-  chrome the author has already taken over. Both static exporters bound their
-  legend so an oversized one ellipsizes instead of escaping the file, and that
-  bound is `legend_clip_rect` — the plot rect **unioned** with the gutter, shared
+  should occupy, and remains the way to hand-reserve a caption band), and no
+  tick-label room is reserved for a figure whose angular axis draws no tick
+  label — a `tick_label_strategy` of `"none"` or `"off"`, or a tick-label paint
+  the visibility shorthands have made transparent. That is the same question every
+  cartesian gutter asks (`_axis_tick_labels_visible` / `_axisTickLabelsVisible`),
+  and it is the donut/gauge case whose chrome the author has already taken over.
+  Only that inset goes: a legend gutter is still taken, the figure-title band
+  above the disc is never reclaimed, and the radial and angular titles answer
+  separately, to `_axis_title_visible` — a drawn title keeps the gutter it is
+  placed in, while a hidden or `inside_*` one keeps none. Both static exporters
+  bound their legend so an oversized one ellipsizes instead of escaping the
+  file, and that bound is `legend_clip_rect` — the plot rect **unioned** with
+  the gutter, shared
   so the SVG `clipPath` and the raster clip command cannot drift. Clipping to the
   plot rect alone is not a smaller legend but no legend: the gutter is outside it
   by construction, so the whole box falls away.
@@ -159,7 +166,15 @@ Eight properties this pins down, each of which has matching coverage:
   depends on the title band). The client also caps the title element at that
   width, so the DOM cannot wrap into more lines than layout reserved; measuring
   one line and painting two lifted a compact Wind Rose title ~10 px off the top
-  of the canvas.
+  of the canvas. It also sets `width: max-content`: an absolutely positioned
+  box with only `left` set shrink-wraps to the room right of `left`, which for
+  a centred or right title is the plot's midpoint or right edge, so a short
+  title on a 320 px card wrapped into more lines than the one-line band
+  reserved and lost its first line above the canvas. Because a measured left gutter can move the plot's
+  centre right of the canvas centre, the client then clamps the measured box
+  inside the canvas (it is never wider than the canvas, so this only shifts it).
+  The clamp adds 1 px to `offsetWidth`, which rounds to whole px: a
+  237.08 px title clamped as 237 px ended 0.08 px past the edge.
 - **A partial sector owns its bounding box.** Full turns retain the centred
   circle above. For a partial turn, layout finds the bounds of the visible
   outer arc plus inner boundary and scales/translates that shape to the plot

@@ -1228,7 +1228,8 @@ complexity lives almost entirely here, not in rendering. Miss any piece and the 
 hits a source build requiring a Rust toolchain — an instant adoption cliff.
 
 1. **The native core as prebuilt wheels.** Built as a Rust **`cdylib` with a
-   plain C ABI** and a focused PNG-encoding dependency, compiled by the Hatchling build hook and loaded
+   plain C ABI** and two focused dependencies (PNG encoding, and `argminmax` for M4's SIMD
+   argmin/argmax), compiled by the Hatchling build hook and loaded
    from Python with `ctypes`. There is no CPython extension ABI at all, so one
    `py3-none-<platform>` wheel covers every supported Python version on that platform
    without PyO3 or `abi3`. Wheel matrix in CI, release-blocking: manylinux
@@ -1277,7 +1278,7 @@ hits a source build requiring a Rust toolchain — an instant adoption cliff.
   where published wheels already exist — the source build is a deliberate
   trade-off that keeps hosted examples on the launched ref at the cost of
   compiling the core and render client inside repo2docker. The repository's
-  `.binder/environment.yml` provisions only the build toolchain (`rust=1.88.*`,
+  `.binder/environment.yml` provisions only the build toolchain (`rust=1.99.*`,
   `nodejs=22.*` — loose pins, because exact conda build strings are
   arch-specific and retired by conda-forge rebuilds). The interpreter carries a
   loose version-only pin (`python=3.13.*`): repo2docker's default kernel env
@@ -1505,9 +1506,13 @@ author expects.
 - **Live re-resolution.** The client watches `matchMedia('(prefers-color-scheme: dark)')`
   and a `MutationObserver` on the container's `class`/`data-theme`/`style`, re-resolving
   tokens on any change. Because of the retained scene graph (§7), **a theme change is
-  uniform + LUT updates, never a data re-upload** — theme/dark-mode switching stays at
-  60 fps even on a 100M-point figure, and a dashboard theme flip repaints every linked
-  view in one frame.
+  uniform + LUT updates, never a data re-upload** for paint-only changes —
+  theme/dark-mode switching stays at 60 fps even on a 100M-point figure, and a
+  dashboard theme flip repaints every linked view in one frame. Axis paints that
+  become visible or hidden also remeasure the gutters and positioned chrome;
+  only a change to plot width or height requests the usual size-dependent LOD
+  refinement. `refreshTheme()` uses the same rule as automatic theme changes.
+During context loss, theme refreshes defer paint-dependent layout updates; the retained frame remains unchanged. The first drawable frame applies the pending theme and layout before rendering (§18).
 - **Programmatic parity.** Everything a token sets is also settable from Python
   (`fig.theme(...)`) so notebook users who never touch CSS get the same control; the
   CSS bridge is the web-author's path to the same renderer state, not a separate system.
