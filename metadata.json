@@ -170,7 +170,7 @@
     ]
   },
   "_capture": {
-    "code_head": "7a92391ed14f29f79951ceca104a347992602b6c",
+    "code_head": "f94841c457e5cd1cf361513efcafa54264f5e677",
     "browser": "/usr/bin/chromium",
     "seed": 7,
     "method": "Real mouse events, XY WebGL client, and canonical channel.handle_message replies"
