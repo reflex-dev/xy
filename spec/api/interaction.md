@@ -441,8 +441,11 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   `test_browser_decimated_band_resolves_canonical_rows` (1M-point ramps and
   random walks, real kernel replies, 60-position sweeps).
 - Eligible series are point, line and area marks with retained CPU columns,
-  and bars. A bar's footprint along its position axis (`pos ± width/2`, in
-  plot pixels) is its band extent: the pointer anywhere over the bar selects
+  and bars. During width transitions, band extents, perpendicular visibility
+  and ordinary bar hover use the shader's interpolated width, not the settled
+  width; interpolation is active only with the same three transition buffers
+  as the bar shader. A bar's footprint along its position axis
+  (`pos ± width/2`, in plot pixels) is its band extent: the pointer anywhere over the bar selects
   it, and bars whose footprints touch chain into one band — so the slots of
   a grouped category read as one band listing every series, a stacked
   category as one band of cumulative tops (the same rows nearest mode

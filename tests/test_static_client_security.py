@@ -228,7 +228,10 @@ def test_exact_kernel_pick_preserves_shared_tooltip_fields() -> None:
         "this._lastRow = msg.row;",
     )
     for path, text in CLIENT_FILES:
-        positions = [text.index(snippet) for snippet in required]
+        # Scope the ordering to the nearest pick handler: the band handler
+        # also rehydrates fields and is defined earlier in another module.
+        start = text.index(required[0])
+        positions = [text.index(snippet, start) for snippet in required]
         assert positions == sorted(positions), (
             f"{path} no longer rehydrates a precise tooltip before rendering it"
         )

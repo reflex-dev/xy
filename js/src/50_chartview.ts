@@ -9579,6 +9579,14 @@ export class ChartView {
     return !(hi < -0.5 || lo > extent + 0.5);
   }
 
+  _displayedBarWidth(g) {
+    // Match BAR_VS: width only mixes when all position-transition buffers
+    // are active, using the same previous-width/progress defaults.
+    if (!(g._transitionPrevPosBuf && g._transitionPrevValue1Buf && g._transitionPrevValue0Buf)) return g.width;
+    const previous = g._transitionPrevWidth ?? g.width;
+    return previous + (g.width - previous) * (g._transitionPositionProgress ?? 1);
+  }
+
   // A bar's extent along `axis`, in plot pixels, or null when it has none
   // there. Across its POSITION axis a bar covers `pos ± width/2`; along its
   // VALUE axis it runs from its baseline to its value. The baseline is
@@ -9593,8 +9601,9 @@ export class ChartView {
       return axis === "x" ? cx - this.plot.x : cy - this.plot.y;
     };
     if (axis === posAxis) {
-      if (!(g.width > 0)) return null;
-      const half = g.width / 2;
+      const width = this._displayedBarWidth(g);
+      if (!(width > 0)) return null;
+      const half = width / 2;
       const pos = posAxis === "x" ? x : y;
       const a = posAxis === "x" ? at(pos - half, y) : at(x, pos - half);
       const b = posAxis === "x" ? at(pos + half, y) : at(x, pos + half);
@@ -9650,9 +9659,10 @@ export class ChartView {
     const bar = !!g.trace.bar;
     // A bar spreads along the band axis only when that axis is its POSITION
     // axis; along its value axis it is picked as a coordinate, like a point.
-    const barFootprint = bar && (g.orientation === 1 ? "y" : "x") === dim && g.width > 0;
+    const width = bar ? this._displayedBarWidth(g) : 0;
+    const barFootprint = bar && (g.orientation === 1 ? "y" : "x") === dim && width > 0;
     if (barFootprint) {
-      const half = g.width / 2;
+      const half = width / 2;
       const pos = dim === "x" ? x : y;
       const [ax, ay] = this._projectDataPoint(
         g.xAxis, g.yAxis, dim === "x" ? pos - half : x, dim === "y" ? pos - half : y,
@@ -10043,6 +10053,7 @@ export class ChartView {
 
   _barHover(g, dataX, dataY) {
     const cpu = g._cpu;
+    const width = this._displayedBarWidth(g);
     const horizontal = g.orientation === 1;
     const geom = this._polarGeometry();
     const limit = Math.min(cpu.x.length, cpu.y.length, g.n || cpu.x.length);
@@ -10055,13 +10066,13 @@ export class ChartView {
       const lo = Math.min(value0 ?? 0, horizontal ? x : y);
       const hi = Math.max(value0 ?? 0, horizontal ? x : y);
       if (horizontal) {
-        if (dataX >= lo && dataX <= hi && Math.abs(dataY - y) <= g.width / 2) {
+        if (dataX >= lo && dataX <= hi && Math.abs(dataY - y) <= width / 2) {
           return { trace: g.trace.id, index: i, g, synthetic: true };
         }
       } else {
         const near = geom
-          ? this._polarAngularDistance(geom, dataX, x) <= g.width / 2
-          : Math.abs(dataX - x) <= g.width / 2;
+          ? this._polarAngularDistance(geom, dataX, x) <= width / 2
+          : Math.abs(dataX - x) <= width / 2;
         if (near && dataY >= lo && dataY <= hi) {
           return { trace: g.trace.id, index: i, g, synthetic: true };
         }

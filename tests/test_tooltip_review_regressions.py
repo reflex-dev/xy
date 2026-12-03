@@ -201,3 +201,42 @@ return {lineScans};
         tmp_path,
     )
     assert out["lineScans"] == 0
+
+
+@pytest.mark.parametrize("mode", ["x", "y"])
+@pytest.mark.parametrize(
+    "previous,width,center,visible", [(1.2, 0.1, 1.25, True), (0.1, 1.2, 1.4, False)]
+)
+def test_animated_bar_width_matches_presented_pixels(
+    mode, previous, width, center, visible, tmp_path
+):
+    chart = xy.bar_chart(
+        xy.bar([center], [2], width=width, color="#8055d9"),
+        xy.x_axis(domain=(0, 1)),
+        xy.y_axis(domain=(0, 3)),
+        xy.tooltip(mode=mode),
+        width=640,
+        height=360,
+    )
+    body = """
+const g=v.gpuTraces[0], b=g._cpuBar;
+g._transitionPrevPosBuf=v._upload(b.pos);
+g._transitionPrevValue1Buf=v._upload(b.value1);
+const base=(g.value0Const-b.value1Meta.offset)*(b.value1Meta.scale||1);
+g._transitionPrevValue0Buf=v._upload(new Float32Array([base]));
+g._transitionPrevWidth=PREVIOUS;g._transitionPositionProgress=0.5;
+v._drawNow();
+const c=document.createElement('canvas');c.width=v.canvas.width;c.height=v.canvas.height;
+const ctx=c.getContext('2d');ctx.drawImage(v.canvas,0,0);
+const data=ctx.getImageData(0,0,c.width,c.height).data;
+let pixels=0;
+for(let i=0;i<data.length;i+=4)if(data[i+3]>0&&Math.abs(data[i]-128)<12&&Math.abs(data[i+1]-85)<12&&Math.abs(data[i+2]-217)<12)pixels++;
+const rect=v.canvas.getBoundingClientRect();
+const [,py]=v._projectDataPoint(g.xAxis,g.yAxis,0,2);
+v._hover({clientX:rect.left+v.plot.w*0.98,clientY:rect.top+py-v.plot.y});
+return {pixels,shown:v.tooltip.style.display==='block',targets:v._hoverTargets?.length||0};
+""".replace("PREVIOUS", str(previous))
+    out = probe(chart, body, tmp_path)
+    assert (out["pixels"] > 0) == visible, out
+    assert out["shown"] == visible, out
+    assert out["targets"] == int(visible), out
