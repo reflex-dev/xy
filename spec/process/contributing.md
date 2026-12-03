@@ -59,6 +59,12 @@ toolchain with `cargo`, `rustc`, and clippy for native-core checks. If clippy is
 missing, run `rustup component add clippy`. If you are only touching docs or
 pure Python shell code, `make check` is the fast non-JS/non-Rust gate.
 
+Browser probe documents are served over loopback HTTP by
+`tests/browser_probe_runner.mjs`, so the probes also run under managed Chromium
+that prohibits `file://` navigation. The runner exposes only the supplied test
+document and closes its temporary server after the probe. The 20-second probe
+budget accommodates the canonical-tooltip tests' 60-position kernel sweep.
+
 When canonical API prose or examples change, run the focused docs gate:
 
 ```bash

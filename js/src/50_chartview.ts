@@ -7313,8 +7313,10 @@ export class ChartView {
           this._map(xMeta, x0, x1, g.xAxis),
           this._map(yMeta, y0, y1, g.yAxis),
           {
-            x: lerp(cpu.x, g._transitionPrevXValues, hit.index),
-            y: lerp(cpu.y, g._transitionPrevYValues, hit.index),
+            x: hit.exactPoint ? (hit.exactPoint.x - xMeta.offset) * (xMeta.scale || 1)
+              : lerp(cpu.x, g._transitionPrevXValues, hit.index),
+            y: hit.exactPoint ? (hit.exactPoint.y - yMeta.offset) * (yMeta.scale || 1)
+              : lerp(cpu.y, g._transitionPrevYValues, hit.index),
             xMeta,
             yMeta,
             color: g.color,
@@ -9628,7 +9630,7 @@ export class ChartView {
       : null;
   }
 
-  _bandCandidate(g, dim, target) {
+  _bandCandidate(g, dim, target): any {
     const idx = this._nearestCpuIndexAlong(g, dim, target, (i) =>
       this._bandCrossVisible(g, dim, i));
     if (idx < 0) return null;
@@ -9762,7 +9764,24 @@ export class ChartView {
         if (!changed && !grew) break;
       }
     }
-    const hits = candidates.filter((c) => (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi));
+    // M4 samples differ per series. Resolve each decimated member at the
+    // band's coordinate on the kernel's canonical grid, not by sampled-x
+    // equality. Without a kernel only the retained samples are available.
+    const mid = (lo + hi) / 2;
+    for (let k = 0; k < candidates.length; k++) {
+      const c = candidates[k];
+      if (c.g.tier !== "decimated") continue;
+      const target = this._bandTarget(
+        c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
+      );
+      const next = this._bandCandidate(c.g, dim, target);
+      if (next) {
+        next.pickAlong = dim;
+        next.pickValue = target;
+        candidates[k] = next;
+      }
+    }
+    const hits = candidates.filter((c) => (c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi));
     let center = null;
     if (hi - lo > 1.5) {
       // A footprint band: the cursor and title sit on its centre (the

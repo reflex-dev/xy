@@ -213,6 +213,68 @@ def pick(
     return row_dict(fig, t, idx)
 
 
+def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional[dict[str, Any]]:
+    """Resolve a decimated line's band coordinate on canonical data (§7.3/§28).
+
+    M4 vertex indices are view-dependent and never address canonical rows.
+    Sorted x needs only two neighbouring valid rows; y requires a scan. Distances
+    use the bound axis's scale, and ties keep the earlier canonical row.
+    """
+    t = _trace(fig, trace_id)
+    if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    axis_id = t.x_axis if dim == "x" else t.y_axis
+    target = float(fig._axis_coord(axis_id, value))
+    if not math.isfinite(target):
+        return None
+    column = t.x.values if dim == "x" else t.y.values
+
+    def valid(i: int) -> bool:
+        return (
+            math.isfinite(t.x.values[i])
+            and math.isfinite(t.y.values[i])
+            and (t.base is None or math.isfinite(t.base.values[i]))
+            and (fig._axis_scale(t.x_axis) != "log" or t.x.values[i] > 0)
+            and (fig._axis_scale(t.y_axis) != "log" or t.y.values[i] > 0)
+        )
+
+    if dim == "x":
+        right = int(np.searchsorted(column, value))
+        left = right - 1
+        while left >= 0 and not valid(left):
+            left -= 1
+        while right < len(column) and not valid(right):
+            right += 1
+        candidates = [i for i in (left, right) if 0 <= i < len(column)]
+        if not candidates:
+            return None
+        idx = min(
+            candidates, key=lambda i: (abs(float(fig._axis_coord(axis_id, column[i])) - target), i)
+        )
+        # The left neighbour can be the last of several equal x's. Preserve
+        # the same first-valid-row tie rule as the y scan and local hover.
+        first = int(np.searchsorted(column, column[idx]))
+        while first < idx and not valid(first):
+            first += 1
+        idx = first
+    else:
+        coords = fig._axis_coord(axis_id, column)
+        distances = np.abs(coords - target)
+        mask = np.isfinite(t.x.values) & np.isfinite(t.y.values) & np.isfinite(distances)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values)
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= t.x.values > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= t.y.values > 0
+        if not mask.any():
+            return None
+        idx = int(np.argmin(np.where(mask, distances, np.inf)))
+    return row_dict(fig, t, idx)
+
+
 def _json_scalar(value: Any) -> Any:
     """Return the small scalar values used by semantic events as JSON values."""
     item = getattr(value, "item", None)

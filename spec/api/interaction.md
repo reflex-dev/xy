@@ -414,6 +414,20 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   a different x) joins it (`_bandHits`). Index-aligned series therefore read
   as one band whose boundaries fall halfway between adjacent points; a
   series with no point at that coordinate is omitted rather than guessed.
+- **Decimated lines/areas:** M4 keeps different x samples for each series;
+  sampled-coordinate equality must not drop a series whose canonical grid
+  contains the band coordinate (FarhanAliRaza's 1M-point random-walk repro).
+  With a kernel, every decimated candidate joins and requests its nearest
+  canonical point at the band's coordinate, through its own bound axis. The
+  pick carries `along` and `value`, never interprets the sampled vertex index
+  as a canonical row, and replaces the readout and active dot with the exact
+  row. Sorted x uses neighbouring canonical rows; y scans canonical values;
+  ties choose the earlier row and distances use the axis scale. The cursor
+  remains at the selected band coordinate. Standalone HTML has only M4
+  samples, so retains sampled-coordinate joining and local readouts. This
+  tier decision is also recorded in dossier §28. Regression:
+  `test_browser_decimated_band_resolves_canonical_rows` (1M-point ramps and
+  random walks, real kernel replies, 60-position sweeps).
 - Eligible series are point, line and area marks with retained CPU columns,
   and bars. A bar's footprint along its position axis (`pos ± width/2`, in
   plot pixels) is its band extent: the pointer anywhere over the bar selects

@@ -42,7 +42,7 @@ Every request is a dict with a `type`. Coordinate fields are JSON numbers in
 | --- | --- | --- |
 | `view` | `x0`, `x1`, `px?`, `seq?` | `tier_update`, or nothing |
 | `density_view` | `trace`, `x0`, `x1`, `y0`, `y1`, `w?`, `h?`, `seq?` | `density_update`, or nothing |
-| `pick` | `trace`, `index`, `drill_seq?`, `seq?` | `pick_result` |
+| `pick` | `trace`, `index`, `drill_seq?`, `along?`, `value?`, `seq?` | `pick_result` |
 | `click` | `trace`, `index`, `drill_seq?` | none (`on_click`) |
 | `view_change` | `ranges`, `source?`, `axes?`, `phase?`, `interaction_id?` (legacy `x0`/`x1`/`y0`/`y1` accepted) | none (`on_view_change`) |
 | `select` | `x0`, `x1`, `y0`, `y1` | `selection` |
@@ -89,6 +89,14 @@ subset version the client picked against; a non-current seq translates
 through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
+
+For a decimated line/area band (§7.3), optional `along: "x"|"y"` and
+finite numeric `value` select the nearest canonical point along the bound
+axis in axis-scale space. `index` remains the local sampled hit identity and
+is not dereferenced; `row.index` is canonical and may differ. This avoids
+view-dependent M4 indices and lets independently sampled series join. Other
+marks reject this coordinate query with `row: null`; malformed inputs never
+raise. The default index-based request remains unchanged.
 
 **`click`** — same fields and same `fig.pick` resolution as `pick`, minus
 `seq`; it fires `on_click` and returns nothing.

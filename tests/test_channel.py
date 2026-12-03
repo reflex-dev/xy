@@ -383,3 +383,31 @@ def test_callback_exceptions_propagate():
 
     with pytest.raises(RuntimeError, match="user callback bug"):
         handle(fig, {"type": "pick", "trace": 0, "index": 1}, on_hover=boom)
+
+
+def test_coordinate_pick_uses_canonical_grid_and_axis_scale():
+    fig = Figure().line([1, 10, 100], [9, 2, 5])
+    fig.axis_options["x"] = {"type": "log"}
+    row = handle(fig, {"type": "pick", "trace": 0, "index": 999, "along": "x", "value": 40})[0][
+        "row"
+    ]
+    assert (row["index"], row["x"], row["y"]) == (2, 100, 5)
+    row = handle(fig, {"type": "pick", "trace": 0, "index": 999, "along": "y", "value": 3.5})[0][
+        "row"
+    ]
+    assert (row["index"], row["x"], row["y"]) == (1, 10, 2)
+
+
+def test_coordinate_pick_skips_gaps_and_rejects_invalid_queries():
+    fig = Figure().line([0, 1, 2, 3], [10, np.nan, 12, 13])
+    query = {"type": "pick", "trace": 0, "index": 0, "along": "x", "value": 1}
+    assert handle(fig, query)[0]["row"]["index"] == 0
+    for value in [None, True, "1", float("nan"), float("inf")]:
+        assert handle(fig, {**query, "value": value})[0]["row"] is None
+    assert handle(fig, {**query, "along": "z"})[0]["row"] is None
+    fig.traces[0].hidden = True
+    assert handle(fig, query)[0]["row"] is None
+    duplicates = Figure().line([0, 0, 2], [10, 11, 12])
+    assert handle(duplicates, query)[0]["row"]["index"] == 0
+    scatter = Figure().scatter([0, 1], [10, 11])
+    assert handle(scatter, query)[0]["row"] is None

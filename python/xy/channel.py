@@ -54,7 +54,7 @@ from ._framing import (
     encode_frame,
     encode_frame_parts,
 )
-from .interaction import _integer_id
+from .interaction import _integer_id, pick_along
 from .lod import normalize_window
 
 if TYPE_CHECKING:
@@ -279,11 +279,10 @@ def handle_message(
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
             drill_seq = None if dseq is None else _integer_id(dseq, "drill_seq")
-            row = fig.pick(
-                trace_id,
-                index,
-                drill_seq,
-            )
+            if "along" in content:
+                row = pick_along(fig, trace_id, content["along"], content.get("value"))
+            else:
+                row = fig.pick(trace_id, index, drill_seq)
         except (TypeError, ValueError):
             return None
         if row is not None and callbacks.on_hover is not None:

@@ -1086,6 +1086,18 @@ Contract-wide invariants: every tier transition is hysteresis-guarded and logged
 hover UI; every derived artifact is reproducible from (canonical, viewport, params) —
 which is what makes both the §21 determinism tests and the §27 eviction rules valid.
 
+**Shared-axis tooltips on M4 lines/areas** (interaction §7.3): with a kernel,
+resolve each decimated series at the band coordinate on its canonical grid,
+not by equality of independently retained M4 samples. A `pick` with `along`
+and `value` returns the nearest finite canonical point in axis-scale space
+(binary neighbours on sorted x, a scan on y; ties choose the earlier row).
+Its sampled vertex index is never a canonical row; exact replies update both
+readout and active dot. Without a kernel, only the shipped M4 samples are
+available, so standalone bands retain sampled-coordinate joining and local
+values. This explicitly handles FarhanAliRaza's observation that decimation,
+not missing canonical data, caused random-walk series to disappear from bands.
+Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
+
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"
 means uniform in the axis's scale coordinates, not in raw data. Concretely:

@@ -14,7 +14,9 @@ import base64
 import json
 import sys
 import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import numpy as np
 import pytest
@@ -1338,3 +1340,120 @@ def test_browser_a_mixed_axis_band_keeps_each_footprint_on_its_own_axis() -> Non
     )
     # And the cursor still lands inside the plot.
     assert payload["plotX"] <= payload["state"]["cursorLeft"] <= payload["plotX"] + payload["plotW"]
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["ramp", "random-walk"])
+def test_browser_decimated_band_resolves_canonical_rows(walk: bool, tmp_path: Path) -> None:
+    """Farhan's 1M-row repro, including actual kernel replies and a 60-position sweep.
+
+    The tiny HTTP bridge calls the same dispatcher as reflex_xy.inline; no pick
+    result is fabricated in JavaScript. Each random walk keeps different M4 x's.
+    """
+    from xy.channel import handle_message
+
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the decimated band probe")
+    t = np.arange(1_000_000, dtype=float)
+    rng = np.random.default_rng(7)
+    ys = [rng.standard_normal(len(t)).cumsum() for _ in range(2)] if walk else [t * 2, t * 3]
+    chart = xy.line_chart(
+        xy.line(t, ys[0], name="a"),
+        xy.line(t, ys[1], name="b"),
+        xy.tooltip(mode="x", format={"x": ".0f", "y": ".6f"}),
+        xy.interaction_config(hover=True),
+        width=640,
+        height=360,
+    )
+    fig = chart.figure()
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(message)
+            reply = handle_message(fig, message)
+            data = json.dumps(reply[0]).encode()
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    probe = r"""
+<script>
+(async () => {
+  try {
+    const v = window.__fcProbeView;
+    v._drawNow();
+    const rect = v.canvas.getBoundingClientRect();
+    const pending = [];
+    const events = [];
+    document.addEventListener("xy:hover", e => { if (e.detail.exact) events.push(e.detail); });
+    v.comm = { send: m => {
+      if (m.type !== "pick") return;
+      pending.push(fetch("ENDPOINT", {method: "POST", body: JSON.stringify(m)})
+        .then(r => r.json()).then(r => v._onKernelMsg(r, [])));
+    }};
+    const states = [];
+    // Start at the review's 60% repro, then sweep the full visible plot.
+    for (const fraction of [0.6, ...Array.from({length: 60}, (_, i) => (i + 0.5) / 60)]) {
+      v._hover({clientX: rect.left + fraction * v.plot.w, clientY: rect.top + 4});
+      await Promise.all(pending.splice(0));
+      states.push({
+        rows: v._bandRows,
+        title: v.tooltip.querySelector('[data-xy-slot="tooltip_title"]')?.textContent,
+        values: [...v.tooltip.querySelectorAll('[data-xy-slot="tooltip_value"]')].map(e => e.textContent),
+        dots: v._hoverTargets.map(h => h.exactPoint),
+        cursor: parseFloat(v._tooltipCursor.style.left),
+        projected: v._bandRows.map(r => v._projectDataPoint("x", "y", r.x, r.y)[0]),
+      });
+    }
+    document.body.setAttribute("data-xy-canonical-band", JSON.stringify({
+      states, tiers: v.gpuTraces.map(g => g.tier), exactEvents: events.length,
+    }));
+  } catch (e) {
+    document.body.setAttribute("data-xy-canonical-band-error", String(e.stack || e));
+  }
+})();
+</script>
+""".replace("ENDPOINT", f"http://127.0.0.1:{server.server_port}/pick")
+    try:
+        # Build the kernel figure too: the real host has built its payload before picks.
+        fig.build_payload()
+        payload = run_browser_probe(
+            chromium,
+            probe_document(chart, probe).replace(
+                "connect-src 'none'", "connect-src http://127.0.0.1:*"
+            ),
+            tmp_path / "canonical.html",
+            "data-xy-canonical-band",
+            label="decimated canonical band",
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    assert payload["tiers"] == ["decimated", "decimated"]
+    assert payload["exactEvents"] >= 55  # repeated endpoint bands need no new pick
+    assert all(len(state["rows"]) == 2 for state in payload["states"]), [
+        len(state["rows"]) for state in payload["states"]
+    ]
+    for state in payload["states"]:
+        assert len(state["rows"]) == 2, state
+        assert len(state["values"]) == 2, state
+        for i, row in enumerate(state["rows"]):
+            assert row["x"] == row["index"]
+            assert row["y"] == ys[i][row["index"]]
+            assert float(state["values"][i]) == pytest.approx(row["y"], abs=0.000001)
+            assert abs(state["projected"][i] - state["cursor"]) < 0.5
+            assert state["dots"][i] == {"x": row["x"], "y": row["y"]}
+        assert float(state["title"]) == state["rows"][0]["x"]
+    assert payload["states"][0]["rows"][0]["index"] > 500_000
+    assert all(m["along"] == "x" for m in requests)
+    assert any(m["index"] < 10_000 and m["value"] > 500_000 for m in requests)

@@ -946,7 +946,7 @@ Object.assign(ChartView.prototype, {
     this._dispatchChartEvent("hover", {
       row: rows[0],
       trace: hits[0].trace,
-      index: hits[0].index,
+      index: rows[0].index,
       ...(exact ? { exact: true } : {}),
       view: this._eventView("hover"),
       ...this._hoverPayload(rows[0], hits[0], clientX, clientY, exact, points),
@@ -962,7 +962,10 @@ Object.assign(ChartView.prototype, {
     this._hoverTargets.forEach((h, i) => {
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._bandPicks.set(this._pickSeq, i);
-      this.comm.send({ type: "pick", seq: this._pickSeq, trace: h.trace, index: h.index });
+      this.comm.send({
+        type: "pick", seq: this._pickSeq, trace: h.trace, index: h.index,
+        ...(h.pickAlong ? { along: h.pickAlong, value: h.pickValue } : {}),
+      });
     });
   },
 
@@ -984,7 +987,13 @@ Object.assign(ChartView.prototype, {
     // alone does not prove that: the map is rebuilt per band, so a late reply
     // from a previous band could land in a slot that now holds another series.
     const target = this._hoverTargets && this._hoverTargets[slot];
-    if (!target || msg.row.trace !== target.trace || msg.row.index !== target.index) return;
+    if (!target || msg.row.trace !== target.trace
+        || (!target.pickAlong && msg.row.index !== target.index)) return;
+    if (target.pickAlong) {
+      // Keep the sampled index for local hit identity; exact rows and dots
+      // use canonical coordinates, which need not be among the M4 vertices.
+      target.exactPoint = { x: msg.row.x, y: msg.row.y };
+    }
     for (const channel of ["x", "y"]) {
       if (typeof msg.row[channel] !== "number") continue;
       const [value, kind] = this._sourceDisplayValue(
@@ -1000,6 +1009,7 @@ Object.assign(ChartView.prototype, {
       }
     }
     rows[slot] = msg.row;
+    if (target.pickAlong) this._drawKeepPick();
     // The primary row mirrors the single-pick path's `_lastRow` contract.
     if (slot === 0) this._lastRow = rows[0];
     const xy = this._lastHoverXY;
