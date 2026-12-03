@@ -49,6 +49,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import io
 import json
@@ -254,9 +255,11 @@ def _stop_process_tree(process) -> None:
     if not process.is_alive():
         process.join()
         return
+    grouped = True
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except OSError:  # includes ProcessLookupError: no group yet
+        grouped = False
         process.terminate()
     process.join(timeout=0.25)
     if process.is_alive():
@@ -265,6 +268,12 @@ def _stop_process_tree(process) -> None:
         except OSError:
             process.kill()
         process.join()
+    elif not grouped:
+        # ESRCH proved only that no group existed at that instant: the worker
+        # can reach setsid() before terminate() lands, start a renderer, and
+        # exit within the join. Sweep the group once more for such survivors.
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
 
 
 def _run_measurement_process(

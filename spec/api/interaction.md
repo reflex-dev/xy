@@ -406,8 +406,8 @@ The hover tooltip is anchored in data space, not at the cursor
 `mode="nearest"` is the behaviour above: the pointer must land within 12 px
 of a mark. Unset, `line_chart` and `area_chart` resolve to `mode="x"` (as
 Plotly's line charts use `"x unified"`) unless the tooltip has a custom
-`render`, which describes one hovered row; every other chart resolves to
-`"nearest"`. An explicit mode always wins. The resolution happens at build
+`render`, which describes one hovered row, or the chart is polar, which has no
+band axis; every other chart resolves to `"nearest"`. An explicit mode always wins. The resolution happens at build
 (`_default_tooltip_mode`, `components.py`), so a line chart with no tooltip
 child still ships `tooltip: {"mode": "x"}`. `mode="x"` (and `mode="y"`) trades that for Recharts'
 axis tooltip and Plotly's `hovermode="x unified"`: only the pointer's

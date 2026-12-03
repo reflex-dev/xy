@@ -82,6 +82,8 @@ def test_custom_render_and_other_charts_keep_nearest_by_default() -> None:
     assert mode(xy.scatter_chart(xy.scatter(PAGES, PV))) is None
     assert mode(xy.bar_chart(xy.bar(PAGES, PV))) is None
     assert mode(xy.chart(xy.line(PAGES, PV))) is None
+    # Polar has no band axis: the client would fall back to nearest anyway.
+    assert mode(xy.line_chart(xy.line([0.0, 1.0, 2.0], [1.0, 2.0, 3.0]), coords="polar")) is None
 
 
 def test_tooltip_cursor_is_a_public_dom_slot() -> None:

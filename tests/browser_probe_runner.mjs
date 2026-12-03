@@ -79,7 +79,11 @@ try {
     pageOptions.deviceScaleFactor = forcedScale;
   }
   const page = await browser.newPage(pageOptions);
-  await page.goto(targetUrl, { waitUntil: "load", timeout: remaining() });
+  try {
+    await page.goto(targetUrl, { waitUntil: "load", timeout: remaining() });
+  } catch {
+    // Navigation that never reaches load still returns the current DOM below.
+  }
   const errorAttribute = `${resultAttribute}-error`;
   try {
     await page.waitForFunction(

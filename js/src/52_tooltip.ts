@@ -558,7 +558,15 @@ Object.assign(ChartView.prototype, {
   // when the value was copied from another series, else the given one.
   _tooltipFieldContext(row, channel, sourceTrace, g = undefined) {
     if (sourceTrace !== undefined && sourceTrace !== row.trace) {
-      g = this.gpuTraces.find((t) => t.trace.id === sourceTrace) || g;
+      const source = this.gpuTraces.find((t) => t.trace.id === sourceTrace);
+      if (source) {
+        // The hovered row's index addresses ITS trace. The copied value was
+        // sampled at the supplier's nearest point to row.x
+        // (`_applySharedTooltipFields`), so the sampling gap that sets the
+        // default time precision is measured there, not at a foreign index.
+        const index = this._nearestCpuIndex(source, row.x);
+        return { channel, g: source, row: { ...row, trace: sourceTrace, index } };
+      }
     }
     return g ? { channel, g, row } : { channel, row };
   },

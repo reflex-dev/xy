@@ -292,7 +292,7 @@ chart. `mode="nearest"` keeps the 12 px nearest-point behavior.
 
 `line_chart` and `area_chart` use `mode="x"` by default, as Plotly's line
 charts use `"x unified"`, unless their tooltip has a custom `render`, which is
-written for one hovered row. Every other chart defaults to `mode="nearest"`.
+written for one hovered row, or the chart is polar. Every other chart defaults to `mode="nearest"`.
 An explicit `mode` always wins, so `xy.tooltip(mode="nearest")` returns a line
 chart to the single-point tooltip.
 

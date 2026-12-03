@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import signal
 import time
 
 import benchmarks.bench_vs as bench_vs
@@ -63,6 +64,14 @@ def test_hard_timeout_stops_a_worker_that_has_not_yet_made_its_group(monkeypatch
         raise AssertionError("the hard deadline did not interrupt the measurement")
 
     monkeypatch.setattr(bench_vs, "_measure", slow_measure)
+    exitcodes = []
+    real_stop = bench_vs._stop_process_tree
+
+    def recording_stop(process):
+        real_stop(process)
+        exitcodes.append(process.exitcode)
+
+    monkeypatch.setattr(bench_vs, "_stop_process_tree", recording_stop)
 
     started = time.perf_counter()
     report = bench_vs.run([10], 0.02, libraries=["slow"])
@@ -70,6 +79,8 @@ def test_hard_timeout_stops_a_worker_that_has_not_yet_made_its_group(monkeypatch
 
     assert report["results"]["slow"][0]["status"] == "skipped(hard timeout after 0.02s budget)"
     assert elapsed < 0.5
+    # Stopped by the SIGTERM fallback, not by the later SIGKILL escalation.
+    assert exitcodes == [-signal.SIGTERM], exitcodes
 
 
 def test_hard_timeout_includes_browser_ttfr(monkeypatch) -> None:

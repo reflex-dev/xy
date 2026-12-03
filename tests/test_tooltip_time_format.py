@@ -734,3 +734,49 @@ def test_browser_long_repeated_runs_keep_their_sampling_resolution() -> None:
     probe = _REPEATED_TIMES_PROBE.replace("[1, 2]", "[150, 450, 750]")
     payload = _run_format_probe(chart, "data-xy-repeat", probe, "long repeated times")
     assert payload == [500, 500, 179500], payload
+
+
+_COPIED_TIME_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    view._drawNow();
+    for (let i = 0; i < 200 && !(view.gpuTraces.length === 2 && view.gpuTraces.every((g) => g._cpu)); i++) await sleep(25);
+    const [a, b] = view.gpuTraces;
+    const row = view._localRow({ g: a, trace: a.trace.id, index: 2 });
+    const [, , channel, src] = view._tooltipLookup(row, "stamp");
+    const context = view._tooltipFieldContext(row, channel, src);
+    document.body.setAttribute("data-xy-copied-time", JSON.stringify({
+      src: src === b.trace.id, channel, resolution: view._tooltipTimeResolution(context),
+    }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-copied-time-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_copied_time_field_measures_sampling_on_its_own_series() -> None:
+    """A copied time field is sampled at the supplier's point nearest the
+    hovered x, so its precision comes from the supplier's gap there — not
+    from the hovered row's index read against the supplier's column."""
+    stamps = [START + dt.timedelta(hours=i) for i in range(4)]
+    stamps += [START + dt.timedelta(hours=3, seconds=i) for i in range(1, 7)]
+    chart = xy.line_chart(
+        xy.line(x="x", y="a", data={"x": [float(i) for i in range(10)], "a": [1.0] * 10}),
+        xy.line(
+            x="x",
+            y="stamp",
+            data={"x": [i * 0.5 for i in range(10)], "stamp": stamps},
+        ),
+        xy.tooltip(fields=["stamp"], mode="nearest"),
+        width=640,
+        height=360,
+    )
+    payload = _run_format_probe(chart, "data-xy-copied-time", _COPIED_TIME_PROBE, "copied time")
+    # Hovered row 2 is x=2; the supplier's nearest point is its row 4, one
+    # second from its neighbours. Its row 2 would say one hour.
+    assert payload == {"src": True, "channel": "y", "resolution": 1000}, payload

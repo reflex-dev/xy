@@ -3217,8 +3217,8 @@ def tooltip(
             ignored, so the whole plot height is the hit target. ``"y"`` does
             the same along the y axis. Unset, ``line_chart`` and
             ``area_chart`` use ``"x"`` (Plotly's ``"x unified"``) unless the
-            tooltip has a custom ``render``; every other chart uses
-            ``"nearest"``. An explicit mode always wins.
+            tooltip has a custom ``render`` or the chart is polar; every other
+            chart uses ``"nearest"``. An explicit mode always wins.
         class_name: DOM class name applied to the tooltip.
         style: Tooltip style overrides.
     """
@@ -4101,14 +4101,14 @@ class Chart(Component):
                 title=node.title,
                 format=node.format,
                 labels=node.labels,
-                mode=_default_tooltip_mode(self.kind, node),
+                mode=_default_tooltip_mode(self.kind, node, self.coords),
                 class_name=node.class_name,
                 style=node.style,
             )
             _apply_chrome_node(fig, "tooltip", node.class_name, node.style)
             fig.show_tooltip = node.show
             fig.tooltip = _tooltip_spec(node, tooltip_aliases, tooltip_sources)
-        elif (default_mode := _default_tooltip_mode(self.kind, None)) != "nearest":
+        elif (default_mode := _default_tooltip_mode(self.kind, None, self.coords)) != "nearest":
             # No tooltip child: ship only the mode, so the readout is the
             # same default one a chart without a tooltip child always had.
             fig.tooltip = {"mode": default_mode}
@@ -5264,15 +5264,20 @@ _TOOLTIP_MODES = ("nearest", "x", "y")
 _SHARED_X_TOOLTIP_KINDS = frozenset({"line_chart", "area_chart"})
 
 
-def _default_tooltip_mode(kind: str, node: Optional[Tooltip]) -> str:
+def _default_tooltip_mode(kind: str, node: Optional[Tooltip], coords: Any = None) -> str:
     """The tooltip mode a chart uses: the authored one, else its kind's default.
 
     A custom ``render`` is written for one hovered row, so it keeps
-    ``"nearest"`` unless the mode is set explicitly.
+    ``"nearest"`` unless the mode is set explicitly. A polar chart has no band
+    axis (the client falls back to nearest), so it does not get the default.
     """
     if node is not None and node.mode is not None:
         return node.mode
-    if kind in _SHARED_X_TOOLTIP_KINDS and (node is None or node.render is None):
+    if (
+        kind in _SHARED_X_TOOLTIP_KINDS
+        and coords != "polar"
+        and (node is None or node.render is None)
+    ):
         return "x"
     return "nearest"
 
