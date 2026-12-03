@@ -89,8 +89,10 @@ are enforced by
 `tests/test_ci_scope.py::test_wheel_repair_installs_and_executes_the_pinned_auditwheel`.
 Updating the toolchain requires updating the workflow inputs, verifier contract, tests
 and this table together, then exercising the hosted gates. These controls cover
-CI/CodSpeed bootstrapping; hosted OS images and dependency-range installation
-smokes retain their existing update/support-range contracts.
+CI/CodSpeed bootstrapping. The CodSpeed benchmark job uses the GitHub-hosted
+`ubuntu-24.04` image because the CodSpeed runner does not yet support Ubuntu
+26.04. Other hosted OS images and dependency-range installation smokes retain
+their existing update/support-range contracts.
 
 The runtime selection runs four independent blocking jobs:
 
