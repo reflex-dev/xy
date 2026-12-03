@@ -442,8 +442,11 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
   `--xy-tooltip-swatch-paint`, set before the slot's `styles` so an author
   value for that property wins), the series name (or the other axis's tooltip
   label, defaulting to `"y"`/`"x"`) in `tooltip_label`, and its value in
-  `tooltip_value`. Rows with an identical name, value, and color collapse
-  (one composed series drawn as two marks).
+  `tooltip_value`. `format=` and `labels=` keys may name the channel
+  (`"x"`/`"y"`) or the source column bound to it (`"revenue"`, via the
+  tooltip `aliases`), resolved as the closest-point readout resolves labels
+  (`_defaultTooltipLabel`). Rows with an identical name, value, and color
+  collapse (one composed series drawn as two marks).
 - **Spike and placement.** The hover-dimension crosshair line (`crosshair_x`
   for x unified) is the spike: it marks the snapped position across the plot
   and is styled by the existing crosshair slot and `--chart-crosshair` token.

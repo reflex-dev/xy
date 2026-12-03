@@ -715,3 +715,37 @@ def test_unified_review_edge_cases(tmp_path: Path) -> None:
     )
     checks = {k: v for k, v in result.items() if k not in {"headingA", "headingB", "edgeHeading"}}
     assert checks == {key: True for key in checks}, result
+
+
+_SOURCE_KEYS_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const at = (v) => view._projectDataPoint("x", "y", v, 0)[0] - view.plot.x;
+    move(at(1), 4);
+    document.body.setAttribute("data-xy-source-keys-probe", JSON.stringify({
+      lines: text(),
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-source-keys-probe"
+)
+
+
+def test_unified_readout_honors_source_column_labels_and_formats(tmp_path: Path) -> None:
+    # Line charts default to unified hover, so a tooltip keyed by the source
+    # column (as the closest readout accepts) must keep naming and formatting
+    # the unnamed series.
+    data = {"day": [1, 2, 3], "revenue": [1.234, 2.5, 3.75]}
+    chart = xy.line_chart(
+        xy.line(x="day", y="revenue", data=data),
+        xy.tooltip(labels={"revenue": "Revenue"}, format={"revenue": ".1f"}),
+        width=640,
+        height=360,
+    )
+    assert _mode(chart) == "x unified"
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _SOURCE_KEYS_PROBE),
+        "data-xy-source-keys-probe",
+        label="unified hover source-key probe",
+    )
+    assert result["lines"] == ["1", "Revenue1.2"], result

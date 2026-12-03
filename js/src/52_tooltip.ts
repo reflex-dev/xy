@@ -923,18 +923,27 @@ Object.assign(ChartView.prototype, {
     const tooltip = this.spec.tooltip || {};
     const formats = tooltip.format || {};
     const labels = tooltip.labels || {};
+    const aliases = tooltip.aliases || {};
     const dim = state.dim;
     const other = dim === "x" ? "y" : "x";
+    // Keys may name the channel ("y") or the source column bound to it
+    // ("revenue"), exactly as the closest-point readout resolves labels.
+    const formatFor = (channel) => {
+      for (const [field, alias] of Object.entries(aliases)) {
+        if (alias === channel && typeof formats[field] === "string") return formats[field];
+      }
+      return formats[channel];
+    };
     const text = (row, channel) => {
       const value = row[channel];
       if (value === undefined || value === null) return null;
       if (typeof value === "string") return value;
-      return this._formatTooltipValue(value, row[`${channel}_kind`], formats[channel]);
+      return this._formatTooltipValue(value, row[`${channel}_kind`], formatFor(channel));
     };
     const items = [];
     const heading = text(state.rows[state.winnerAt], dim);
     if (heading) items.push({ kind: "title", value: heading });
-    const fallbackLabel = typeof labels[other] === "string" ? labels[other] : other;
+    const fallbackLabel = this._defaultTooltipLabel(other, other, labels, aliases).label;
     const seen = new Set();
     state.rows.forEach((row, k) => {
       const value = text(row, other);
