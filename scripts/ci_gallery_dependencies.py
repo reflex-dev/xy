@@ -23,13 +23,15 @@ from urllib.request import urlopen
 LOCK = Path(__file__).with_name("ci_gallery_ffmpeg.lock.json")
 HOSTS = {"archive.ubuntu.com", "security.ubuntu.com"}
 DOWNLOAD_HOSTS = HOSTS | {"snapshot.ubuntu.com"}
+SNAPSHOT = "snapshot"
+SNAPSHOT_URL = "snapshot_url"
 
 
 def load_lock(path: Path = LOCK) -> list[dict]:
     data = json.loads(path.read_text())
     if data.get("schema_version") != 1 or data.get("platform") != "ubuntu-24.04-amd64":
         raise ValueError("unsupported gallery dependency lock")
-    snapshot = data.get("snapshot", "")
+    snapshot = data.get(SNAPSHOT, "")
     if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", snapshot):
         raise ValueError("gallery dependency lock requires a dated Ubuntu snapshot")
     datetime.strptime(snapshot, "%Y%m%dT%H%M%SZ")
@@ -53,7 +55,7 @@ def load_lock(path: Path = LOCK) -> list[dict]:
             or url.fragment
         ):
             raise ValueError(f"unsafe or duplicate gallery dependency: {filename}")
-        package["snapshot_url"] = (
+        package[SNAPSHOT_URL] = (
             f"https://snapshot.ubuntu.com/ubuntu/{snapshot}/{url.path.removeprefix('/ubuntu/')}"
         )
         seen.add(filename)
@@ -100,7 +102,7 @@ def download(directory: Path, packages: list[dict]) -> None:
         urls = [
             package["url"],
             urlunsplit(original._replace(netloc=alternate)),
-            package["snapshot_url"],
+            package[SNAPSHOT_URL],
         ]
         last_error: Exception | None = None
         for url in urls:
@@ -286,7 +288,7 @@ APT::Update::Error-Mode "any";
         updated = {
             "schema_version": 1,
             "platform": "ubuntu-24.04-amd64",
-            "snapshot": snapshot,
+            SNAPSHOT: snapshot,
             "source": "Ubuntu noble, noble-updates and noble-security; authenticated with ubuntu-archive-keyring",
             "packages": sorted(packages, key=lambda p: p["name"]),
         }
