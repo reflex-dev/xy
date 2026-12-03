@@ -10465,6 +10465,10 @@ export class ChartView {
   }
 
   _destroyGlResources() {
+    // Cursor spans retain live trace references; abandon them before teardown
+    // releases CPU columns, including error-recovery rebuilds.
+    this._clearBandHover?.();
+    if (this.tooltip) this.tooltip.style.display = "none";
     const gl = this.gl;
     if (!gl) return;
     const texSeen = new Set();

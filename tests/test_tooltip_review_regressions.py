@@ -315,3 +315,27 @@ return {during,after:v._tooltipCursor?.style.display};
         tmp_path,
     )
     assert out == {"during": "block", "after": "none"}
+
+
+def test_bar_cursor_clears_before_gl_resource_teardown(tmp_path):
+    chart = xy.bar_chart(
+        xy.bar([0.5], [2], width=0.6),
+        xy.x_axis(domain=(0, 1)),
+        xy.y_axis(domain=(0, 3)),
+        xy.tooltip(mode="x"),
+    )
+    out = probe(
+        chart,
+        """
+const rect=v.canvas.getBoundingClientRect();
+const [px,py]=v._projectDataPoint('x','y',0.5,1);
+v._hover({clientX:rect.left+px-v.plot.x,clientY:rect.top+py-v.plot.y});
+const before=!!v._bandCursor;
+const retained=v.gpuTraces[0];
+v._destroyGlResources();
+v._positionTooltipCursor();
+return {before,cursor:v._bandCursor,targets:v._hoverTargets,cpu:retained._cpu,display:v._tooltipCursor.style.display};
+""",
+        tmp_path,
+    )
+    assert out == {"before": True, "cursor": None, "targets": None, "cpu": None, "display": "none"}

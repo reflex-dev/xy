@@ -445,7 +445,8 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   and ordinary bar hover use the shader's interpolated width, not the settled
   width; interpolation is active only with the same three transition buffers
   as the bar shader. Cursor spans are recomputed on every draw, including
-  the final transition frame, without requiring pointer movement. A bar's footprint along its position axis
+  the final transition frame, without requiring pointer movement. Resource
+  teardown clears the band before releasing its retained CPU columns. A bar's footprint along its position axis
   (`pos ± width/2`, in plot pixels) is its band extent: the pointer anywhere over the bar selects
   it, and bars whose footprints touch chain into one band — so the slots of
   a grouped category read as one band listing every series, a stacked
