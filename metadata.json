@@ -1,0 +1,178 @@
+{
+  "between": {
+    "pointer": {
+      "clientX": 506.377358490566,
+      "clientY": 141.36,
+      "oldCandidates": null
+    },
+    "title": "2",
+    "rows": [
+      {
+        "trace": 0,
+        "index": 2,
+        "x": 2,
+        "y": 58,
+        "x_kind": "float",
+        "y_kind": "float"
+      },
+      {
+        "trace": 1,
+        "index": 2,
+        "x": 2,
+        "y": 38,
+        "x_kind": "float",
+        "y_kind": "float"
+      },
+      {
+        "trace": 2,
+        "index": 2,
+        "x": 2,
+        "y": 78,
+        "x_kind": "float",
+        "y_kind": "float"
+      }
+    ],
+    "tooltip": "2Alpha58Beta38Gamma78",
+    "cursor": "574px",
+    "targets": [
+      {
+        "series": "Alpha",
+        "sampledIndex": 2
+      },
+      {
+        "series": "Beta",
+        "sampledIndex": 2
+      },
+      {
+        "series": "Gamma",
+        "sampledIndex": 2
+      }
+    ],
+    "tiers": [
+      "direct",
+      "direct",
+      "direct"
+    ]
+  },
+  "ramp": {
+    "pointer": {
+      "clientX": 651.2835791703716,
+      "clientY": 141.36,
+      "oldCandidates": null
+    },
+    "title": "579,982",
+    "rows": [
+      {
+        "trace": 0,
+        "index": 579982,
+        "x": 579982,
+        "y": 1159964,
+        "x_kind": "float",
+        "y_kind": "float"
+      },
+      {
+        "trace": 1,
+        "index": 579982,
+        "x": 579982,
+        "y": 1739946,
+        "x_kind": "float",
+        "y_kind": "float"
+      }
+    ],
+    "tooltip": "579,982ramp \u00d7 21,159,964ramp \u00d7 31,739,946",
+    "cursor": "651.266px",
+    "targets": [
+      {
+        "series": "ramp \u00d7 2",
+        "sampledIndex": 1204,
+        "exactPoint": {
+          "x": 579982,
+          "y": 1159964
+        }
+      },
+      {
+        "series": "ramp \u00d7 3",
+        "sampledIndex": 1204,
+        "exactPoint": {
+          "x": 579982,
+          "y": 1739946
+        }
+      }
+    ],
+    "tiers": [
+      "decimated",
+      "decimated"
+    ]
+  },
+  "dropout": {
+    "pointer": {
+      "clientX": 149.04000000000002,
+      "clientY": 141.36,
+      "oldCandidates": [
+        {
+          "series": "Walk A",
+          "index": 246,
+          "x": 60287,
+          "px": 87.220707296179,
+          "omittedBefore": false
+        },
+        {
+          "series": "Walk B",
+          "index": 247,
+          "x": 59711,
+          "px": 86.66426900389166,
+          "omittedBefore": true
+        }
+      ]
+    },
+    "title": "60,287",
+    "rows": [
+      {
+        "trace": 0,
+        "index": 60287,
+        "x": 60287,
+        "y": -282.26022385647417,
+        "x_kind": "float",
+        "y_kind": "float"
+      },
+      {
+        "trace": 1,
+        "index": 60287,
+        "x": 60287,
+        "y": -120.94094808891832,
+        "x_kind": "float",
+        "y_kind": "float"
+      }
+    ],
+    "tooltip": "60,287Walk A-282.260Walk B-120.941",
+    "cursor": "149.221px",
+    "targets": [
+      {
+        "series": "Walk A",
+        "sampledIndex": 246,
+        "exactPoint": {
+          "x": 60287,
+          "y": -282.26022385647417
+        }
+      },
+      {
+        "series": "Walk B",
+        "sampledIndex": 248,
+        "exactPoint": {
+          "x": 60287,
+          "y": -120.94094808891832
+        }
+      }
+    ],
+    "tiers": [
+      "decimated",
+      "decimated"
+    ]
+  },
+  "_capture": {
+    "code_head": "5ee15543d05b86cec3fe55b8224869d651c9b376",
+    "browser": "/usr/bin/chromium",
+    "renderer": "WebGL2, SwiftShader, actual pointer events and canonical dispatcher replies",
+    "seed": 7
+  }
+}
