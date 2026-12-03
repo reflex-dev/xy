@@ -377,8 +377,8 @@ replacement is never removed.
 
 The Reflex client token is captured at namespace connect: the `token` of
 the CONNECT auth payload, else the `?token=` query parameter (§2). The grammar
-treats it as opaque (any text without `|` or whitespace, up to 256
-characters), so the UUIDs of Reflex before session binding and the
+treats it as opaque (1–256 characters, with no `|` or whitespace), so the
+UUIDs of Reflex before session binding and the
 session-bound `<nonce>.<tag>` tokens after it both work. A state token embeds
 the client token it was minted for, and `sub`/`msg` refuse a figure whose
 embedded client token differs from the connection's (`err: figure belongs to
