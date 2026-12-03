@@ -15,8 +15,8 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -119,7 +119,7 @@ def download(directory: Path, packages: list[dict]) -> None:
                 partial.chmod(0o644)
                 partial.replace(path)
                 return
-            except (HTTPError, URLError, TimeoutError, ValueError) as error:
+            except (OSError, HTTPException, ValueError) as error:
                 last_error = error
             finally:
                 partial.unlink(missing_ok=True)

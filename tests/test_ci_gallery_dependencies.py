@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from http.client import IncompleteRead
 
 import pytest
 from scripts import ci_gallery_dependencies as deps
@@ -223,3 +224,33 @@ def test_lock_rejects_missing_or_invalid_snapshot(bundle, snapshot):
     lock.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         deps.load_lock(lock)
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), IncompleteRead(b"short", 20)])
+def test_download_retries_interrupted_body_without_promoting_partial(bundle, monkeypatch, error):
+    lock, directory, package = bundle
+    path = directory / package["filename"]
+    data = path.read_bytes()
+    path.unlink()
+    requests = []
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return requests[-1]
+
+        def read1(self, size):
+            if len(requests) == 1:
+                if self.tell() == 0:
+                    return super().read1(3)
+                raise error
+            return super().read1(size)
+
+    def fetch(url, *, timeout):
+        requests.append(url)
+        return Response(data)
+
+    monkeypatch.setattr(deps, "urlopen", fetch)
+    deps.download(directory, deps.load_lock(lock))
+    assert requests == [deps.load_lock(lock)[0][deps.SNAPSHOT_URL]] * 2
+    assert path.read_bytes() == data
+    assert [p.name for p in directory.iterdir()] == [package["filename"]]
