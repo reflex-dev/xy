@@ -62,7 +62,7 @@ def test_cold_download_is_reused_without_another_request(bundle, monkeypatch):
     monkeypatch.setattr(deps, "urlopen", fetch)
     deps.download(directory, deps.load_lock(lock))
     deps.download(directory, deps.load_lock(lock))
-    assert requests == [(package["url"], 20)]
+    assert requests == [(deps.load_lock(lock)[0][deps.SNAPSHOT_URL], 20)]
     assert (directory / package["filename"]).stat().st_mode & 0o777 == 0o644
 
 
@@ -141,7 +141,7 @@ def test_refresh_fails_closed_on_incomplete_or_untrusted_indexes(bundle, monkeyp
 
 
 @pytest.mark.parametrize("first_response", [b"short", b"x" * len(b"pinned Ubuntu package")])
-def test_download_retries_unverified_response_on_alternate(bundle, monkeypatch, first_response):
+def test_download_retries_unverified_snapshot_response(bundle, monkeypatch, first_response):
     lock, directory, package = bundle
     path = directory / package["filename"]
     data = path.read_bytes()
@@ -159,7 +159,7 @@ def test_download_retries_unverified_response_on_alternate(bundle, monkeypatch, 
     monkeypatch.setattr(deps, "urlopen", fetch)
     deps.download(directory, deps.load_lock(lock))
     assert len(requests) == 2
-    assert requests[1].startswith("https://security.ubuntu.com/")
+    assert requests == [deps.load_lock(lock)[0][deps.SNAPSHOT_URL]] * 2
     assert path.read_bytes() == data
     assert [p.name for p in directory.iterdir()] == [package["filename"]]
 
@@ -181,7 +181,7 @@ def test_download_rejects_redirect_outside_official_hosts(bundle, monkeypatch):
 
 
 @pytest.mark.parametrize("corrupt_snapshot", [False, True])
-def test_removed_package_uses_dated_snapshot_and_verifies_bytes(
+def test_download_uses_only_dated_snapshot_and_verifies_bytes(
     bundle, monkeypatch, corrupt_snapshot
 ):
     lock, directory, package = bundle
@@ -199,8 +199,6 @@ def test_removed_package_uses_dated_snapshot_and_verifies_bytes(
 
     def fetch(url, *, timeout):
         requests.append(url)
-        if url != snapshot_url:
-            raise deps.HTTPError(url, 404, "Not Found", {}, None)
         return Response(b"x" * len(data) if corrupt_snapshot else data)
 
     monkeypatch.setattr(deps, "urlopen", fetch)
@@ -211,14 +209,10 @@ def test_removed_package_uses_dated_snapshot_and_verifies_bytes(
     else:
         deps.download(directory, deps.load_lock(lock))
         assert path.read_bytes() == data
-    assert requests == [
-        package["url"],
-        package["url"].replace("archive.ubuntu.com", "security.ubuntu.com"),
-        snapshot_url,
-    ]
+    assert requests == [snapshot_url] * (2 if corrupt_snapshot else 1)
 
 
-@pytest.mark.parametrize("snapshot", [None, "latest", "20261327T000000Z", "../escape"])
+@pytest.mark.parametrize("snapshot", [None, 123, [], {}, "latest", "20261327T000000Z", "../escape"])
 def test_lock_rejects_missing_or_invalid_snapshot(bundle, snapshot):
     lock, _, _ = bundle
     data = json.loads(lock.read_text())

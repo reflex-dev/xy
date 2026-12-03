@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "platform": "ubuntu-24.04-amd64",
-  "snapshot": "20261027T000000Z",
+  "snapshot": "20261027T160000Z",
   "source": "Ubuntu noble, noble-updates and noble-security; authenticated with ubuntu-archive-keyring",
   "packages": [
     {

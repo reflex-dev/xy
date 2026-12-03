@@ -180,9 +180,9 @@ Unexpected files, missing packages, symlinks and digest mismatches fail before
 privileged installation. The source checkout contains no downloaded packages.
 
 Download socket waits are bounded at 20 seconds, with a 40-second transfer budget
-checked between reads. Downloads try the two live Ubuntu mirrors, then the dated
-`snapshot.ubuntu.com/ubuntu/<snapshot>/pool/` archive recorded in the lock, including
-for truncated or corrupt responses. The snapshot preserves superseded packages
+checked between reads. Downloads use only the dated
+`snapshot.ubuntu.com/ubuntu/<snapshot>/pool/` archive recorded in the lock, retrying
+once for network errors or truncated or corrupt responses. The snapshot preserves superseded packages
 removed from the live pools; versions, sizes and SHA-512 digests remain unchanged.
 Redirect destinations must remain on these three Ubuntu HTTPS hosts. The producer's download step has a five-minute bound and its whole job ten minutes;
 consumer restoration is bounded at five minutes. Producer failure is required by

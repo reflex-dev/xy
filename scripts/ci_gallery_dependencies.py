@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 LOCK = Path(__file__).with_name("ci_gallery_ffmpeg.lock.json")
@@ -32,7 +32,7 @@ def load_lock(path: Path = LOCK) -> list[dict]:
     if data.get("schema_version") != 1 or data.get("platform") != "ubuntu-24.04-amd64":
         raise ValueError("unsupported gallery dependency lock")
     snapshot = data.get(SNAPSHOT, "")
-    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", snapshot):
+    if not isinstance(snapshot, str) or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", snapshot):
         raise ValueError("gallery dependency lock requires a dated Ubuntu snapshot")
     datetime.strptime(snapshot, "%Y%m%dT%H%M%SZ")
     packages = data["packages"]
@@ -93,17 +93,9 @@ def download(directory: Path, packages: list[dict]) -> None:
         if path.exists() or path.is_symlink():
             verify_file(path, package)
             return
-        original = urlsplit(package["url"])
-        alternate = (
-            "security.ubuntu.com"
-            if original.netloc == "archive.ubuntu.com"
-            else "archive.ubuntu.com"
-        )
-        urls = [
-            package["url"],
-            urlunsplit(original._replace(netloc=alternate)),
-            package[SNAPSHOT_URL],
-        ]
+        # The live pools delete superseded versions. Use only the immutable
+        # dated snapshot, retrying once for transient or incomplete responses.
+        urls = [package[SNAPSHOT_URL]] * 2
         last_error: Exception | None = None
         for url in urls:
             # Partial downloads are never promoted into the cache/artifact.
