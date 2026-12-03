@@ -148,7 +148,8 @@ plot. It snaps to the nearest x, a vertical spike line marks it, and one
 tooltip lists each series with a point within 20 px of that x, under the x
 value as its heading. Other charts report the mark under the cursor (`"closest"`); pass
 `hover_mode="x unified"` to opt them in, or `hover_mode="closest"` to opt a
-line or area chart out.
+line or area chart out. A line or area chart whose tooltip sets `title=`,
+`fields=`, or `render=` also keeps `"closest"`.
 Plotly's per-series `"x"`/`"y"` modes are not available; passing either raises
 an error naming `"x unified"`/`"y unified"`.
 
@@ -186,9 +187,9 @@ def unified_hover_demo():
   accept the channel name or the source column, e.g.
   `xy.tooltip(labels={"revenue": "Revenue"}, format={"revenue": ".1f"})`. A
   source-column key applies only to the series drawn from that column.
-  `title=` and `fields=` templates describe one hovered row and are not used
-  by the unified readout, so a line or area chart with either keeps
-  `"closest"` unless you set `hover_mode` yourself.
+  `title=` and `fields=` templates and a custom `render=` describe one hovered
+  row and are not used by the unified readout, so a line or area chart with
+  any of them keeps `"closest"` unless you set `hover_mode` yourself.
 - The spike line is the crosshair line, so the `crosshair_x`/`crosshair_y`
   slots and the `--chart-crosshair` token style it.
 - The `xy:hover` event lists every reported series in `points`. Python
