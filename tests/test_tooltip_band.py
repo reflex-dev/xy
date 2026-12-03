@@ -1322,8 +1322,7 @@ def test_browser_a_mixed_axis_band_keeps_each_footprint_on_its_own_axis() -> Non
   const at = (v) => view._projectDataPoint(g.xAxis, g.yAxis, v, 0)[0];
   hover(at(1), 8);
   done({ state: state(), spans: (view._bandCursor || {}).spans || null,
-         plotX: view.plot.x, plotW: view.plot.w,
-         cursorLeft: (view._bandCursor || {}) && state().cursorLeft });
+         plotX: view.plot.x, plotW: view.plot.w });
 """,
         "mixed axis band",
     )

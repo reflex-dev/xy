@@ -21,6 +21,7 @@ if (!executablePath || !pageUrl || !resultAttribute) {
 
 const browser = await chromium.launch({
   executablePath,
+  timeout: 15_000,
   headless: true,
   args: [
     "--no-sandbox",
@@ -40,7 +41,12 @@ if (pageUrl.startsWith("file:")) {
   const document = await readFile(new URL(pageUrl));
   const directory = dirname(fileURLToPath(pageUrl));
   documentServer = createServer(async (request, response) => {
-    const name = decodeURIComponent(new URL(request.url, "http://localhost").pathname.slice(1));
+    let name;
+    try {
+      name = decodeURIComponent(new URL(request.url, "http://localhost").pathname.slice(1));
+    } catch {
+      response.writeHead(404); response.end(); return;
+    }
     // Only direct sibling files, never parent paths or a directory listing.
     if (name.includes("/") || name.includes("\\") || name === "..") {
       response.writeHead(404); response.end(); return;
@@ -66,7 +72,7 @@ try {
     pageOptions.deviceScaleFactor = forcedScale;
   }
   const page = await browser.newPage(pageOptions);
-  await page.goto(targetUrl, { waitUntil: "load", timeout: 30_000 });
+  await page.goto(targetUrl, { waitUntil: "load", timeout: 15_000 });
   const errorAttribute = `${resultAttribute}-error`;
   try {
     await page.waitForFunction(

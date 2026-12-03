@@ -51,7 +51,7 @@
 // v14: `legend.loc = "outside top"`, a legend band the plot shrinks for. A v13
 // client token-matches `top` and draws an in-plot `upper center` legend over
 // the marks the band exists to keep clear.
-export const PROTOCOL = 14;
+export const PROTOCOL = 15;
 
 // One wire-column -> generic GL-slot contract for funnel geometry. Object
 // insertion order is also the instance-attribute order used by build, filter,

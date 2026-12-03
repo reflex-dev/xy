@@ -411,3 +411,23 @@ def test_coordinate_pick_skips_gaps_and_rejects_invalid_queries():
     assert handle(duplicates, query)[0]["row"]["index"] == 0
     scatter = Figure().scatter([0, 1], [10, 11])
     assert handle(scatter, query)[0]["row"] is None
+
+
+def test_coordinate_pick_rejects_overflow_without_raising():
+    fig = Figure().line([0, 1], [10, 11])
+    assert (
+        handle(fig, {"type": "pick", "trace": 0, "index": 0, "along": "x", "value": 10**1000})
+        is None
+    )
+
+
+def test_coordinate_pick_crosses_million_row_nan_gap():
+    n = 1_000_000
+    y = np.full(n, np.nan)
+    y[0], y[-1] = 10, 20
+    fig = Figure().line(np.arange(n, dtype=float), y)
+    for value, expected in [(400_000, 0), (600_000, n - 1)]:
+        row = handle(fig, {"type": "pick", "trace": 0, "index": 1, "along": "x", "value": value})[
+            0
+        ]["row"]
+        assert row["index"] == expected

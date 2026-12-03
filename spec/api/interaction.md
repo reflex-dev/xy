@@ -421,10 +421,11 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   canonical point at the band's coordinate, through its own bound axis. The
   pick carries `along` and `value`, never interprets the sampled vertex index
   as a canonical row, and replaces the readout and active dot with the exact
-  row. Sorted x uses neighbouring canonical rows; y scans canonical values;
+  row. Sorted x uses neighbouring canonical rows, with invalid gaps searched
+  in vectorized blocks of at most 4096 rows; y scans canonical values;
   ties choose the earlier row and distances use the axis scale. The cursor
   remains at the selected band coordinate. Standalone HTML has only M4
-  samples, so retains sampled-coordinate joining and local readouts. This
+  samples, so it retains sampled-coordinate joining and local readouts. This
   tier decision is also recorded in dossier §28. Regression:
   `test_browser_decimated_band_resolves_canonical_rows` (1M-point ramps and
   random walks, real kernel replies, 60-position sweeps).
@@ -439,7 +440,9 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   on the anchor slot, and the title takes the category label lookup. Bars
   get no active dot: the bar is the mark. Density tiers, rectangles,
   ribbons, funnels, heatmaps and segments keep their own hover geometry and
-  never join a band; legend-hidden series are out (§10). Polar charts have
+  never join a band. An ordinary hit on one of these marks takes precedence
+  in a mixed chart; elsewhere the eligible series still form a band.
+  Legend-hidden series are out (§10). Polar charts have
   no band axis and fall back to nearest.
 - The tooltip shows the band coordinate as its title (or the authored
   `title` template resolved against the anchor series' row), then one row per
@@ -507,8 +510,10 @@ rather than a value.
 - `format=` and `labels=` are keyed by the author's **column names**, but rows
   are keyed by **channel** — a table-backed datetime reaches the row as `x`.
   Both keys resolve: the channel key first, then the column bound to that
-  channel **on the hovered trace**, read from the `sources` map the payload
-  already carries. Two series binding different columns to `y` therefore keep
+  channel **on the trace supplying the value**, read from the `sources` map
+  the payload already carries. A field copied from another series uses that
+  supplier's channel, bound axis, visible span and sampling, including in
+  title templates and band rows. Two series binding different columns to `y` therefore keep
   their own formats. Before this, a format keyed by the column name was
   accepted, shipped, and then silently ignored by every path that looks a value
   up by channel — the band title among them.
@@ -539,7 +544,8 @@ rather than a value.
   coarsest unit that still separates samples a `resolution` apart — `%H:%M`
   from a minute up, `%H:%M:%S` from a second up, and finer than a second there
   is no strftime token, so the ISO stamp stays. `resolution` is the gap
-  between the hovered point and its neighbours (`_tooltipTimeResolution`,
+  between the hovered point and its nearest distinct neighbours (duplicate
+  timestamps do not count as a zero-width interval; `_tooltipTimeResolution`,
   `js/src/52_tooltip.ts`). Every call site carries the hovered row, a band's
   title and series rows included, so that gap is normally the row's own; a
   context that reaches the formatter without a row index falls back to the

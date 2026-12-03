@@ -1,0 +1,181 @@
+"""Browser regressions for the remaining shared-tooltip review findings."""
+
+from __future__ import annotations
+
+import datetime as dt
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import xy
+from conftest import probe_document, run_browser_probe
+from xy.export import find_chromium
+
+
+def probe(chart, body: str, tmp_path: Path):
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("Chromium unavailable")
+    script = """<script>
+(async () => { try {
+const v = window.__fcProbeView; v._drawNow();
+const result = await (async () => { BODY })();
+document.body.setAttribute('data-review', JSON.stringify(result));
+} catch (e) { document.body.setAttribute('data-review-error', String(e.stack || e)); } })();
+</script>""".replace("BODY", body)
+    return run_browser_probe(
+        chromium,
+        probe_document(chart, script),
+        tmp_path / "review.html",
+        "data-review",
+        label="review regression",
+    )
+
+
+@pytest.mark.parametrize("kind", ["heatmap", "hist", "segments", "ribbon", "funnel"])
+@pytest.mark.parametrize("mode", ["x", "y"])
+def test_excluded_geometries_keep_ordinary_hover(kind, mode, tmp_path):
+    marks = {
+        "heatmap": lambda: xy.heatmap([[1, 2], [3, 4]]),
+        "hist": lambda: xy.hist([0, 0.1, 0.2, 1, 1.2], bins=2),
+        "segments": lambda: xy.segments([0], [0], [1], [1], width=8),
+        "ribbon": lambda: xy.ribbon([0], [1], [0], [0.4], [0.2], [0.6]),
+        "funnel": lambda: xy.funnel(["a", "b"], [2, 1]),
+    }
+    chart = xy.line_chart(
+        marks[kind](),
+        xy.line([0, 1], [0.9, 0.9]),
+        xy.tooltip(mode=mode),
+        xy.interaction_config(hover=True),
+        width=640,
+        height=360,
+    )
+    out = probe(
+        chart,
+        """
+const rect = v.canvas.getBoundingClientRect();
+let at;
+for (let y = 4; y < v.plot.h && !at; y += 4) {
+  for (let x = 4; x < v.plot.w; x += 4) {
+    const h = v._pickAt(x,y) || v._hoverAt(x,y);
+    if (h && h.trace === 0 && !v._bandEligible(h.g)) { at = [x,y]; break; }
+  }
+}
+if (!at) throw Error('no excluded geometry found');
+const e = {clientX:rect.left+at[0], clientY:rect.top+at[1]};
+v.spec.tooltip.mode = 'nearest'; v._hover(e);
+const nearest = v.tooltip.textContent;
+v._hoverId=-1; v._hideTooltip(); v.spec.tooltip.mode=MODE;
+const events=[]; document.addEventListener('xy:hover',e=>events.push(e.detail));
+v._hover(e);
+return {nearest, band:v.tooltip.textContent, shown:v.tooltip.style.display,
+  targets:v._hoverTargets, trace:v._hoverTarget.trace,
+  cursor:v._tooltipCursor?.style.display || 'none', points:events.at(-1)?.points.length};
+""".replace("MODE", repr(mode)),
+        tmp_path,
+    )
+    assert out["shown"] == "block" and out["band"] == out["nearest"]
+    assert out["trace"] == 0 and out["points"] == 1
+    assert out["targets"] is None and out["cursor"] == "none"
+
+
+@pytest.mark.parametrize("time", [False, True])
+def test_copied_field_uses_supplier_formats_and_axis(time, tmp_path):
+    values = [dt.datetime(2026, 1, 1), dt.datetime(2026, 1, 2)] if time else [0.12, 0.14]
+    data = {"x": [0, 1], "revenue": [1000, 2000], "margin": values}
+    chart = xy.line_chart(
+        xy.line("x", "revenue", data=data),
+        xy.line("x", "margin", data=data),
+        xy.tooltip(
+            fields=["margin"], title="{margin}", format={} if time else {"revenue": "$,.0f"}
+        ),
+    )
+    out = probe(
+        chart,
+        """
+const g = v.gpuTraces[1];
+v.axes.y.format = '%Y';
+v.axes.y2 = {...v.axes.y, id:'y2', format:'%H:%M:%S'};
+v.view.ranges.y2 = v.view.ranges.y;
+g.yAxis='y2';
+const row=v._localRow({trace:0,index:0,g:v.gpuTraces[0]});
+return v._tooltipItems(row).map(i=>i.value);
+""",
+        tmp_path,
+    )
+    assert out == (["00:00:00", "00:00:00"] if time else ["0.12", "0.12"])
+
+
+def test_duplicate_times_keep_millisecond_precision(tmp_path):
+    start = dt.datetime(2026, 1, 1)
+    times = [start + dt.timedelta(milliseconds=i) for i in [0, 0, 500, 500, 180000, 180000]]
+    chart = xy.line_chart(xy.line(times, np.arange(6)), xy.tooltip(fields=["x"]))
+    out = probe(
+        chart,
+        """
+const g=v.gpuTraces[0];
+return [0,1,2,3].map(index=>{
+ const row=v._localRow({trace:0,index,g});
+ return {resolution:v._tooltipTimeResolution({row,channel:'x'}), text:v._tooltipItems(row)[0].value};
+});
+""",
+        tmp_path,
+    )
+    assert all(row["resolution"] == 500 for row in out)
+    assert out[0]["text"] != out[2]["text"]
+    assert ".500" in out[2]["text"]
+
+
+def test_failed_resnap_never_sends_a_plain_m4_index(tmp_path):
+    chart = xy.line_chart(xy.line([0, 1, 2], [1, 2, 3]), xy.tooltip(mode="x"))
+    out = probe(
+        chart,
+        """
+const g=v.gpuTraces[0]; g.tier='decimated';
+const original=v._bandCandidate.bind(v); let calls=0;
+v._bandCandidate=(...args)=> ++calls===1 ? original(...args) : null;
+const sent=[];v.comm={send:m=>sent.push(m)};
+const rect=v.canvas.getBoundingClientRect();
+v._hover({clientX:rect.left+v.plot.w/2,clientY:rect.top+4});
+return {sent, rows:v._bandRows, calls};
+""",
+        tmp_path,
+    )
+    assert out["calls"] >= 2
+    assert out["sent"] == [] and out["rows"] is None
+
+
+def test_exact_decimated_reply_keeps_shared_fields(tmp_path):
+    chart = xy.line_chart(xy.line([0, 1, 2], [1, 2, 3]), xy.tooltip(mode="x"))
+    out = probe(
+        chart,
+        """
+const g=v.gpuTraces[0];g.tier='decimated';
+const sent=[];v.comm={send:m=>sent.push(m)};
+const rect=v.canvas.getBoundingClientRect();
+v._hover({clientX:rect.left+v.plot.w/2,clientY:rect.top+4});
+v._bandRows[0].margin=0.12;
+const m=sent.find(m=>m.type==='pick');
+v._onKernelMsg({type:'pick_result',seq:m.seq,row:{trace:0,index:500000,x:1,y:2}},[]);
+return v._bandRows[0];
+""",
+        tmp_path,
+    )
+    assert out["index"] == 500000 and out["margin"] == 0.12
+
+
+def test_protocol_14_kernel_is_rejected_before_picking(tmp_path):
+    chart = xy.line_chart(xy.line([0, 1], [1, 2]), xy.tooltip(mode="x"))
+    out = probe(
+        chart,
+        """
+const root=document.createElement('div');
+try { xy.renderStandalone(root,{...v.spec,protocol:14},new ArrayBuffer(0)); }
+catch(e) { return {error:e.message, text:root.textContent}; }
+return {error:null};
+""",
+        tmp_path,
+    )
+    assert out["error"] == "protocol mismatch"
+    assert "client speaks 15, kernel sent 14" in out["text"]

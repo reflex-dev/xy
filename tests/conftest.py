@@ -144,10 +144,10 @@ def _dump_dom(
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=75,
         )
     except subprocess.TimeoutExpired:
-        return None, "Playwright Chromium probe timed out after 30s"
+        return None, "Playwright Chromium probe timed out after 75s"
     except OSError as exc:  # binary vanished, not executable, exec format error
         raise _BrowserUnavailable(str(exc)) from exc
     if proc.returncode != 0:

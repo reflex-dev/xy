@@ -231,33 +231,51 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
         return None
     column = t.x.values if dim == "x" else t.y.values
 
-    def valid(i: int) -> bool:
-        return (
-            math.isfinite(t.x.values[i])
-            and math.isfinite(t.y.values[i])
-            and (t.base is None or math.isfinite(t.base.values[i]))
-            and (fig._axis_scale(t.x_axis) != "log" or t.x.values[i] > 0)
-            and (fig._axis_scale(t.y_axis) != "log" or t.y.values[i] > 0)
-        )
+    def valid_indices(start: int, stop: int) -> np.ndarray:
+        x, y = t.x.values[start:stop], t.y.values[start:stop]
+        mask = np.isfinite(x) & np.isfinite(y)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values[start:stop])
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= x > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= y > 0
+        return np.flatnonzero(mask) + start
+
+    def neighbour(start: int, stop: int, backwards: bool = False) -> Optional[int]:
+        # Vectorize gaps in bounded blocks: ordinary hover inspects at most
+        # one block per side, and million-row gaps never run a Python loop
+        # per row or allocate an N-row index cache (§27/§28).
+        while start < stop:
+            lo = max(start, stop - 4096) if backwards else start
+            hi = stop if backwards else min(stop, start + 4096)
+            indices = valid_indices(lo, hi)
+            if len(indices):
+                return int(indices[-1] if backwards else indices[0])
+            if backwards:
+                stop = lo
+            else:
+                start = hi
+        return None
 
     if dim == "x":
         right = int(np.searchsorted(column, value))
-        left = right - 1
-        while left >= 0 and not valid(left):
-            left -= 1
-        while right < len(column) and not valid(right):
-            right += 1
-        candidates = [i for i in (left, right) if 0 <= i < len(column)]
+        candidates = [
+            i
+            for i in (
+                neighbour(0, right, True),
+                neighbour(right, len(column)),
+            )
+            if i is not None
+        ]
         if not candidates:
             return None
         idx = min(
             candidates, key=lambda i: (abs(float(fig._axis_coord(axis_id, column[i])) - target), i)
         )
-        # The left neighbour can be the last of several equal x's. Preserve
-        # the same first-valid-row tie rule as the y scan and local hover.
-        first = int(np.searchsorted(column, column[idx]))
-        while first < idx and not valid(first):
-            first += 1
+        # Keep the earliest valid row among duplicates of the selected x.
+        first = neighbour(int(np.searchsorted(column, column[idx])), idx + 1)
+        assert first is not None
         idx = first
     else:
         coords = fig._axis_coord(axis_id, column)

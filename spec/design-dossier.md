@@ -1090,7 +1090,8 @@ which is what makes both the §21 determinism tests and the §27 eviction rules 
 resolve each decimated series at the band coordinate on its canonical grid,
 not by equality of independently retained M4 samples. A `pick` with `along`
 and `value` returns the nearest finite canonical point in axis-scale space
-(binary neighbours on sorted x, a scan on y; ties choose the earlier row).
+(binary neighbours on sorted x, vectorized blocks of at most 4096 rows
+across invalid gaps, a scan on y; ties choose the earlier row).
 Its sampled vertex index is never a canonical row; exact replies update both
 readout and active dot. Without a kernel, only the shipped M4 samples are
 available, so standalone bands retain sampled-coordinate joining and local

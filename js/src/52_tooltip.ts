@@ -181,11 +181,17 @@ Object.assign(ChartView.prototype, {
     if (!sources || typeof sources !== "object" || row.x === undefined) return;
     for (const [field, entries] of Object.entries(sources)) {
       if (!Array.isArray(entries) || row[field] !== undefined) continue;
-      const source = entries.find((entry) => entry.trace === row.trace) || entries[0];
+      const source = this._tooltipSourceFor(row.trace, field);
       if (!source || !Number.isFinite(Number(source.trace))) continue;
       const g = this.gpuTraces.find((trace) => trace.trace.id === source.trace);
       if (!g) continue;
-      let idx = Number.isInteger(row.index) && source.trace === row.trace ? row.index : -1;
+      if (source.trace === row.trace && row[source.channel] !== undefined) {
+        row[field] = row[source.channel];
+        if (row[`${source.channel}_kind`] !== undefined) row[`${field}_kind`] = row[`${source.channel}_kind`];
+        continue;
+      }
+      let idx = Number.isInteger(row.index) && source.trace === row.trace && g.tier !== "decimated"
+        ? row.index : -1;
       if (
         !g._cpuHeatmap &&
         (idx < 0 || !g._cpu || !g._cpu.x || idx >= g._cpu.x.length)
@@ -240,9 +246,16 @@ Object.assign(ChartView.prototype, {
   // `format=` for a listed field: the author's own key wins, then the channel
   // it is bound to, so `format={"x": ...}` and `format={"time": ...}` are both
   // honored however the field was named in `fields=`/`title=`.
+  _tooltipSourceFor(traceId, field) {
+    const entries = this.spec.tooltip?.sources?.[field];
+    if (!Array.isArray(entries)) return null;
+    return entries.find((entry) => entry.trace === traceId) || entries[0] || null;
+  },
+
   _tooltipFormatFor(formats, field, channel, traceId) {
     if (field !== undefined && formats[field] !== undefined) return formats[field];
-    return this._tooltipChannelFormat(formats, channel, traceId);
+    const source = this._tooltipSourceFor(traceId, field);
+    return this._tooltipChannelFormat(formats, source?.channel || channel, source?.trace ?? traceId);
   },
 
   // `format=` for a value known only by its channel. The channel key wins when
@@ -539,7 +552,7 @@ Object.assign(ChartView.prototype, {
     // under its own name, so the key is usually the column ("time"), while the
     // axis is reachable only through the channel it is bound to ("x").
     const channel = (TOOLTIP_CHANNELS.has(key) ? key : null)
-      || this._tooltipChannelFor(row.trace, field)
+      || this._tooltipSourceFor(row.trace, field)?.channel
       || aliases[field]
       || null;
     return [row[key], row[`${key}_kind`], channel];
@@ -559,6 +572,8 @@ Object.assign(ChartView.prototype, {
   // The gpu trace a tooltip value came from: named outright by a band item,
   // else looked up from the row's trace id.
   _tooltipContextTrace(context) {
+    const source = context.field && this._tooltipSourceFor(context.row?.trace, context.field);
+    if (source) return this.gpuTraces.find((t) => t.trace.id === source.trace);
     return context.g || (context.row
       ? this.gpuTraces.find((t) => t.trace.id === context.row.trace)
       : null);
@@ -567,7 +582,8 @@ Object.assign(ChartView.prototype, {
   // How finely the hovered series is actually sampled, in ms, so the default
   // pattern can keep that precision (`defaultTimeFormat`). The gap to the
   // hovered point's own neighbours is what decides whether its tooltip reads
-  // differently from theirs, and it is O(1); a row with no index to hand falls
+  // differently from theirs; duplicate runs are skipped to distinct values.
+  // A row with no index to hand falls
   // back to the column's mean spacing, which is exact for a regular series.
   _tooltipTimeResolution(context) {
     const channel = context.channel;
@@ -577,12 +593,19 @@ Object.assign(ChartView.prototype, {
     if (!column || column.length < 2) return null;
     const meta = channel === "x" ? cpu.xMeta || g.xMeta : cpu.yMeta || g.yMeta;
     const at = (i) => this._decodeValue(column, meta, i);
-    const idx = context.row && Number.isInteger(context.row.index) ? context.row.index : -1;
+    const idx = context.row && g.trace.id !== context.row.trace
+      ? this._nearestCpuIndex(g, context.row.x)
+      : context.row && Number.isInteger(context.row.index) ? context.row.index : -1;
     if (idx >= 0 && idx < column.length) {
       let gap = Infinity;
-      if (idx > 0) gap = Math.min(gap, Math.abs(at(idx) - at(idx - 1)));
-      if (idx + 1 < column.length) gap = Math.min(gap, Math.abs(at(idx + 1) - at(idx)));
-      if (Number.isFinite(gap) && gap > 0) return gap;
+      const value = at(idx);
+      for (const direction of [-1, 1]) {
+        for (let i = idx + direction; i >= 0 && i < column.length; i += direction) {
+          const distance = Math.abs(at(i) - value);
+          if (Number.isFinite(distance) && distance > 0) { gap = Math.min(gap, distance); break; }
+        }
+      }
+      if (Number.isFinite(gap)) return gap;
     }
     // No index to hand (a band title names a slot, not a row): the mean
     // spacing, which is the exact gap for the regular series this matters for.
@@ -639,7 +662,7 @@ Object.assign(ChartView.prototype, {
         const [value, kind, channel] = this._tooltipLookup(row, field);
         return value === undefined ? "" : this._formatTooltipValue(
           value, kind, this._tooltipFormatFor(formats, field, channel, row.trace),
-          { channel, row },
+          { channel, row, field },
         );
       });
       if (title) items.push({ kind: "title", value: title });
@@ -654,7 +677,7 @@ Object.assign(ChartView.prototype, {
           label: typeof labels[field] === "string" ? labels[field] : field,
           value: this._formatTooltipValue(
             value, kind, this._tooltipFormatFor(formats, field, channel, row.trace),
-            { channel, row },
+            { channel, row, field },
           ),
         });
       }
@@ -843,7 +866,7 @@ Object.assign(ChartView.prototype, {
         const [value, kind, channel] = this._tooltipLookup(first, field);
         return value === undefined ? "" : this._formatTooltipValue(
           value, kind, this._tooltipFormatFor(formats, field, channel, first.trace),
-          { channel, row: first },
+          { channel, row: first, field },
         );
       });
     } else if (this._bandTitleValue !== undefined && this._bandTitleValue !== null) {
@@ -886,7 +909,7 @@ Object.assign(ChartView.prototype, {
           .map((f) => {
             const [v, k, channel] = this._tooltipLookup(row, f);
             return v === undefined ? null : this._formatTooltipValue(
-              v, k, this._tooltipFormatFor(formats, f, channel, row.trace), { channel, g, row },
+              v, k, this._tooltipFormatFor(formats, f, channel, row.trace), { channel, g, row, field: f },
             );
           })
           .filter((v) => v !== null)
@@ -960,6 +983,8 @@ Object.assign(ChartView.prototype, {
     if (!this._bandPicks) this._bandPicks = new Map();
     this._bandPicks.clear();
     this._hoverTargets.forEach((h, i) => {
+      // Never send a sampled M4 index through the index-only request path.
+      if (h.g.tier === "decimated" && !h.pickAlong) return;
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._bandPicks.set(this._pickSeq, i);
       this.comm.send({
@@ -1003,7 +1028,9 @@ Object.assign(ChartView.prototype, {
       if (kind === undefined) delete msg.row[`${channel}_kind`];
     }
     const local = rows[slot];
-    if (local && local.trace === msg.row.trace && local.index === msg.row.index) {
+    this._applySharedTooltipFields(msg.row);
+    if (local && local.trace === msg.row.trace
+        && (target.pickAlong || local.index === msg.row.index)) {
       for (const [key, value] of Object.entries(local)) {
         if (msg.row[key] === undefined) msg.row[key] = value;
       }
@@ -1015,7 +1042,9 @@ Object.assign(ChartView.prototype, {
     const xy = this._lastHoverXY;
     if (!xy) return;
     this._renderBandTooltip(xy.clientX, xy.clientY, { announce: false });
-    if (this._bandPicks.size === 0) this._dispatchBandHover(xy.clientX, xy.clientY, true);
+    if (this._bandPicks.size === 0 && this._hoverTargets.every(
+      (h) => h.g.tier !== "decimated" || h.pickAlong,
+    )) this._dispatchBandHover(xy.clientX, xy.clientY, true);
   },
 
   // A hidden retained anchor is off-screen and may return after another draw.

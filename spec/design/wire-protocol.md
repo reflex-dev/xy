@@ -90,7 +90,7 @@ through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
 
-For a decimated line/area band (§7.3), optional `along: "x"|"y"` and
+For a decimated line/area band (`spec/api/interaction.md` §7.3), optional `along: "x"|"y"` and
 finite numeric `value` select the nearest canonical point along the bound
 axis in axis-scale space. `index` remains the local sampled hit identity and
 is not dereferenced; `row.index` is canonical and may differ. This avoids
@@ -511,9 +511,9 @@ The reassembled bytes are identical to the source blob, which is what keeps
 
 Two independent version constants:
 
-- **Renderer/spec protocol.** `PROTOCOL_VERSION = 14` (`python/xy/config.py`)
+- **Renderer/spec protocol.** `PROTOCOL_VERSION = 15` (`python/xy/config.py`)
   rides every first-paint spec as `spec["protocol"]`; the client's
-  `PROTOCOL = 14` (`js/src/00_header.ts`) is checked in the `ChartView`
+  `PROTOCOL = 15` (`js/src/00_header.ts`) is checked in the `ChartView`
   constructor. A mismatch replaces the chart element with "update the xy
   package and restart the kernel" and throws. Requests and replies carry no
   version of their own — the handshake happens once, at first paint, before
@@ -570,7 +570,14 @@ Two independent version constants:
   (§5.1a), a legend band the plot shrinks to make room for. A cached v13 client
   token-matches `top` and draws an in-plot `upper center` legend over the very
   marks the band exists to keep clear, at the unshrunk plot size, so the v14
-  handshake rejects it.
+  handshake rejects it. v15 adds coordinate-based `pick` requests (`along`
+  and `value`) for decimated shared-axis tooltips. Mixed cached client/kernel
+  pairs are possible (notebook bundle caches and long-lived Reflex sessions).
+  An older kernel would ignore these fields and interpret the sampled M4
+  index as canonical, silently returning a wrong row. Both constants therefore
+  advance to 15: the existing first-paint handshake rejects either mixed pair
+  before hover requests can be sent. There is no index-only fallback for M4
+  band picks. Static HTML has no kernel and retains local sample readouts.
   The optional `legend.auto_loc` field described in §5.1 deliberately did
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct
@@ -581,7 +588,7 @@ Two independent version constants:
   can evolve without coupling.
 
 Compatibility is structural rather than negotiated: the client is a committed
-artifact (`python/xy/static/index.js`) shipped inside the same distribution as
+generated artifact (`python/xy/static/index.js`) shipped inside the same distribution as
 the Python that produces payloads, and `reflex_xy` deliberately does not
 package its own copy — `assets.register()` symlinks the client out of the
 installed `xy` distribution, repairing a stale link if the install moved. The

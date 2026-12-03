@@ -9703,14 +9703,16 @@ export class ChartView {
     return dim === "x" ? dataX : dataY;
   }
 
+  _bandEligible(g) {
+    return g && g.tier !== "density" && !g._legendHidden && !g.heatmap
+      && !g._cpuRibbon && !g._cpuFunnel && !g._cpuRect && !g._segmentCpu
+      && g._cpu && g._cpu.x && g._cpu.y;
+  }
+
   _bandHits(cssX, cssY, dim) {
     const candidates = [];
     for (const g of this.gpuTraces) {
-      if (g.tier === "density" || g._legendHidden) continue;
-      // Marks with their own hover geometry never join a band (§7.3); bars
-      // do, by their footprint along the position axis.
-      if (g.heatmap || g._cpuRibbon || g._cpuFunnel || g._cpuRect || g._segmentCpu) continue;
-      if (!g._cpu || !g._cpu.x || !g._cpu.y) continue;
+      if (!this._bandEligible(g)) continue;
       const target = this._bandTarget(g, dim, cssX, cssY);
       if (!Number.isFinite(target)) continue;
       const c = this._bandCandidate(g, dim, target);
@@ -9775,13 +9777,17 @@ export class ChartView {
         c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
       );
       const next = this._bandCandidate(c.g, dim, target);
+      candidates[k] = next;
       if (next) {
         next.pickAlong = dim;
         next.pickValue = target;
         candidates[k] = next;
       }
     }
-    const hits = candidates.filter((c) => (c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi));
+    const hits = candidates.filter((c) => c && (
+      (c.pickAlong && this.comm)
+      || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi)
+    ));
     let center = null;
     if (hi - lo > 1.5) {
       // A footprint band: the cursor and title sit on its centre (the
@@ -10153,11 +10159,23 @@ export class ChartView {
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const bandMode = this._tooltipBandMode();
+    let hit;
     if (bandMode) {
-      this._hoverBand(e, cssX, cssY, bandMode);
-      return;
+      if (!this.gpuTraces.some((g) => !g._legendHidden && !this._bandEligible(g))) {
+        this._hoverBand(e, cssX, cssY, bandMode);
+        return;
+      }
+      // Excluded geometries retain their ordinary hit test, including in a
+      // mixed chart where an eligible series could otherwise mask them.
+      hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+      if (!hit || this._bandEligible(hit.g)) {
+        this._hoverBand(e, cssX, cssY, bandMode);
+        return;
+      }
+      this._clearBandHover();
+    } else {
+      hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     }
-    const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
     if (!hit) {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;

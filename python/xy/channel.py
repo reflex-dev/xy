@@ -283,7 +283,7 @@ def handle_message(
                 row = pick_along(fig, trace_id, content["along"], content.get("value"))
             else:
                 row = fig.pick(trace_id, index, drill_seq)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         if row is not None and callbacks.on_hover is not None:
             callbacks.on_hover(row)
