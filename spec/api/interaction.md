@@ -54,7 +54,7 @@ table's one string-valued row, `hover_mode`, is specified in §7.1.
 | `select` | on | Suppresses the `xy:select` event and the `select_clear` message, removes the modebar Selection menu, and (with `brush`) disables shift-drag. |
 | `brush` | on | Same conjunction: `canBrush = brush && select` (`53_interaction.ts:115`) gates every selection drag and the modebar Selection menu. |
 | `crosshair` | off | The two guide elements are created only when the flag is true (or `hover_mode` is unified, which borrows one as its spike line, §7.1), at init (`53_interaction.ts`). Not togglable after mount. |
-| `hover_mode` | `"closest"` | Not a boolean: `"closest"`, `"x unified"`, or `"y unified"` (Plotly's `hovermode` spelling). Unified modes are specified in §7.1. Validated at construction; Plotly's per-series `"x"`/`"y"` modes raise with a pointer to the unified spelling. Polar charts resolve to `"closest"` client-side. Not togglable after mount. |
+| `hover_mode` | `"x unified"` for `line_chart`/`area_chart`, else `"closest"` | Not a boolean: `"closest"`, `"x unified"`, or `"y unified"` (Plotly's `hovermode` spelling). Unified modes are specified in §7.1. Validated at construction; Plotly's per-series `"x"`/`"y"` modes raise with a pointer to the unified spelling. Polar charts resolve to `"closest"` client-side. Not togglable after mount. |
 | `navigation` | on | Master gate on pointer-drag pan, wheel zoom, box-zoom drags, dblclick reset, and every modebar viewport control. Selection-mode double-click clear is a selection action and is unaffected. |
 | `pan` | on | Plain-drag pan is ignored, the modebar Pan button is not built, and every zoom-enabled axis is contained (§2.2). Requires `navigation`. Pans `pan_axes` (§2.1). |
 | `zoom` | on | Master zoom gate: wheel zoom, box zoom, and the zoom actions inside the modebar menu are all ignored. The same dropdown can remain for view history when `history` is on. Requires `navigation`. Zooms `zoom_axes` (§2.1). |
@@ -407,6 +407,15 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
 (`_unifiedHits`, `_unifiedHover`), wired from `_hover` in `50_chartview.ts`.
 `"y unified"` is the same contract with the axes swapped.
 
+- **Default.** An unset `hover_mode` resolves in `Chart.figure()`
+  (`components.py`): `line_chart` and `area_chart` get `"x unified"`, because
+  their series share x positions; every other chart kind stays `"closest"`.
+  A chart whose effective `tooltip()` sets `title=`, `fields=`, or a custom
+  `render` also stays `"closest"`, since those describe one hovered row and
+  the unified readout does not use them. An explicit value from the chart
+  prop or `interaction_config` always wins. The internal `Figure` and the
+  matplotlib shim have no per-kind default (`"closest"`).
+
 - **Eligible series.** Plain (x, y) marks with a retained CPU column: line,
   scatter, area, bar/column. Rect marks (histogram, box), ribbons, funnels,
   heatmaps, segments, density tiers, legend-hidden series, and `error_band`
@@ -415,8 +424,9 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
 - **Snap.** Pass 1: every eligible series finds its row nearest the cursor
   along the hover dimension (in axis-coordinate space, so log axes snap by
   screen distance); the row nearest in pixels wins and fixes the hover
-  position. There is no distance cap on the winner — anywhere over the plot
-  snaps. Pass 2: every series reports its row nearest that position, kept only
+  position. A candidate outside the plot rect (scrolled past an edge) cannot
+  win, so it never shadows another series' point inside the plot. There is no
+  distance cap on the winner — anywhere over the plot snaps. Pass 2: every series reports its row nearest that position, kept only
   within 20 CSS px of it (Plotly's default `hoverdistance`), so a series that
   ends early or samples elsewhere is not reported as if it were at that x.
   Rows hidden by a legend category filter never answer.
@@ -429,7 +439,8 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
   category label, or the value formatted with `tooltip(format={"x": ...})`
   when set). One `series` row per reported series in trace order: a
   `tooltip_swatch` chip painted with the series color (via
-  `--xy-tooltip-swatch-paint`), the series name (or the other axis's tooltip
+  `--xy-tooltip-swatch-paint`, set before the slot's `styles` so an author
+  value for that property wins), the series name (or the other axis's tooltip
   label, defaulting to `"y"`/`"x"`) in `tooltip_label`, and its value in
   `tooltip_value`. Rows with an identical name, value, and color collapse
   (one composed series drawn as two marks).
@@ -453,10 +464,18 @@ does not need to touch a mark. Implementation: `js/src/52_tooltip.ts`
   every reported series, and `hover_mode` names the mode. With a kernel
   attached the client sends one `pick` per row on consecutive `seq` values;
   all but the winner's carry `silent: true`, so Python `on_hover` still fires
-  once per hover. Each `pick_result` refines its own row in place (a `null`
-  row keeps the local value). When every row has answered, one `exact: true`
-  `xy:hover` carries all of them. Replies for an abandoned readout are
-  ignored.
+  once per hover. Each `pick_result` refines its own row in place, matched by
+  its sequence slot and trace — not by index, because the kernel answers with
+  the canonical row index, which differs from the shipped one once NaN rows
+  or an LOD subset were dropped. A `null` row keeps the local value. When
+  every row has answered and the winner's own row was refined, one
+  `exact: true` `xy:hover` carries all of them (with the winner's canonical
+  `index`); a `null` winner reply sends no exact event, as in closest mode.
+  The readout's identity includes the winner, so crossing the midpoint
+  between two series that report the same rows re-snaps. Replies for an
+  abandoned readout are ignored; Escape, pointer leave, and every drag start
+  (pan, box, lasso handle) advance the pick sequence so an in-flight reply
+  cannot reopen a dismissed readout.
 - **Unchanged.** Click picks the mark under the cursor; keyboard traversal
   walks points one at a time (§8). Standalone HTML keeps unified hover from
   its retained CPU columns.

@@ -513,8 +513,10 @@ Object.assign(ChartView.prototype, {
           // legend does. The color rides a custom property so `tooltip_swatch`
           // styles can restyle (or replace) the chip without losing it.
           const swatch = document.createElement("span");
-          this._applySlot(swatch, "tooltip_swatch");
+          // Series paint first, so an author's `tooltip_swatch` style that
+          // sets `--xy-tooltip-swatch-paint` is applied after it and wins.
           if (item.color) swatch.style.setProperty("--xy-tooltip-swatch-paint", item.color);
+          this._applySlot(swatch, "tooltip_swatch");
           row.appendChild(swatch);
         }
         if (item.kind === "field" || item.kind === "series") {
@@ -796,6 +798,7 @@ Object.assign(ChartView.prototype, {
     const along = (p) => (dim === "x" ? p[0] : p[1]);
     const cursor = dim === "x" ? cssX : cssY;
     const traces = (this.gpuTraces || []).filter((g) => this._unifiedHoverable(g));
+    const extent = dim === "x" ? this.plot.w : this.plot.h;
     let win = null;
     for (const g of traces) {
       const value = cursorValue(g, cursor);
@@ -804,13 +807,15 @@ Object.assign(ChartView.prototype, {
       if (index < 0) continue;
       const p = this._unifiedPx(g, index);
       if (!p) continue;
-      const dist = Math.abs(along(p) - cursor);
+      // A point scrolled past the plot edge cannot be the snapped position,
+      // and must not shadow another series' point inside the plot.
+      const at = along(p);
+      if (at < -0.5 || at > extent + 0.5) continue;
+      const dist = Math.abs(at - cursor);
       if (!win || dist < win.dist) win = { g, index, p, dist };
     }
     if (!win) return null;
     const position = along(win.p);
-    const extent = dim === "x" ? this.plot.w : this.plot.h;
-    if (position < -0.5 || position > extent + 0.5) return null;
     const hits = [];
     for (const g of traces) {
       let index = win.index;
@@ -841,7 +846,11 @@ Object.assign(ChartView.prototype, {
     const found = this._unifiedHits(cssX, cssY, dim);
     if (!found) return false;
     const { hits, winner } = found;
-    const key = hits.map((h) => `${h.trace}:${h.index}`).join(",");
+    // The winner is part of the identity: two series can report the same
+    // rows while the snapped position (heading, spike, on_hover row) moves
+    // from one to the other across their midpoint.
+    const key = `${winner.trace}:${winner.index}|`
+      + hits.map((h) => `${h.trace}:${h.index}`).join(",");
     this._lastHoverXY = { clientX: e.clientX, clientY: e.clientY };
     const g = winner.g;
     const xAxis = g.xAxis || "x";
@@ -854,6 +863,11 @@ Object.assign(ChartView.prototype, {
       if (this._tooltipAnchor) {
         if (dim === "x") this._tooltipAnchor.y = cursorY;
         else this._tooltipAnchor.x = cursorX;
+        // Mid-transition the same row moves, so the spike follows it; a
+        // settled frame keeps the (possibly exact) snapped coordinate.
+        if (Number.isFinite(g._transitionPositionProgress) && Number.isFinite(snapped)) {
+          this._tooltipAnchor[dim] = snapped;
+        }
         this._repositionTooltip();
       }
       return true;
@@ -861,7 +875,9 @@ Object.assign(ChartView.prototype, {
     if (this._unified || this._hoverId !== -1) this._hideTooltip();
     const rows = hits.map((h) => this._localRow(h));
     const winnerAt = hits.indexOf(winner);
-    this._unified = { dim, key, hits, rows, winnerAt, pending: 0, pickBase: -1 };
+    this._unified = {
+      dim, key, hits, rows, winnerAt, pending: 0, pickBase: -1, winnerExact: false,
+    };
     this._hoverId = winner.trace * 1e9 + winner.index;
     this._hoverTarget = winner;
     this._lastRow = rows[winnerAt];
@@ -1046,20 +1062,24 @@ Object.assign(ChartView.prototype, {
 
   // Exact f64 replacement for one row of the unified readout (§16). A null
   // row (a drill swap raced the pick) keeps the instant local value rather
-  // than collapsing the whole readout.
+  // than collapsing the whole readout. The reply is matched to its row by
+  // sequence slot and trace, not index: the kernel answers with the canonical
+  // row index, which differs from the shipped one once NaN rows or an LOD
+  // subset were dropped from the shipped copy (interaction.py `resolve_pick`).
   _applyUnifiedPick(msg) {
     const state = this._unified;
     const k = msg.seq - state.pickBase;
     state.pending = Math.max(0, state.pending - 1);
     const local = state.rows[k];
     const exact = msg.row && this._normalizePickRow(msg.row);
-    if (exact && local && exact.trace === local.trace && exact.index === local.index) {
+    if (exact && local && exact.trace === local.trace) {
       for (const [key, value] of Object.entries(local)) {
         if (exact[key] === undefined) exact[key] = value;
       }
       this._applySharedTooltipFields(exact);
       state.rows[k] = exact;
       if (k === state.winnerAt) {
+        state.winnerExact = true;
         this._lastRow = exact;
         const snapped = exact[state.dim];
         if (this._tooltipAnchor && typeof snapped === "number" && Number.isFinite(snapped)) {
@@ -1068,13 +1088,18 @@ Object.assign(ChartView.prototype, {
       }
       this._renderUnifiedTooltip({ announce: false });
     }
-    if (state.pending === 0 && this._interactionFlag("hover") && this._lastHoverXY) {
+    // One exact event once every row answered — only when the winner's own
+    // row was refined, so `exact: true` never labels an approximate row (a
+    // null winner reply leaves the instant event standing, as closest does).
+    if (state.pending === 0 && state.winnerExact && this._interactionFlag("hover")
+        && this._lastHoverXY) {
       const xy = this._lastHoverXY;
       const winner = state.hits[state.winnerAt];
+      const row = state.rows[state.winnerAt];
       this._dispatchChartEvent("hover", {
-        row: state.rows[state.winnerAt],
+        row,
         trace: winner.trace,
-        index: winner.index,
+        index: row.index,
         exact: true,
         view: this._eventView("hover"),
         ...this._unifiedHoverPayload(xy.clientX, xy.clientY, true),

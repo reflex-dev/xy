@@ -12,6 +12,7 @@ mode is unchanged.
 from __future__ import annotations
 
 import dataclasses
+import os
 from pathlib import Path
 
 import pytest
@@ -53,8 +54,45 @@ def test_hover_mode_reaches_the_wire_from_chart_and_config(mode: str) -> None:
     assert by_config["hover_mode"] == mode
 
 
-def test_hover_mode_is_absent_until_set() -> None:
-    assert "hover_mode" not in _weekly().figure()._interaction_spec()
+def _mode(chart: xy.Chart) -> str | None:
+    return chart.figure()._interaction_spec().get("hover_mode")
+
+
+@pytest.mark.parametrize("chart", [xy.line_chart, xy.area_chart])
+def test_line_and_area_charts_default_to_x_unified(chart) -> None:
+    mark = xy.area if chart is xy.area_chart else xy.line
+    assert _mode(_weekly(mark=mark, chart=chart)) == "x unified"
+
+
+@pytest.mark.parametrize("chart", [xy.scatter_chart, xy.bar_chart])
+def test_other_charts_leave_hover_mode_unset(chart) -> None:
+    mark = xy.bar if chart is xy.bar_chart else xy.scatter
+    assert _mode(_weekly(mark=mark, chart=chart)) is None
+
+
+def test_explicit_closest_overrides_the_line_default() -> None:
+    assert _mode(_weekly(hover_mode="closest")) == "closest"
+    assert _mode(_weekly(xy.interaction_config(hover_mode="closest"))) == "closest"
+
+
+@pytest.mark.parametrize(
+    "tooltip",
+    [
+        xy.tooltip(title="Day {x}"),
+        xy.tooltip(fields=["y"]),
+        xy.tooltip(render=lambda row: row),
+    ],
+    ids=["title", "fields", "render"],
+)
+def test_per_row_tooltips_keep_closest_on_line_charts(tooltip) -> None:
+    # A one-row template is ignored by the unified readout, so the default
+    # does not silently drop it; an explicit mode still wins.
+    assert _mode(_weekly(tooltip)) is None
+    assert _mode(_weekly(tooltip, hover_mode="x unified")) == "x unified"
+
+
+def test_format_only_tooltip_keeps_the_unified_default() -> None:
+    assert _mode(_weekly(xy.tooltip(format={"y": ".1f"}))) == "x unified"
 
 
 @pytest.mark.parametrize("bad", ["x", "y", "unified", "X Unified", True, 1])
@@ -90,6 +128,10 @@ def test_silent_pick_refines_without_firing_on_hover() -> None:
 def _run(tmp_path: Path, document: str, attribute: str, label: str) -> dict:
     chromium = find_chromium()
     if chromium is None:
+        # `run_browser_probe` enforces XY_REQUIRE_BROWSER, so a skip before
+        # reaching it must honor the variable too.
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail(f"{label}: XY_REQUIRE_BROWSER is set but no chromium was found")
         pytest.skip("Chromium unavailable")
     return run_browser_probe(
         chromium, document, tmp_path / f"{attribute}.html", attribute, label=label
@@ -254,7 +296,7 @@ _CLOSEST_PROBE = (
 def test_closest_mode_is_unchanged(tmp_path: Path) -> None:
     result = _run(
         tmp_path,
-        _weekly().to_html().replace(_RENDER_CALL, _CLOSEST_PROBE),
+        _weekly(hover_mode="closest").to_html().replace(_RENDER_CALL, _CLOSEST_PROBE),
         "data-xy-closest-probe",
         label="closest hover probe",
     )
@@ -585,8 +627,91 @@ _LATE_MODE_PROBE = (
 def test_spike_lines_are_created_on_first_unified_use(tmp_path: Path) -> None:
     result = _run(
         tmp_path,
-        _weekly().to_html().replace(_RENDER_CALL, _LATE_MODE_PROBE),
+        _weekly(hover_mode="closest").to_html().replace(_RENDER_CALL, _LATE_MODE_PROBE),
         "data-xy-late-mode-probe",
         label="unified hover late mode probe",
     )
     assert result == {key: True for key in result}, result
+
+
+_REVIEW_PROBE = (
+    _PROBE_PRELUDE
+    + """
+    const at = (v) => view._projectDataPoint("x", "y", v, 0)[0] - view.plot.x;
+    const low = view.plot.h - 2;
+
+    // Two series 0.2 apart report the same rows on both sides of their
+    // midpoint; the heading (the winner) must still follow the cursor.
+    move(at(5.0) + 1, low);
+    const headingA = text()[0];
+    move(at(5.2) - 1, low);
+    const headingB = text()[0];
+    const winnerFollowsCursor = headingA === "5" && headingB === "5.2";
+
+    // An author's swatch paint beats the series color.
+    const swatch = view.tooltip.querySelector('[data-xy-slot="tooltip_swatch"]');
+    const authorPaintWins = !!swatch
+      && swatch.style.getPropertyValue("--xy-tooltip-swatch-paint").trim() === "rgb(1, 2, 3)";
+
+    // At the left plot edge, A's nearest point (x=0.45) is scrolled out of
+    // view; B's point inside the plot must still answer.
+    move(0, low);
+    const edgeHeading = view._unified ? text()[0] : null;
+    const edgeKeepsUnified = edgeHeading === "0.6";
+
+    // Kernel replies carry the canonical row index, which can differ from the
+    // shipped one; the reply is matched by its sequence slot.
+    const sent = [];
+    view.comm = { send: (m) => sent.push(m) };
+    move(at(9.8) - 1, low);
+    let picks = sent.filter((m) => m.type === "pick");
+    const winnerSlot = picks.findIndex((m) => m.silent !== true);
+    const other = picks[1 - winnerSlot];
+    view._onKernelMsg({ type: "pick_result", seq: other.seq,
+      row: { trace: other.trace, index: other.index + 40, x: 9.6, y: 3.25 } }, []);
+    const canonicalIndexRefines = text().some((t) => t.endsWith("3.25"));
+    // A null reply for the winner leaves no row to call exact.
+    const exactBefore = hovers.filter((d) => d.exact).length;
+    view._onKernelMsg({ type: "pick_result", seq: picks[winnerSlot].seq, row: null }, []);
+    const noExactWithoutWinner = hovers.filter((d) => d.exact).length === exactBefore;
+
+    // A drag that starts while picks are in flight must stay dismissed.
+    sent.length = 0;
+    move(at(5.0) + 1, low);
+    picks = sent.filter((m) => m.type === "pick");
+    c.dispatchEvent(new PointerEvent("pointerdown", {
+      clientX: r.left + at(5.0) + 1, clientY: r.top + low, button: 0, buttons: 1,
+      pointerId: 1, bubbles: true, cancelable: true,
+    }));
+    const last = picks[picks.length - 1];
+    view._onKernelMsg({ type: "pick_result", seq: last.seq,
+      row: { trace: last.trace, index: last.index, x: 5.2, y: 5 } }, []);
+    const dragStaysDismissed = !shown();
+
+    document.body.setAttribute("data-xy-review-probe", JSON.stringify({
+      winnerFollowsCursor, headingA, headingB, authorPaintWins, edgeKeepsUnified,
+      edgeHeading, canonicalIndexRefines, noExactWithoutWinner, dragStaysDismissed,
+    }));
+"""
+    + _PROBE_CATCH % "data-xy-review-probe"
+)
+
+
+def test_unified_review_edge_cases(tmp_path: Path) -> None:
+    chart = xy.line_chart(
+        xy.line([0.45, 5.0, 9.6], [1, 2, 3], name="A"),
+        xy.line([0.6, 5.2, 9.8], [4, 5, 6], name="B"),
+        xy.x_axis(domain=(0.5, 10.0)),
+        width=640,
+        height=360,
+        hover=True,
+        styles={"tooltip_swatch": {"--xy-tooltip-swatch-paint": "rgb(1, 2, 3)"}},
+    )
+    result = _run(
+        tmp_path,
+        chart.to_html().replace(_RENDER_CALL, _REVIEW_PROBE),
+        "data-xy-review-probe",
+        label="unified hover review probe",
+    )
+    checks = {k: v for k, v in result.items() if k not in {"headingA", "headingB", "edgeHeading"}}
+    assert checks == {key: True for key in checks}, result

@@ -142,11 +142,13 @@ def tooltip_title_demo():
 
 ## Show Every Series at One X
 
-By default the tooltip reports the mark under the cursor, so comparing series
-means hovering each point in turn. Set `hover_mode="x unified"` (Plotly's
-`hovermode` spelling) and the cursor only has to be somewhere over the plot:
-it snaps to the nearest x, a vertical spike line marks it, and one tooltip
-lists each series that has a point there, under the x value as its heading.
+Line and area charts use unified hover by default (`hover_mode="x unified"`,
+Plotly's `hovermode` spelling): the cursor only has to be somewhere over the
+plot. It snaps to the nearest x, a vertical spike line marks it, and one
+tooltip lists each series that has a point there, under the x value as its
+heading. Other charts report the mark under the cursor (`"closest"`); pass
+`hover_mode="x unified"` to opt them in, or `hover_mode="closest"` to opt a
+line or area chart out.
 Plotly's per-series `"x"`/`"y"` modes are not available; passing either raises
 an error naming `"x unified"`/`"y unified"`.
 
@@ -162,7 +164,6 @@ unified_hover_chart = xy.line_chart(
     xy.line(unified_days, [0, 1, 4, 3, 0, 0, 0], name="Qualified held"),
     xy.legend(),
     title="Weekly momentum",
-    hover_mode="x unified",
 )
 
 
@@ -171,7 +172,7 @@ def unified_hover_demo():
 ~~~
 
 - `"x unified"` snaps along x; `"y unified"` snaps along y and draws a
-  horizontal spike. `"closest"` is the default.
+  horizontal spike. `"closest"` reports only the mark under the cursor.
 - Line, scatter, area, and bar/column series take part. A series whose nearest
   point is more than 20 px from the snapped position along the hover dimension
   (x for `"x unified"`, y for `"y unified"`) is left out rather than reported
@@ -181,7 +182,8 @@ def unified_hover_demo():
   (`tooltip_label`), and its value (`tooltip_value`). `tooltip(format=...)`
   keyed by `"x"`/`"y"` formats the heading and values, and `labels=` keyed by
   `"x"`/`"y"` names unnamed series; `title=` and `fields=` templates describe
-  one hovered row and are not used by the unified readout.
+  one hovered row and are not used by the unified readout, so a line or area
+  chart with either keeps `"closest"` unless you set `hover_mode` yourself.
 - The spike line is the crosshair line, so the `crosshair_x`/`crosshair_y`
   slots and the `--chart-crosshair` token style it.
 - The `xy:hover` event lists every reported series in `points`. Python
@@ -266,10 +268,11 @@ each placeholder is replaced with the value from the hovered row.
 
 ### How do I show all series values at the hovered x, like Plotly's unified hover?
 
-Pass `hover_mode="x unified"` to the chart, e.g.
-`xy.line_chart(..., hover_mode="x unified")`. The cursor snaps to the nearest x
-anywhere over the plot and one tooltip lists each series that has a point at
-that x.
+Line and area charts already do this by default. For other charts, pass
+`hover_mode="x unified"`, e.g. `xy.scatter_chart(..., hover_mode="x unified")`.
+The cursor snaps to the nearest x anywhere over the plot and one tooltip lists
+each series that has a point at that x. Pass `hover_mode="closest"` to turn it
+off on a line or area chart.
 
 ### How do I disable tooltips on a chart?
 

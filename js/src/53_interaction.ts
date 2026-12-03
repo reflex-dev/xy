@@ -112,6 +112,7 @@ Object.assign(ChartView.prototype, {
         cancelLassoHandleDrag,
       );
       handle.dataset.xyActive = "";
+      this._pickSeq = (this._pickSeq || 0) + 1; // a reply in flight must not reopen it
       this._hideTooltip();
       e.preventDefault();
       e.stopPropagation();
@@ -263,6 +264,7 @@ Object.assign(ChartView.prototype, {
           replacingLasso: false,
         };
         band.capture = this._captureGesturePointer(c, e, endGestureWithoutRelease);
+        this._pickSeq = (this._pickSeq || 0) + 1; // a reply in flight must not reopen it
         this._hideTooltip();
         return;
       }
@@ -283,6 +285,7 @@ Object.assign(ChartView.prototype, {
           changedAxes: [],
         };
         drag.capture = this._captureGesturePointer(c, e, endGestureWithoutRelease);
+        this._pickSeq = (this._pickSeq || 0) + 1; // a reply in flight must not reopen it
         this._hideTooltip();
       }
     });

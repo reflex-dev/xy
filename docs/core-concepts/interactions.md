@@ -39,8 +39,9 @@ def browser_behavior_demo():
     return reflex_xy.chart(chart, height="360px")
 ~~~
 
-`hover_mode` chooses what hover reports. The default, `"closest"`, reads the
-mark under the cursor. `"x unified"` snaps to the nearest x anywhere over the
+`hover_mode` chooses what hover reports. `"closest"`, the default for most
+charts, reads the mark under the cursor. `"x unified"`, the default for line
+and area charts, snaps to the nearest x anywhere over the
 plot and lists the series that have a point there in one tooltip, with a spike
 line at that x; `"y unified"` does the same along y. Polar charts keep
 `"closest"`. See

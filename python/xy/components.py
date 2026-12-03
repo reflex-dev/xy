@@ -168,6 +168,10 @@ DefaultDragAction: TypeAlias = Literal[
     "auto", "none", "pan", "zoom", "select", "select-x", "select-y", "select-lasso"
 ]
 HoverMode: TypeAlias = Literal["closest", "x unified", "y unified"]
+#: Chart kinds whose unset `hover_mode` defaults to ``"x unified"``: their
+#: series share x positions, so one readout per x is the useful hover
+#: (interaction spec §7.1). Every other chart defaults to ``"closest"``.
+_UNIFIED_HOVER_DEFAULT_KINDS = frozenset({"line_chart", "area_chart"})
 ZoomLimit: TypeAlias = tuple[Optional[float], Optional[float]]
 ZoomLimits: TypeAlias = Union[ZoomLimit, Mapping[str, ZoomLimit]]
 
@@ -3731,8 +3735,9 @@ class Chart(Component):
             select: Whether shift-drag box selection is enabled.
             brush: Whether brush selection is enabled.
             crosshair: Whether plot-aligned hover guides are shown.
-            hover_mode: ``"closest"`` (default), ``"x unified"``, or
-                ``"y unified"``; see :func:`interaction_config`.
+            hover_mode: ``"closest"``, ``"x unified"``, or ``"y unified"``;
+                see :func:`interaction_config`. Unset, line and area charts
+                use ``"x unified"`` and every other chart ``"closest"``.
             navigation: Whether browser pan and zoom navigation is enabled.
             pan: Whether plain-drag panning is enabled.
             pan_axes: Declared axis IDs translated by pan gestures.
@@ -3981,6 +3986,12 @@ class Chart(Component):
                 link_axes=node.link_axes,
                 history=node.history,
             )
+        if (
+            "hover_mode" not in fig.interaction
+            and self.kind in _UNIFIED_HOVER_DEFAULT_KINDS
+            and not _tooltip_is_per_row(tooltips)
+        ):
+            fig.set_interaction(hover_mode="x unified")
         fig.set_interaction(
             hover=True if self.on_hover is not None else None,
             click=True if self.on_click is not None else None,
@@ -5257,6 +5268,19 @@ def _apply_chrome_node(
     _append_class(fig.class_names, slot, _optional_string(class_name, f"{slot} class_name"))
     if style:
         fig.chrome_styles[slot] = {**fig.chrome_styles.get(slot, {}), **style}
+
+
+def _tooltip_is_per_row(tooltips: list[Tooltip]) -> bool:
+    """Whether the effective tooltip is written for one row at a time.
+
+    A ``title``/``fields`` template or a custom ``render`` describes a single
+    hovered row, which the unified readout does not use, so such a chart keeps
+    ``"closest"`` unless it asks for a unified mode explicitly.
+    """
+    if not tooltips:
+        return False
+    node = tooltips[-1]
+    return bool(node.fields) or node.title is not None or node.render is not None
 
 
 def _tooltip_spec(
