@@ -15,7 +15,9 @@ no base64 (§29) — and no custom length-prefix framing needed, because the
 socket.io protocol already delimits attachments.
 
 Events, client -> server:
-    sub     {fig, px?, mid?} subscribe; joins the figure room, replies `payload`
+    sub     {fig, px?, mid?, token?}  subscribe; joins the figure room, replies
+                         `payload`; `token` replaces the connection's client
+                         token (session-backed Reflex issues it late)
     unsub   {fig}         leave the figure room
     msg     {fig, v?, mid?, m}  one channel.handle_message dispatch, reply `msg`
 
@@ -235,6 +237,12 @@ class XYNamespace(AsyncNamespace):
         requested_token = self._token_of(data)
         if requested_token is None:
             return
+        # Session-backed Reflex issues a fresh tab's client token (`new_token`)
+        # after this namespace may have connected with an older one, so the
+        # wrapper sends the tab's current token with each subscription.
+        client_token = data.get("token")
+        if isinstance(client_token, str):
+            await self.save_session(sid, {"client_token": client_token})
         key = (sid, requested_token)
         lock = self._retain_subscription_lock(key)
         try:
