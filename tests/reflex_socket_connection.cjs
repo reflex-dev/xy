@@ -297,6 +297,70 @@ test("anonymous mounts register and release their view by mount id", async () =>
   }
 });
 
+test("a client token issued after the namespace connected rides each subscription", async () => {
+  const http = createServer();
+  const server = new Server(http, { path: "/_event", transports: ["websocket"] });
+  server.of("/_event");
+  let connections = 0;
+  let namespaceConnections = 0;
+  server.engine.on("connection", () => connections++);
+  const subs = [];
+  const errs = [];
+  server.of("/_xy").on("connection", (socket) => {
+    namespaceConnections++;
+    // Like namespace.py: a subscription's token replaces the connection's.
+    let clientToken = socket.handshake.auth.token;
+    socket.on("sub", (request) => {
+      if (typeof request.token === "string") clientToken = request.token;
+      subs.push({ fig: request.fig, token: clientToken });
+      if (request.fig === "state-figure" && clientToken !== "issued-token") {
+        errs.push(request.fig);
+        socket.emit("err", { fig: request.fig, error: "figure belongs to another session" });
+        return;
+      }
+      socket.emit("payload", {
+        ...request, version: 1, spec: { traces: [] },
+        buffers: [Buffer.from(new Float32Array([1]).buffer)],
+      });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  // A fresh tab has no token until session-backed Reflex issues one.
+  let token = "";
+  const loaded = loadWrapper(`${origin}/_event`, () => token, "0.11.1");
+  const app = io(`${origin}/_event`, {
+    path: "/_event", transports: ["websocket"], protocols: ["test"],
+    autoUnref: false, autoConnect: false, withCredentials: true, reconnection: false,
+  });
+  const mounts = [];
+  try {
+    // The inline chart mounts before Reflex connects.
+    mounts.push(loaded.mount("inline", { figure: { token: "inline-figure" } }));
+    app.auth = (callback) => callback({ token, event: "hydrate" });
+    app.connect();
+    await until(() => loaded.renders.length === 1, "inline chart payload");
+    // Reflex sends `new_token`; hydration then mounts the state chart.
+    token = "issued-token";
+    mounts.push(loaded.mount("state", { figure: { token: "state-figure" } }));
+    await until(() => loaded.renders.length === 2, "both charts rendered");
+    assert.deepEqual(subs, [
+      { fig: "inline-figure", token: "" },
+      { fig: "state-figure", token: "issued-token" },
+    ]);
+    assert.deepEqual(errs, [], "no figure is refused as another session's");
+    assert.equal(namespaceConnections, 1, "the namespace never reconnects");
+    assert.equal(connections, 1, "the shared transport stayed open");
+    assert.equal(app.connected, true, "the app namespace is unaffected");
+    assert.deepEqual([...loaded.windows.__xy_views.keys()].sort(), ["inline", "state"]);
+  } finally {
+    mounts.forEach((cleanup) => cleanup());
+    loaded.getSocket()?.disconnect();
+    app.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test("static src mounts release their view after React clears the DOM ref", async () => {
   const loaded = loadWrapper("http://127.0.0.1:1/_event");
   const named = loaded.mount("static-named", { src: "/payload.xybf" });

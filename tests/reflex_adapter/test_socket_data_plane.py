@@ -625,6 +625,40 @@ def test_state_token_affinity_enforced(_fresh_registry, owner_token, url_token):
     run(main())
 
 
+def test_subscription_carries_the_tabs_current_client_token(_fresh_registry):
+    """A fresh tab's namespace connects before Reflex issues its token.
+
+    Session-backed Reflex sends ``new_token`` after the transport opens, so a
+    chart that mounts first connects ``/_xy`` with a blank token. The wrapper
+    sends the tab's current token with each ``sub``; the connection keeps it
+    for later requests.
+    """
+
+    async def main():
+        state_token = build_state_token(SIGNED_TOKEN, "root.some_state", "chart")
+        other_token = build_state_token(SIGNED_TOKEN, "root.some_state", "other")
+        registry.publish(state_token, make_figure(8), broadcast=False)
+        registry.publish(other_token, make_figure(8), broadcast=False)
+        async with data_plane_server() as (url, _):
+            client = await connect_client(url, client_token="", url_token="")
+            collector = Collector(client)
+            await client.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
+            err = await collector.next(collector.errors)
+            assert err == {"fig": state_token, "error": "figure belongs to another session"}
+
+            await client.emit(
+                "sub", {"fig": state_token, "mid": "m1", "token": SIGNED_TOKEN}, namespace="/_xy"
+            )
+            payload = await collector.next(collector.payloads)
+            assert payload["fig"] == state_token
+            await client.emit("sub", {"fig": other_token, "mid": "m2"}, namespace="/_xy")
+            payload = await collector.next(collector.payloads)
+            assert payload["fig"] == other_token
+            await client.disconnect()
+
+    run(main())
+
+
 def test_registry_miss_rebuilds_from_hook(_fresh_registry):
     """The reconnect-lands-on-a-fresh-node path: no figure, hook rebuilds."""
     rebuilt = []

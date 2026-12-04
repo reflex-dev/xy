@@ -235,6 +235,12 @@ class XYNamespace(AsyncNamespace):
         requested_token = self._token_of(data)
         if requested_token is None:
             return
+        # Session-backed Reflex issues a fresh tab's client token (`new_token`)
+        # after this namespace may have connected with an older one, so the
+        # wrapper sends the tab's current token with each subscription.
+        client_token = data.get("token")
+        if isinstance(client_token, str):
+            await self.save_session(sid, {"client_token": client_token})
         key = (sid, requested_token)
         lock = self._retain_subscription_lock(key)
         try:

@@ -119,6 +119,17 @@ that (`new_token`, binding it to the browser session): a fresh tab opens the
 transport with a blank token. The auth payload is the identity §3.3 checks;
 the query string is only the fallback for a wrapper that predates it.
 
+Each `sub` also carries the tab's current token. On a fresh tab, session-backed
+Reflex sends the token (`new_token`) only after the app plane connects, and a
+chart whose token is fixed at compile time can connect `/_xy` before that: its
+CONNECT carries a blank token. The state figures that hydration then mounts
+embed the issued token, so the backend would refuse them as another session's
+until a reload. The namespace replaces the connection's token with the one a
+`sub` carries before it checks the figure, and keeps it for later requests.
+Reconnecting the namespace instead was rejected: the Node socket.io server
+handles a namespace DISCONNECT on a later tick, so it drops a CONNECT for the
+same namespace that follows in the same read.
+
 **Only Reflex opens the transport.** A manager's `autoConnect` makes every
 namespace constructed on it send its CONNECT at once. If the chart created an
 auto-connecting manager, Reflex 0.10+ would construct its socket and send its
@@ -195,7 +206,7 @@ in `spec/design/wire-protocol.md`.
 
 ```
 client -> server (namespace /_xy)
-  sub     {fig, px?, mid?}      subscribe; join figure room; reply `payload`
+  sub     {fig, px?, mid?, token?}  subscribe; join figure room; reply `payload`
   unsub   {fig}                 leave the room
   msg     {fig, v?, mid?, m}    one xy.channel.handle_message dispatch
 
@@ -390,7 +401,8 @@ replacement is never removed.
 ### 3.3 Access control
 
 The Reflex client token is captured at namespace connect: the `token` of
-the CONNECT auth payload, else the `?token=` query parameter (§2). The grammar
+the CONNECT auth payload, else the `?token=` query parameter (§2). A `sub`
+that carries a `token` replaces it (§2). The grammar
 treats it as opaque (1–256 characters, with no `|` or whitespace), so the
 UUIDs of Reflex before session binding and the
 session-bound `<nonce>.<tag>` tokens after it both work. A state token embeds

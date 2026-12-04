@@ -9,13 +9,14 @@
 // Live — this component does NOT open its own connection.
 // socket.io multiplexing reuses the app's engine.io websocket when the
 // manager options match, so `xySocket()` below constructs its `/_xy`
-// namespace socket with exactly the options Reflex's own `connect()` uses
+// namespace socket with the options Reflex's own `connect()` uses
 // (`$/utils/state`). Whichever side runs first creates the shared manager,
-// but only Reflex opens it; the chart namespace joins once it is open. One TCP connection carries app state and chart data —
-// same lifecycle, same auth surface, same proxy config.
+// but only Reflex opens it; the chart namespace joins once it is open. One
+// TCP connection carries app state and chart data — same lifecycle, same auth
+// surface, same proxy config.
 //
 // Live data protocol (namespace.py):
-//   out:  sub {fig, px, mid} | unsub {fig, mid} | msg {fig, v?, mid, m}
+//   out:  sub {fig, px, mid, token} | unsub {fig, mid} | msg {fig, v?, mid, m}
 //   in:   payload {fig, version, spec, buffers, mid?} — direct replies carry mid
 //         msg {fig, version?, mid?, message, buffers} — replies carry our mid
 //         err {fig, error, resync?}
@@ -523,7 +524,10 @@ export function XYChart(props) {
       // A reconnect can land on a fresh worker whose rebuilt figure starts at
       // version 1. Versions are monotonic only within this subscription epoch.
       resetEpoch();
-      socket.emit("sub", { fig: liveToken, px: el.clientWidth || null, mid });
+      // Session-backed Reflex sends a fresh tab its client token (`new_token`)
+      // after this namespace may have connected with an older one: carry the
+      // current token so the backend checks the figure against it.
+      socket.emit("sub", { fig: liveToken, px: el.clientWidth || null, mid, token: getToken() });
     };
 
     const emitMessage = (m) => {
