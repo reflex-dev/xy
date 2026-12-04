@@ -210,9 +210,10 @@ to a snapshot containing the reviewed versions if needed. The initial snapshot w
 2026-10-27, when the lock was first created (fixing the missing
 `libsndfile1_1.2.2-1ubuntu5.24.04.1_amd64.deb` seen in
 [run 47212266165](https://github.com/reflex-dev/xy/actions/runs/47212266165)
-without replacing reviewed package bytes); after PR #509 refreshed three
-package pins to newer Ubuntu security releases, the snapshot was updated to
-`20261204T000000Z` so all 87 pinned packages resolve from the dated snapshot.
+without replacing reviewed package bytes). PR #509 (commit `9b5adb72`) later
+refreshed `libsndfile1`, `libspeex1` and `libssh-gcrypt-4` to Ubuntu security
+releases published after that snapshot, so the snapshot moved to
+`20261204T000000Z`, which serves all 87 pinned packages.
 It refreshes the reviewed package-name set, not
 a newly resolved dependency closure. Treat its output as provisional: before
 committing a refreshed lock, review version/digest and dependency changes and run
