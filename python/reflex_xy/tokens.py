@@ -50,12 +50,11 @@ _FIGURE_PREFIX = "xyv1"
 _DATA_PREFIX = "xyd1"
 _PLAN_PREFIX = "xyp1"
 _SEP = "|"
-# Client tokens are Reflex's: a UUID, or under signed browser sessions a
-# 65-character `<nonce>.<signature>` pair bound to the session cookie. State
-# full names and var names are dotted Python identifiers. Nothing here may
-# contain the separator.
+# The client token is Reflex's to format, so it is opaque here: any text
+# without the separator or whitespace. State full names are dotted Python
+# identifiers.
 _STATE_TOKEN_BODY = (
-    r"(?P<client>[A-Za-z0-9_.-]{8,128})"
+    r"(?P<client>[^|\s]{1,256})"
     r"\|(?P<state>[A-Za-z0-9_.]{1,512})"
     r"\|(?P<var>[A-Za-z_][A-Za-z0-9_]{0,255})$"
 )

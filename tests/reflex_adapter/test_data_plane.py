@@ -42,6 +42,9 @@ from reflex_xy.tokens import build_data_token, build_plan_token, build_state_tok
 
 CLIENT_TOKEN = "11111111-2222-4333-8444-555566667777"
 OTHER_TOKEN = "99999999-8888-4777-8666-555544443333"
+# Session-backed Reflex binds the client token to the browser session:
+# a 32-hex nonce, a dot, a 32-hex tag.
+SIGNED_TOKEN = "dc29f25269fc59b70e81af069d92ad87.57089f66c95b7a0c050ea9b9b5216e7b"
 
 # What the deprecation that `REFLEX_SESSION_TOKEN_MODE=warn` logs for client
 # state read without its session is about.
@@ -847,9 +850,18 @@ def test_reply_from_replaced_generation_is_dropped(_fresh_registry, monkeypatch)
     run(main())
 
 
-def test_state_token_affinity_enforced(_fresh_registry):
+@pytest.mark.parametrize(
+    "owner_token",
+    [
+        # Reflex before session binding: a UUID.
+        CLIENT_TOKEN,
+        # Session-backed Reflex: a session-bound `<nonce>.<tag>` token.
+        SIGNED_TOKEN,
+    ],
+)
+def test_state_token_affinity_enforced(_fresh_registry, owner_token):
     async def main():
-        state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
+        state_token = build_state_token(owner_token, "root.some_state", "chart")
         registry.publish(state_token, make_figure(8), broadcast=False)
         async with data_plane_server() as (url, _):
             # A connection carrying a DIFFERENT reflex client token must not
@@ -860,7 +872,7 @@ def test_state_token_affinity_enforced(_fresh_registry):
             err, _ = await thief_collector.next(thief_collector.errors)
             assert "another session" in err["error"]
 
-            owner = await connect_client(url, client_token=CLIENT_TOKEN)
+            owner = await connect_client(url, client_token=owner_token)
             owner_collector = Collector(owner)
             await owner.emit("sub", {"fig": state_token, "mid": "m1"})
             payload, _ = await owner_collector.next(owner_collector.payloads)

@@ -213,6 +213,92 @@ def pick(
     return row_dict(fig, t, idx)
 
 
+def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional[dict[str, Any]]:
+    """Resolve a decimated line's band coordinate on canonical data (§7.3/§28).
+
+    M4 vertex indices are view-dependent and never address canonical rows.
+    Sorted x needs only two neighbouring valid rows; y requires a scan. Distances
+    use the bound axis's scale, and ties keep the earlier canonical row.
+    """
+    t = _trace(fig, trace_id)
+    if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
+    axis_id = t.x_axis if dim == "x" else t.y_axis
+    target = float(fig._axis_coord(axis_id, value))
+    if not math.isfinite(target):
+        return None
+    column = t.x.values if dim == "x" else t.y.values
+
+    def valid_indices(start: int, stop: int) -> np.ndarray:
+        x, y = t.x.values[start:stop], t.y.values[start:stop]
+        mask = np.isfinite(x) & np.isfinite(y)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values[start:stop])
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= x > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= y > 0
+        return np.flatnonzero(mask) + start
+
+    def neighbour(start: int, stop: int, backwards: bool = False) -> Optional[int]:
+        # Vectorize gaps in bounded blocks: ordinary hover inspects at most
+        # one block per side, and million-row gaps never run a Python loop
+        # per row or allocate an N-row index cache (§27/§28).
+        while start < stop:
+            lo = max(start, stop - 4096) if backwards else start
+            hi = stop if backwards else min(stop, start + 4096)
+            indices = valid_indices(lo, hi)
+            if len(indices):
+                return int(indices[-1] if backwards else indices[0])
+            if backwards:
+                stop = lo
+            else:
+                start = hi
+        return None
+
+    if dim == "x":
+        right = int(np.searchsorted(column, value))
+        candidates = [
+            i
+            for i in (
+                neighbour(0, right, True),
+                neighbour(right, len(column)),
+            )
+            if i is not None
+        ]
+        if not candidates:
+            return None
+        idx = min(
+            candidates, key=lambda i: (abs(float(fig._axis_coord(axis_id, column[i])) - target), i)
+        )
+        # Keep the earliest valid row among duplicates of the selected x.
+        first = neighbour(int(np.searchsorted(column, column[idx])), idx + 1)
+        assert first is not None
+        idx = first
+    else:
+        coords = fig._axis_coord(axis_id, column)
+        distances = np.abs(coords - target)
+        mask = np.isfinite(t.x.values) & np.isfinite(t.y.values) & np.isfinite(distances)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values)
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= t.x.values > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= t.y.values > 0
+        if not mask.any():
+            return None
+        idx = int(np.argmin(np.where(mask, distances, np.inf)))
+    return row_dict(fig, t, idx)
+
+
 def _json_scalar(value: Any) -> Any:
     """Return the small scalar values used by semantic events as JSON values."""
     item = getattr(value, "item", None)

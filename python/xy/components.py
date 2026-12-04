@@ -294,6 +294,8 @@ class Tooltip(Component):
     # New fields append after ``render``: Tooltip is public and positional
     # construction over the released field order must keep binding.
     labels: dict[str, str] = field(default_factory=dict)
+    # ``None`` means unset: the chart picks its kind's default (§7.3).
+    mode: Optional[str] = None
 
 
 @dataclass
@@ -3191,6 +3193,7 @@ def tooltip(
     title: Optional[str] = None,
     format: Optional[dict[str, str]] = None,
     labels: Optional[dict[str, str]] = None,
+    mode: Optional[str] = None,
     class_name: Optional[str] = None,
     style: Optional[dict[str, StyleValue]] = None,
 ) -> Tooltip:
@@ -3206,6 +3209,16 @@ def tooltip(
         labels: Display labels keyed by source field. Without ``fields``, they
             rename the matching default x/y/color/size rows. Formatting and
             title placeholders continue to use the source field names.
+        mode: How the pointer selects data (live client only). ``"nearest"``
+            shows the mark within 12 px of the pointer. ``"x"`` is a shared
+            axis tooltip: only the pointer's horizontal position matters, it
+            snaps to the nearest x value, and every series' point at that x
+            is listed together with a cursor line — the vertical position is
+            ignored, so the whole plot height is the hit target. ``"y"`` does
+            the same along the y axis. Unset, ``line_chart`` and
+            ``area_chart`` use ``"x"`` (Plotly's ``"x unified"``) unless the
+            tooltip has a custom ``render`` or the chart is polar; every other
+            chart uses ``"nearest"``. An explicit mode always wins.
         class_name: DOM class name applied to the tooltip.
         style: Tooltip style overrides.
     """
@@ -3216,6 +3229,7 @@ def tooltip(
         title=_optional_string(title, "tooltip title"),
         format=_string_dict(format, "tooltip format"),
         labels=_string_dict(labels, "tooltip labels"),
+        mode=_tooltip_mode(mode),
         class_name=_optional_string(class_name, "tooltip class_name"),
         style=_style_dict(style, "tooltip style"),
         render=render,
@@ -4087,12 +4101,17 @@ class Chart(Component):
                 title=node.title,
                 format=node.format,
                 labels=node.labels,
+                mode=_default_tooltip_mode(self.kind, node, self.coords),
                 class_name=node.class_name,
                 style=node.style,
             )
             _apply_chrome_node(fig, "tooltip", node.class_name, node.style)
             fig.show_tooltip = node.show
             fig.tooltip = _tooltip_spec(node, tooltip_aliases, tooltip_sources)
+        elif (default_mode := _default_tooltip_mode(self.kind, None, self.coords)) != "nearest":
+            # No tooltip child: ship only the mode, so the readout is the
+            # same default one a chart without a tooltip child always had.
+            fig.tooltip = {"mode": default_mode}
         if colorbars:
             node = colorbars[-1]
             # ``Colorbar`` is a public dataclass as well as the return type of
@@ -5238,12 +5257,49 @@ def _apply_chrome_node(
         fig.chrome_styles[slot] = {**fig.chrome_styles.get(slot, {}), **style}
 
 
+_TOOLTIP_MODES = ("nearest", "x", "y")
+#: Chart kinds whose unset tooltip ``mode`` is ``"x"``: their series share x
+#: positions, so one readout per x is the useful hover, as in Plotly's
+#: ``"x unified"`` (interaction spec §7.3). Every other kind uses ``"nearest"``.
+_SHARED_X_TOOLTIP_KINDS = frozenset({"line_chart", "area_chart"})
+
+
+def _default_tooltip_mode(kind: str, node: Optional[Tooltip], coords: Any = None) -> str:
+    """The tooltip mode a chart uses: the authored one, else its kind's default.
+
+    A custom ``render`` is written for one hovered row, so it keeps
+    ``"nearest"`` unless the mode is set explicitly. A polar chart has no band
+    axis (the client falls back to nearest), so it does not get the default.
+    """
+    if node is not None and node.mode is not None:
+        return node.mode
+    if (
+        kind in _SHARED_X_TOOLTIP_KINDS
+        and coords != "polar"
+        and (node is None or node.render is None)
+    ):
+        return "x"
+    return "nearest"
+
+
+def _tooltip_mode(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in _TOOLTIP_MODES:
+        raise ValueError(f"tooltip mode must be one of {list(_TOOLTIP_MODES)}, got {value!r}")
+    return value
+
+
 def _tooltip_spec(
     node: Tooltip,
     aliases: dict[str, str],
     sources: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     spec: dict[str, Any] = {}
+    if node.mode not in (None, "nearest"):
+        # Default-on/opt-in only on the wire, so existing specs stay
+        # byte-identical.
+        spec["mode"] = node.mode
     if node.fields:
         spec["fields"] = list(node.fields)
     if node.title is not None:

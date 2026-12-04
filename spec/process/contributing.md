@@ -59,6 +59,15 @@ toolchain with `cargo`, `rustc`, and clippy for native-core checks. If clippy is
 missing, run `rustup component add clippy`. If you are only touching docs or
 pure Python shell code, `make check` is the fast non-JS/non-Rust gate.
 
+Browser probe documents are served over loopback HTTP by
+`tests/browser_probe_runner.mjs`, so the probes also run under managed Chromium
+that prohibits `file://` navigation. The runner exposes the supplied test
+document and direct sibling fixtures (for relative module imports), and closes
+its temporary server after the probe. Browser launch and navigation each have
+15-second limits; the in-page result wait has a separate 20-second limit.
+The Python harness allows 75 seconds for the whole process, including DOM
+capture and cleanup. These are timeout ceilings, not measured sweep timings.
+
 When canonical API prose or examples change, run the focused docs gate:
 
 ```bash

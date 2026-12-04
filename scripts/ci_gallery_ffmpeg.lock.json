@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "platform": "ubuntu-24.04-amd64",
+  "snapshot": "20261027T160000Z",
   "source": "Ubuntu noble, noble-updates and noble-security; authenticated with ubuntu-archive-keyring",
   "packages": [
     {
@@ -482,12 +483,12 @@
     },
     {
       "name": "libsndfile1",
-      "version": "1.2.2-1ubuntu5.24.04.1",
+      "version": "1.2.2-1ubuntu5.24.04.2",
       "architecture": "amd64",
-      "filename": "libsndfile1_1.2.2-1ubuntu5.24.04.1_amd64.deb",
-      "size": 208508,
-      "sha512": "bb7c12ccd300164a3209684c1f445212dfd948289f711e0de12a8ff6bc8dc1e3a7d9bf334c304bcedef5bbbbf4e805ae9b185ef4f5f360f033e8d0ecf0e438f1",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libsndfile/libsndfile1_1.2.2-1ubuntu5.24.04.1_amd64.deb"
+      "filename": "libsndfile1_1.2.2-1ubuntu5.24.04.2_amd64.deb",
+      "size": 208902,
+      "sha512": "9742586b828145d69b7fb44ba352b34e939d2046009fbb2304aa565a0844684dc99b19fcb5a5ac725c9eb3ed9b328789bf1b0ccda8b9563e8af702a72652d2ce",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libsndfile/libsndfile1_1.2.2-1ubuntu5.24.04.2_amd64.deb"
     },
     {
       "name": "libsndio7.0",
@@ -518,12 +519,12 @@
     },
     {
       "name": "libspeex1",
-      "version": "1.2.1-2ubuntu2.24.04.1",
+      "version": "1.2.1-2ubuntu2.24.04.2",
       "architecture": "amd64",
-      "filename": "libspeex1_1.2.1-2ubuntu2.24.04.1_amd64.deb",
-      "size": 59578,
-      "sha512": "2efb482699542fc14b5049bac929c64c303c8b9455d5de1603ba24e266b7352afb3f31034c20337c9a7891f5779d43a8e1367b1edca62089fe40a04ebb9e540f",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/speex/libspeex1_1.2.1-2ubuntu2.24.04.1_amd64.deb"
+      "filename": "libspeex1_1.2.1-2ubuntu2.24.04.2_amd64.deb",
+      "size": 59756,
+      "sha512": "e220ff23d4bcf6988b83d29026a5beb7b8b03ba2bc68cba6f72cd27db569b46697ced93b893db5e78d9638fc6413eb5b2a29d2341d3d061eadbc35fae01059d7",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/s/speex/libspeex1_1.2.1-2ubuntu2.24.04.2_amd64.deb"
     },
     {
       "name": "libsphinxbase3t64",
@@ -554,12 +555,12 @@
     },
     {
       "name": "libssh-gcrypt-4",
-      "version": "0.10.6-2ubuntu0.5",
+      "version": "0.10.6-2ubuntu0.6",
       "architecture": "amd64",
-      "filename": "libssh-gcrypt-4_0.10.6-2ubuntu0.5_amd64.deb",
-      "size": 225808,
-      "sha512": "463d339e2f6df75b37d6ee8a81ae55cf3188caa00e35f0fb95646c5a1415590a92ed0e37800496262fbb7072be18db24a857895cc7a853f1acd830481fd2d965",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libssh/libssh-gcrypt-4_0.10.6-2ubuntu0.5_amd64.deb"
+      "filename": "libssh-gcrypt-4_0.10.6-2ubuntu0.6_amd64.deb",
+      "size": 226508,
+      "sha512": "c0115cb05af429e12e8715de95278a8ed52761178f3ed20938dd3f6d47d0c49634b804c8587387409fce1c2e322ab03cc831b8d9f3b9a933313bcd57b5f7e4f9",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/libs/libssh/libssh-gcrypt-4_0.10.6-2ubuntu0.6_amd64.deb"
     },
     {
       "name": "libsvtav1enc1d1",

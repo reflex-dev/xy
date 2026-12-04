@@ -63,8 +63,8 @@ state, wrong for data buffers. The integration splits every chart into:
 
 Sharing the connection is the point, not an economy: the data plane inherits
 the app connection's lifecycle (connect/reconnect/visibility handling that
-Reflex's frontend already implements), its origin/CORS posture, its query
-`?token=` identity, and any future connection-level auth — for free, forever,
+Reflex's frontend already implements), its origin/CORS posture, its client
+token identity, and any future connection-level auth — for free, forever,
 because it *is* the same connection. Operationally, anything that can proxy
 the Reflex app can serve charts; there is no second route to forward, no
 per-request HTTP overhead, no SSE keep-alive tuning.
@@ -389,8 +389,8 @@ subscribe again rather than send requests dropped as stale.
 
 ### 3.3 Access control
 
-The connection's `?token=` (the Reflex client token) is resolved by Reflex
-and read off the channel session when it opens. A state token embeds the client token it was minted for,
+The connection's Reflex client token is resolved by Reflex and read off the
+channel session when it opens. A state token embeds the client token it was minted for,
 and `sub`/`msg` refuse a figure whose embedded client token differs from the
 connection's (`err: figure belongs to another session`). Tokens carry
 nothing their own client doesn't already know.
@@ -400,8 +400,10 @@ promised, and the data plane inherits them without code of its own. Outside
 `REFLEX_SESSION_TOKEN_MODE=off`, the transport binds every socket to a browser
 session (the HttpOnly cookie from `POST /_reflex/session`, or one it issues on
 connect). A fresh tab presents no client token and is handed a session-bound
-`<nonce>.<signature>` token by `new_token` before the handshake, which is why
-the token grammar admits that 65-character dotted form (`tokens.py`). Under
+`<nonce>.<signature>` token by `new_token` before the handshake. The token
+grammar treats the client token as opaque (1–256 characters, with no `|` or
+whitespace, `tokens.py`), so that 65-character dotted form and the UUIDs of
+Reflex before session binding both work. Under
 `enforce`, Reflex's default, a token the session does not own is replaced the
 same way, so the client token a channel session carries is always one its
 socket's session owns, and the affinity check extends that to every

@@ -232,10 +232,10 @@ class XYChannel(rx.channels.Channel):
         """Record the session and the Reflex client token it carries.
 
         The websocket is shared with Reflex's own event plane, so Reflex has
-        already resolved the connection's `?token=`. It treats that as a bearer
-        session identifier (its TokenManager links rather than authenticates
-        it); connection-level origin/auth policy is inherited from the shared
-        connection.
+        already resolved the connection's client token. It treats that as a
+        bearer session identifier (its TokenManager links rather than
+        authenticates it); connection-level origin/auth policy is inherited
+        from the shared connection.
         """
         self._sessions_by_sid[session.sid] = session
         session.data["client_token"] = session.client_token

@@ -89,8 +89,10 @@ are enforced by
 `tests/test_ci_scope.py::test_wheel_repair_installs_and_executes_the_pinned_auditwheel`.
 Updating the toolchain requires updating the workflow inputs, verifier contract, tests
 and this table together, then exercising the hosted gates. These controls cover
-CI/CodSpeed bootstrapping; hosted OS images and dependency-range installation
-smokes retain their existing update/support-range contracts.
+CI/CodSpeed bootstrapping. The CodSpeed benchmark job uses the GitHub-hosted
+`ubuntu-24.04` image because the CodSpeed runner does not yet support Ubuntu
+26.04. Other hosted OS images and dependency-range installation smokes retain
+their existing update/support-range contracts.
 
 The runtime selection runs four independent blocking jobs:
 
@@ -180,9 +182,11 @@ Unexpected files, missing packages, symlinks and digest mismatches fail before
 privileged installation. The source checkout contains no downloaded packages.
 
 Download socket waits are bounded at 20 seconds, with a 40-second transfer budget
-checked between reads and one fallback between the two official Ubuntu servers,
-including for truncated or corrupt responses. Redirect destinations must remain
-on those Ubuntu HTTPS hosts. The producer's download step has a five-minute bound and its whole job ten minutes;
+checked between reads. Downloads use only the dated
+`snapshot.ubuntu.com/ubuntu/<snapshot>/pool/` archive recorded in the lock, retrying
+once for network errors or truncated or corrupt responses. The snapshot preserves superseded packages
+removed from the live pools; versions, sizes and SHA-512 digests remain unchanged.
+Redirect destinations must remain on these three Ubuntu HTTPS hosts. The producer's download step has a five-minute bound and its whole job ten minutes;
 consumer restoration is bounded at five minutes. Producer failure is required by
 `CI result`, and the shards depend on it rather than installing independently.
 The separate extended TeX/GTK environment retains its existing package contract.
@@ -199,7 +203,15 @@ python3 scripts/ci_gallery_dependencies.py verify --directory "$gallery_cold"
 ```
 
 The refresh command isolates its APT indexes and never installs packages or
-modifies host APT configuration. It refreshes the reviewed package-name set, not
+modifies host APT configuration. It records a UTC snapshot timestamp before
+resolving the indexes. Confirm the snapshot serves every refreshed pin before
+committing (snapshot publication can lag the live indexes); update the timestamp
+to a snapshot containing the reviewed versions if needed. The initial snapshot is
+2026-10-27, when the existing lock was created. This fixes the missing
+`libsndfile1_1.2.2-1ubuntu5.24.04.1_amd64.deb` seen in
+[run 47212266165](https://github.com/reflex-dev/xy/actions/runs/47212266165)
+without replacing any reviewed package bytes.
+It refreshes the reviewed package-name set, not
 a newly resolved dependency closure. Treat its output as provisional: before
 committing a refreshed lock, review version/digest and dependency changes and run
 the network-disabled installation and encoding probe below. If dependencies have
