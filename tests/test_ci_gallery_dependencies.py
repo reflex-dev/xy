@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from http.client import IncompleteRead
 
 import pytest
 from scripts import ci_gallery_dependencies as deps
@@ -24,7 +25,14 @@ def bundle(tmp_path):
     }
     lock = tmp_path / "lock.json"
     lock.write_text(
-        json.dumps({"schema_version": 1, "platform": "ubuntu-24.04-amd64", "packages": [package]})
+        json.dumps(
+            {
+                "schema_version": 1,
+                "platform": "ubuntu-24.04-amd64",
+                "snapshot": "20261027T000000Z",
+                "packages": [package],
+            }
+        )
     )
     directory = tmp_path / "bundle"
     directory.mkdir()
@@ -55,7 +63,7 @@ def test_cold_download_is_reused_without_another_request(bundle, monkeypatch):
     monkeypatch.setattr(deps, "urlopen", fetch)
     deps.download(directory, deps.load_lock(lock))
     deps.download(directory, deps.load_lock(lock))
-    assert requests == [(package["url"], 20)]
+    assert requests == [(deps.load_lock(lock)[0][deps.SNAPSHOT_URL], 20)]
     assert (directory / package["filename"]).stat().st_mode & 0o777 == 0o644
 
 
@@ -134,7 +142,7 @@ def test_refresh_fails_closed_on_incomplete_or_untrusted_indexes(bundle, monkeyp
 
 
 @pytest.mark.parametrize("first_response", [b"short", b"x" * len(b"pinned Ubuntu package")])
-def test_download_retries_unverified_response_on_alternate(bundle, monkeypatch, first_response):
+def test_download_retries_unverified_snapshot_response(bundle, monkeypatch, first_response):
     lock, directory, package = bundle
     path = directory / package["filename"]
     data = path.read_bytes()
@@ -152,7 +160,7 @@ def test_download_retries_unverified_response_on_alternate(bundle, monkeypatch, 
     monkeypatch.setattr(deps, "urlopen", fetch)
     deps.download(directory, deps.load_lock(lock))
     assert len(requests) == 2
-    assert requests[1].startswith("https://security.ubuntu.com/")
+    assert requests == [deps.load_lock(lock)[0][deps.SNAPSHOT_URL]] * 2
     assert path.read_bytes() == data
     assert [p.name for p in directory.iterdir()] == [package["filename"]]
 
@@ -171,3 +179,78 @@ def test_download_rejects_redirect_outside_official_hosts(bundle, monkeypatch):
     with pytest.raises((ValueError, RuntimeError)):
         deps.download(directory, deps.load_lock(lock))
     assert list(directory.iterdir()) == []
+
+
+@pytest.mark.parametrize("corrupt_snapshot", [False, True])
+def test_download_uses_only_dated_snapshot_and_verifies_bytes(
+    bundle, monkeypatch, corrupt_snapshot
+):
+    lock, directory, package = bundle
+    path = directory / package["filename"]
+    data = path.read_bytes()
+    path.unlink()
+    requests = []
+    snapshot_url = (
+        "https://snapshot.ubuntu.com/ubuntu/20261027T000000Z/pool/universe/f/ffmpeg/test.deb"
+    )
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return snapshot_url
+
+    def fetch(url, *, timeout):
+        requests.append(url)
+        return Response(b"x" * len(data) if corrupt_snapshot else data)
+
+    monkeypatch.setattr(deps, "urlopen", fetch)
+    if corrupt_snapshot:
+        with pytest.raises(RuntimeError):
+            deps.download(directory, deps.load_lock(lock))
+        assert list(directory.iterdir()) == []
+    else:
+        deps.download(directory, deps.load_lock(lock))
+        assert path.read_bytes() == data
+    assert requests == [snapshot_url] * (2 if corrupt_snapshot else 1)
+
+
+@pytest.mark.parametrize("snapshot", [None, 123, [], {}, "latest", "20261327T000000Z", "../escape"])
+def test_lock_rejects_missing_or_invalid_snapshot(bundle, snapshot):
+    lock, _, _ = bundle
+    data = json.loads(lock.read_text())
+    if snapshot is None:
+        del data["snapshot"]
+    else:
+        data["snapshot"] = snapshot
+    lock.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        deps.load_lock(lock)
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), IncompleteRead(b"short", 20)])
+def test_download_retries_interrupted_body_without_promoting_partial(bundle, monkeypatch, error):
+    lock, directory, package = bundle
+    path = directory / package["filename"]
+    data = path.read_bytes()
+    path.unlink()
+    requests = []
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return requests[-1]
+
+        def read1(self, size):
+            if len(requests) == 1:
+                if self.tell() == 0:
+                    return super().read1(3)
+                raise error
+            return super().read1(size)
+
+    def fetch(url, *, timeout):
+        requests.append(url)
+        return Response(data)
+
+    monkeypatch.setattr(deps, "urlopen", fetch)
+    deps.download(directory, deps.load_lock(lock))
+    assert requests == [deps.load_lock(lock)[0][deps.SNAPSHOT_URL]] * 2
+    assert path.read_bytes() == data
+    assert [p.name for p in directory.iterdir()] == [package["filename"]]
