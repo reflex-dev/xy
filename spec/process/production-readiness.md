@@ -206,11 +206,14 @@ The refresh command isolates its APT indexes and never installs packages or
 modifies host APT configuration. It records a UTC snapshot timestamp before
 resolving the indexes. Confirm the snapshot serves every refreshed pin before
 committing (snapshot publication can lag the live indexes); update the timestamp
-to a snapshot containing the reviewed versions if needed. The initial snapshot is
-2026-10-27, when the existing lock was created. This fixes the missing
+to a snapshot containing the reviewed versions if needed. The initial snapshot was
+2026-10-27, when the lock was first created (fixing the missing
 `libsndfile1_1.2.2-1ubuntu5.24.04.1_amd64.deb` seen in
 [run 47212266165](https://github.com/reflex-dev/xy/actions/runs/47212266165)
-without replacing any reviewed package bytes.
+without replacing reviewed package bytes). PR #509 (commit `9b5adb72`) later
+refreshed `libsndfile1`, `libspeex1` and `libssh-gcrypt-4` to Ubuntu security
+releases published after that snapshot, so the snapshot moved to
+`20261204T000000Z`, which serves all 87 pinned packages.
 It refreshes the reviewed package-name set, not
 a newly resolved dependency closure. Treat its output as provisional: before
 committing a refreshed lock, review version/digest and dependency changes and run
