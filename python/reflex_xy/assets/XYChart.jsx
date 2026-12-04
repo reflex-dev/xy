@@ -11,9 +11,9 @@
 // manager options match, so `xySocket()` below constructs its `/_xy`
 // namespace socket with the options Reflex's own `connect()` uses
 // (`$/utils/state`). Whichever side runs first creates the shared manager,
-// but only Reflex opens it; the chart namespace joins once it is open. One
-// TCP connection carries app state and chart data — same lifecycle, same auth
-// surface, same proxy config.
+// but on Reflex 0.10+ only Reflex opens it; the chart namespace joins once it
+// is open. One TCP connection carries app state and chart data — same
+// lifecycle, same auth surface, same proxy config.
 //
 // Live data protocol (namespace.py):
 //   out:  sub {fig, px, mid, token} | unsub {fig, mid} | msg {fig, v?, mid, m}
@@ -101,12 +101,14 @@ function xySocket() {
   // The app plane opens the shared transport after its session handshake;
   // connecting here first would open it early. Join once it is open: after
   // that, the namespace reconnects with every reopen of the manager.
+  // The app plane can also close the manager inside an `open` dispatch:
+  // Reflex disconnects while it encodes an oversized hydrate. Then wait again.
   const manager = sharedSocket.io;
   const join = () => {
-    if (!sharedSocket.active) sharedSocket.connect();
+    if (manager._readyState !== "open") manager.once("open", join);
+    else if (!sharedSocket.active) sharedSocket.connect();
   };
-  if (manager._readyState === "open") join();
-  else manager.once("open", join);
+  join();
   return sharedSocket;
 }
 

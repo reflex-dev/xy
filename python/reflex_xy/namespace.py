@@ -15,7 +15,9 @@ no base64 (§29) — and no custom length-prefix framing needed, because the
 socket.io protocol already delimits attachments.
 
 Events, client -> server:
-    sub     {fig, px?, mid?} subscribe; joins the figure room, replies `payload`
+    sub     {fig, px?, mid?, token?}  subscribe; joins the figure room, replies
+                         `payload`; `token` replaces the connection's client
+                         token (session-backed Reflex issues it late)
     unsub   {fig}         leave the figure room
     msg     {fig, v?, mid?, m}  one channel.handle_message dispatch, reply `msg`
 

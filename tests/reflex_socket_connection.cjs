@@ -95,31 +95,35 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
 }
 
 // The app sockets of the Reflex releases xy supports. 0.9 auto-connects and
-// reads the token from the query. Later releases attach a CONNECT auth payload
-// (token + boot event) before connecting; the next release attaches it only
-// after an async session handshake, and reads the token from it alone.
+// sends no CONNECT auth. 0.10 and 0.11 attach the boot event as CONNECT auth.
+// Both read the token from the query and rewrite it on reconnect. The next
+// release attaches token + boot event only after an async session handshake,
+// and reads the token from that payload alone.
 const REFLEX_APPS = {
   "reflex-0.9": {
     version: "0.9.8",
     options: { query: { token: "session-token" }, autoConnect: true },
-    url: () => "/_event/?token=session-token&EIO=4&transport=websocket",
+    bootAuth: null,
+    queryOnReconnect: true,
   },
   "reflex-0.11": {
     version: "0.11.0",
     options: { query: { token: "session-token" } },
+    bootAuth: () => ({ event: "hydrate" }),
     authDelay: 0,
-    url: () => "/_event/?token=session-token&EIO=4&transport=websocket",
+    queryOnReconnect: true,
   },
   "reflex-next": {
     version: "0.11.1",
     options: { withCredentials: true },
+    bootAuth: (token) => ({ token, event: "hydrate" }),
     authDelay: 30,
-    // A chart that creates the manager still sets the 0.11 query.
-    url: (order) => order === "xy-first"
-      ? "/_event/?token=session-token&EIO=4&transport=websocket"
-      : "/_event/?EIO=4&transport=websocket",
+    queryOnReconnect: false,
   },
 };
+const transportUrl = (token) => token === null
+  ? "/_event/?EIO=4&transport=websocket"
+  : `/_event/?token=${token}&EIO=4&transport=websocket`;
 
 for (const [reflex, model] of Object.entries(REFLEX_APPS)) {
   for (const order of ["warm-manager", "open-warm-manager", "xy-first"]) {
@@ -169,17 +173,20 @@ for (const [reflex, model] of Object.entries(REFLEX_APPS)) {
         autoUnref: false, autoConnect: false, reconnection: false, ...model.options,
       });
       // Reflex's connect(): attach the boot auth (after the session handshake,
-      // on the next release), then connect. Reflex 0.9 sends no auth.
-      const sendsAuth = model.authDelay !== undefined;
-      const connectApp = async () => {
-        if (!sendsAuth) {
-          app.connect();
-          return;
+      // on the next release), then connect.
+      const sendsAuth = model.bootAuth !== null;
+      const connectApp = async ({ reconnect = false } = {}) => {
+        if (reconnect && model.queryOnReconnect) app.io.opts.query = { token };
+        if (sendsAuth) {
+          await delay(model.authDelay);
+          app.auth = (callback) => callback(model.bootAuth(token));
         }
-        await delay(model.authDelay);
-        app.auth = (callback) => callback({ token, event: "hydrate" });
         app.connect();
       };
+      // The manager's creator sets the first query: Reflex 0.11 and earlier,
+      // or the chart, which keeps that query until xy drops it.
+      const firstQuery = model.options.query || order === "xy-first" ? "session-token" : null;
+      const bootAuths = (...tokens) => tokens.map((t) => (sendsAuth ? model.bootAuth(t) : {}));
       try {
         if (order !== "xy-first") {
           app = makeApp();
@@ -199,8 +206,8 @@ for (const [reflex, model] of Object.entries(REFLEX_APPS)) {
         if (!app.active) await connectApp();
         await until(() => loaded.renders.length === 1 && app.connected, "live chart payload dispatched");
         assert.equal(socket.io, app.io, "both namespaces must use the same manager");
-        assert.deepEqual(transportUrls, [model.url(order)]);
-        assert.deepEqual(appConnects, [sendsAuth ? { token: "session-token", event: "hydrate" } : {}],
+        assert.deepEqual(transportUrls, [transportUrl(firstQuery)]);
+        assert.deepEqual(appConnects, bootAuths("session-token"),
           "Reflex connects once, with its own auth payload");
         assert.equal(namespaceConnections, 1, "one namespace CONNECT per transport");
         assert.deepEqual([...loaded.renders[0].buffers], [0, 0, 128, 63, 0, 0, 0, 64]);
@@ -225,11 +232,14 @@ for (const [reflex, model] of Object.entries(REFLEX_APPS)) {
         assert.equal(app.io._readyState, "closed");
         assert.equal(connections, 1);
         token = "dc29f25269fc59b70e81af069d92ad87.57089f66c95b7a0c050ea9b9b5216e7b";
-        await connectApp();
+        await connectApp({ reconnect: true });
         await until(() => loaded.renders.length === 5, "all mounts resubscribe after app reconnect");
         assert.deepEqual(connectTokens, ["session-token", token], "reconnect sends the current token");
-        assert.deepEqual(appConnects.map((auth) => auth.token),
-          sendsAuth ? ["session-token", token] : [undefined, undefined]);
+        assert.deepEqual(appConnects, bootAuths("session-token", token));
+        assert.deepEqual(transportUrls, [
+          transportUrl(firstQuery),
+          transportUrl(model.queryOnReconnect ? token : firstQuery),
+        ]);
         assert.equal(connections, 2);
         assert.equal(namespaceConnections, 2);
         assert.equal(subs.length, 5);
@@ -353,6 +363,41 @@ test("a client token issued after the namespace connected rides each subscriptio
     assert.equal(connections, 1, "the shared transport stayed open");
     assert.equal(app.connected, true, "the app namespace is unaffected");
     assert.deepEqual([...loaded.windows.__xy_views.keys()].sort(), ["inline", "state"]);
+  } finally {
+    mounts.forEach((cleanup) => cleanup());
+    loaded.getSocket()?.disconnect();
+    app.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a chart never reopens a transport the app closed while it opened", async () => {
+  const http = createServer();
+  const server = new Server(http, { path: "/_event", transports: ["websocket"] });
+  server.of("/_event");
+  server.of("/_xy");
+  let connections = 0;
+  server.engine.on("connection", () => connections++);
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const loaded = loadWrapper(`${origin}/_event`, () => "session-token", "0.11.1");
+  const app = io(`${origin}/_event`, {
+    path: "/_event", transports: ["websocket"], protocols: ["test"],
+    autoUnref: false, autoConnect: false, withCredentials: true, reconnection: false,
+  });
+  const mounts = [];
+  try {
+    // Reflex refuses an oversized hydrate while it encodes its CONNECT, inside
+    // the manager's `open` dispatch, by disconnecting its socket. With no other
+    // namespace active, socket.io closes the manager.
+    app.auth = () => app.disconnect();
+    app.connect();
+    mounts.push(loaded.mount("inline", { figure: { token: "inline-figure" } }));
+    await until(() => connections >= 1, "the app opened the transport");
+    await delay(100);
+    assert.equal(app.io._readyState, "closed", "the app closed the manager");
+    assert.equal(loaded.getSocket().connected, false);
+    assert.equal(connections, 1, "the chart did not reopen the transport");
   } finally {
     mounts.forEach((cleanup) => cleanup());
     loaded.getSocket()?.disconnect();
