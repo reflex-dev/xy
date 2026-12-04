@@ -38,6 +38,9 @@ from reflex_xy.tokens import build_data_token, build_plan_token, build_state_tok
 
 CLIENT_TOKEN = "11111111-2222-4333-8444-555566667777"
 OTHER_TOKEN = "99999999-8888-4777-8666-555544443333"
+# Session-backed Reflex binds the client token to the browser session:
+# a 32-hex nonce, a dot, a 32-hex tag.
+SIGNED_TOKEN = "dc29f25269fc59b70e81af069d92ad87.57089f66c95b7a0c050ea9b9b5216e7b"
 
 
 def make_figure(n: int = 64):
@@ -83,14 +86,23 @@ async def data_plane_server(rebuild=None):
         await task
 
 
-async def connect_client(base_url: str, client_token: str = CLIENT_TOKEN):
-    """Connect the way XYChart.jsx does: /_xy namespace, token in the query."""
+async def connect_client(
+    base_url: str, client_token: str = CLIENT_TOKEN, *, url_token: str | None = None
+):
+    """Connect the way XYChart.jsx does: /_xy namespace on the app's transport.
+
+    By default the token goes only in the URL, as a wrapper that predates the
+    auth payload presents it. When ``url_token`` is given, the URL carries that
+    one instead and ``client_token`` rides in the namespace's CONNECT auth
+    payload, as the wrapper sends the tab's current token.
+    """
     client = socketio.AsyncClient(reconnection=False)
     await client.connect(
-        f"{base_url}?token={client_token}",
+        f"{base_url}?token={client_token if url_token is None else url_token}",
         socketio_path="/_event",
         namespaces=["/_xy"],
         transports=["websocket"],
+        auth=None if url_token is None else {"token": client_token},
     )
     return client
 
@@ -577,9 +589,21 @@ def test_reply_from_replaced_generation_is_dropped(_fresh_registry, monkeypatch)
     run(main())
 
 
-def test_state_token_affinity_enforced(_fresh_registry):
+@pytest.mark.parametrize(
+    ("owner_token", "url_token"),
+    [
+        # Reflex before session binding: the tab's UUID token is in the URL.
+        (CLIENT_TOKEN, None),
+        # Session-backed Reflex: a fresh tab's URL token is blank, and the
+        # server replaces it with a session-bound one after connecting.
+        (SIGNED_TOKEN, ""),
+        # A saved UUID token, which the server replaces the same way.
+        (SIGNED_TOKEN, CLIENT_TOKEN),
+    ],
+)
+def test_state_token_affinity_enforced(_fresh_registry, owner_token, url_token):
     async def main():
-        state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
+        state_token = build_state_token(owner_token, "root.some_state", "chart")
         registry.publish(state_token, make_figure(8), broadcast=False)
         async with data_plane_server() as (url, _):
             # A connection carrying a DIFFERENT reflex client token must not
@@ -588,9 +612,9 @@ def test_state_token_affinity_enforced(_fresh_registry):
             thief_collector = Collector(thief)
             await thief.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
             err = await thief_collector.next(thief_collector.errors)
-            assert "another session" in err["error"]
+            assert err == {"fig": state_token, "error": "figure belongs to another session"}
 
-            owner = await connect_client(url, client_token=CLIENT_TOKEN)
+            owner = await connect_client(url, client_token=owner_token, url_token=url_token)
             owner_collector = Collector(owner)
             await owner.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
             payload = await owner_collector.next(owner_collector.payloads)
