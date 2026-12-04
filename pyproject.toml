@@ -44,7 +44,7 @@ matplotlib = [
 # with the real floor the moment channels are released (see the design doc's
 # Status note).
 reflex = [
-    "reflex @ git+https://github.com/benedikt-bartscher/reflex.git@bf2ca6ba70d9f0a95fe760e005334b2ea7704ad1",
+    "reflex @ git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea",
 ]
 
 [project.urls]

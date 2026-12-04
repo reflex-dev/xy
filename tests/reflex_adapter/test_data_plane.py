@@ -126,7 +126,7 @@ class PlaneClient:
         self._session = session
         self._ws = ws
         # The client token the backend linked this socket to: the one the
-        # query string presented, unless the backend announced another with
+        # connect frame presented, unless the backend announced another with
         # `new_token` before the handshake, as it does for a token-less tab.
         self.token = client_token
         self.connected = True
@@ -191,8 +191,9 @@ class PlaneClient:
 
     async def open_session(self, connect_event: str = "_connect") -> None:
         # The backend opens a session only for a socket whose first frame is
-        # `_connect`, as websocket.js sends on open; it carries no boot event.
-        await self._ws.send_str(json.dumps([connect_event, {}]))
+        # `_connect`, as websocket.js sends on open. It carries the client
+        # token in its auth payload, and no boot event.
+        await self._ws.send_str(json.dumps([connect_event, {"token": self.token}]))
         await self._await_setup(self._handshaken, "the handshake")
 
     async def open_plane(self) -> None:
@@ -253,7 +254,7 @@ class PlaneClient:
 async def connect_client(
     base_url: str, client_token: str = CLIENT_TOKEN, *, connect_event: str = "_connect"
 ) -> PlaneClient:
-    """Connect the way XYChart.jsx does: the app socket, token in the query.
+    """Connect the way XYChart.jsx does: the app socket, token in the connect frame.
 
     A client that cannot finish setup is closed, session included, before the
     failure propagates. `connect_event` replaces the frame that opens the
@@ -262,9 +263,7 @@ async def connect_client(
     session = aiohttp.ClientSession()
     client: Optional[PlaneClient] = None
     try:
-        ws = await session.ws_connect(
-            f"{base_url.replace('http', 'ws')}/_event?token={client_token}"
-        )
+        ws = await session.ws_connect(f"{base_url.replace('http', 'ws')}/_event")
         client = PlaneClient(session, ws, client_token)
         await client.open_session(connect_event)
         await client.open_plane()
@@ -1679,7 +1678,7 @@ def test_sub_after_ttl_rebuild_fans_existing_room_before_px_reply(_fresh_registr
 
 
 def test_a_second_tab_gets_its_own_client_token_and_no_affinity(_fresh_registry):
-    """Affinity is per tab, resolved by Reflex — not by the query string.
+    """Affinity is per tab, resolved by Reflex — not by the token a connection presents.
 
     Reflex mints a fresh client token when a connection presents one that is
     already live, so a figure minted for the first tab is another session's as
@@ -1692,7 +1691,7 @@ def test_a_second_tab_gets_its_own_client_token_and_no_affinity(_fresh_registry)
         registry.publish(state_token, make_figure(8), broadcast=False)
         async with data_plane_server() as (url, _):
             first = await connect_client(url)
-            second = await connect_client(url)  # same ?token=, new tab
+            second = await connect_client(url)  # same client token, new tab
             first_collector = Collector(first)
             second_collector = Collector(second)
 

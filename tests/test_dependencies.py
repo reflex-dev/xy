@@ -18,7 +18,7 @@ CORE_PACKAGE = ROOT / "python" / "xy"
 # assertion, and drop `test_docs_app_pins_the_same_reflex_commit`, when
 # channels are released.
 REFLEX_REQUIREMENT = (
-    "git+https://github.com/benedikt-bartscher/reflex.git@bf2ca6ba70d9f0a95fe760e005334b2ea7704ad1"
+    "git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea"
 )
 
 
