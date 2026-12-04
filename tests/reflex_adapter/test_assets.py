@@ -344,6 +344,8 @@ def test_wrapper_mirrors_reflex_connection_options():
         "protocols: [reflexEnvironment.version]",
         "query: { token: getToken() }",
         "autoUnref: false",
+        'autoConnect: reflexEnvironment.version.startsWith("0.9."),',
+        "withCredentials: true",
         "reconnection: false",
     ):
         assert needle in jsx, f"wrapper lost reflex connection option: {needle}"

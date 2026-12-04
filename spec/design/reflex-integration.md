@@ -68,13 +68,15 @@ from `xy.channel`) for HTTP/export hosts; the namespace does not use it.
   frames interleaved with other traffic) fits behind the same events without
   protocol change.
 - **Version coupling.** The wrapper mirrors Reflex's socket options
-  (`transports`, ws subprotocol, `?token=` query) so the manager cache
-  merges the connections. Those names are pinned by
+  (`transports`, ws subprotocol, `?token=` query, `withCredentials`,
+  `autoConnect`) so the manager cache merges the connections. Those names are pinned by
   `tests/reflex_adapter/test_assets.py` — a Reflex upgrade that renames
   them fails loudly in CI, not silently in prod.
 - **One engine.io connection per tab** stays the invariant. If a chart page
-  somehow loads without state enabled there is no socket at all — but
-  figure tokens come from state, so that page has no charts either.
+  somehow loads without state enabled there is no socket at all, and its
+  live charts wait: they join only a transport Reflex opened (§2). State
+  tokens need hydration anyway; only tokens fixed at compile time
+  (`reflex_xy.inline`) can mount before Reflex connects.
 
 ## 2. Transport: a second namespace on the app's socket
 
@@ -99,11 +101,15 @@ thread-safe fan-out from sync handlers) and runs the registry TTL sweep.
 `/_xy` with the *same* URL and options Reflex's `connect()` uses
 (`getBackendURL(env.EVENT)`, `path: endpoint.pathname`,
 `transports: [env.TRANSPORT]`, `protocols: [version]`,
-`query: {token: getToken()}`) — so whichever side connects first creates the
-manager and the other multiplexes onto it. One websocket in the browser's
-network tab, two namespaces inside it. React effect ordering means the chart
-often connects first; mirroring the options exactly is what makes that safe
-(the backend sees an identical connection either way).
+`query: {token: getToken()}`, `withCredentials: true`) — so whichever side
+runs first creates the manager and the other multiplexes onto it. One
+websocket in the browser's network tab, two namespaces inside it. React runs
+a child's effects before its parent's, so a chart whose token is known before
+hydration creates the manager first. The creator's options open the
+transport: Reflex 0.11 and earlier read the app's token from the `?token=`
+query, so the wrapper keeps it until xy's Reflex floor reads the token from
+the CONNECT auth payload alone (reflex-dev/reflex#8089). There it only
+repeats the token in the URL.
 
 The namespace's own CONNECT packet also carries
 `auth: (callback) => callback({token: getToken()})`, read on every
@@ -113,17 +119,25 @@ that (`new_token`, binding it to the browser session): a fresh tab opens the
 transport with a blank token. The auth payload is the identity §3.3 checks;
 the query string is only the fallback for a wrapper that predates it.
 
-The wrapper explicitly calls `connect()` on the newly created namespace if it
-is not already active, after installing its diagnostic listeners. It must not rely on the manager's
-`autoConnect`: Reflex 0.10 creates a warm manager with `autoConnect: false`,
-and namespace construction inherits that setting even after its transport is
-open. The public `active` guard avoids sending a second CONNECT while an older
-auto-connecting manager already has the namespace handshake in flight. It
-also preserves XY-first creation and does not change the manager options.
-The cached-socket path does not call `connect()` again, so mounting another
-chart during an app-managed disconnect cannot reopen the transport early.
+**Only Reflex opens the transport.** A manager's `autoConnect` makes every
+namespace constructed on it send its CONNECT at once. If the chart created an
+auto-connecting manager, Reflex 0.10+ would construct its socket and send its
+CONNECT before attaching the auth payload that carries its token and hydrate
+event: the app plane would arrive with an empty payload, and Reflex after
+#8089 would then issue a new client token and fresh state. So the wrapper
+creates the manager with `autoConnect: false` (Reflex 0.10+ does the same),
+except under Reflex 0.9, which never calls `connect()` and relies on it.
+The wrapper then joins without opening anything: it calls `connect()` on its
+namespace, if not already active, once the manager is open, at once when it
+already is, else on the manager's next `open` event. Reflex opens the
+transport after its session handshake, so the chart never opens it early with
+a stale session cookie. After the first join the namespace rides every reopen
+of the manager, and the cached-socket path never calls `connect()`, so a chart
+mounting during an app-managed disconnect cannot reopen the transport.
 `tests/test_reflex_socket_connection.py` exercises the shipped wrapper with
-real Socket.IO peers for both creation orders, warm/open/legacy managers,
+real Socket.IO peers modeling the Reflex 0.9, 0.11 and session-auth app
+sockets in every creation order. It pins the transport URL, a single app
+CONNECT with its own auth payload, the chart never opening the transport,
 binary payload dispatch, repeated mounts, cleanup, and app-owned reconnects.
 
 **Unmount releases the view.** Each mount registers its view in the

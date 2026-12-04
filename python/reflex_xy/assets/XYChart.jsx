@@ -10,8 +10,8 @@
 // socket.io multiplexing reuses the app's engine.io websocket when the
 // manager options match, so `xySocket()` below constructs its `/_xy`
 // namespace socket with exactly the options Reflex's own `connect()` uses
-// (`$/utils/state`). Whichever side runs first creates the shared manager;
-// the other rides it. One TCP connection carries app state and chart data —
+// (`$/utils/state`). Whichever side runs first creates the shared manager,
+// but only Reflex opens it; the chart namespace joins once it is open. One TCP connection carries app state and chart data —
 // same lifecycle, same auth surface, same proxy config.
 //
 // Live data protocol (namespace.py):
@@ -78,20 +78,34 @@ function xySocket() {
     transports: [env.TRANSPORT],
     protocols: [reflexEnvironment.version],
     autoUnref: false,
+    // When a chart mounts first, this call creates the shared manager, and a
+    // manager's autoConnect makes every later namespace on it connect as soon
+    // as it is constructed. Reflex's socket would then send its CONNECT before
+    // Reflex attaches the auth payload carrying its token and hydrate event.
+    // Reflex 0.9 attaches none and never calls connect() on its socket: it
+    // relies on autoConnect.
+    autoConnect: reflexEnvironment.version.startsWith("0.9."),
+    withCredentials: true,
+    // Reflex 0.11 and earlier read the app token from the query, which only
+    // the manager's creator sets. Later Reflex reads it from auth only.
     query: { token: getToken() },
-    // The query above is the shared transport's, fixed when it opened, and
-    // session-backed Reflex replaces a tab's token after that (`new_token`).
-    // Send the current token on every (re)connect of this namespace instead.
+    // The query is fixed when the transport opens, and session-backed Reflex
+    // replaces a tab's token after that (`new_token`). Send the current token
+    // on every (re)connect of this namespace instead.
     auth: (callback) => callback({ token: getToken() }),
     reconnection: false, // the app plane owns manager reconnects
   });
   sharedSocket.on("connect", () => dbg("xy namespace connected"));
   sharedSocket.on("connect_error", (e) => dbg("xy connect_error", String(e)));
-  // Reflex 0.10 pre-creates the shared manager with autoConnect: false.
-  // Activate this namespace explicitly; io() inherits the manager's setting
-  // even when the app plane has already opened its transport. An active
-  // legacy socket may already have its CONNECT packet in flight.
-  if (!sharedSocket.active) sharedSocket.connect();
+  // The app plane opens the shared transport after its session handshake;
+  // connecting here first would open it early. Join once it is open: after
+  // that, the namespace reconnects with every reopen of the manager.
+  const manager = sharedSocket.io;
+  const join = () => {
+    if (!sharedSocket.active) sharedSocket.connect();
+  };
+  if (manager._readyState === "open") join();
+  else manager.once("open", join);
   return sharedSocket;
 }
 

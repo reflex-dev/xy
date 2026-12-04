@@ -1,0 +1,1 @@
+`reflex_xy`: a chart that mounts before Reflex connects no longer opens the app's shared websocket itself, so Reflex's connection always carries its own client token and hydrate event. Previously the tab could lose its initial hydrate event, and with Reflex's upcoming session-token release it would also get a new client token and lose its state.
