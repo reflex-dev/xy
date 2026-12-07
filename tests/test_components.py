@@ -1802,6 +1802,73 @@ def test_component_axis_tick_layout_controls_emit_to_payload():
         xy.y_axis(tick_label_min_gap=-1)
 
 
+@pytest.mark.parametrize(("axis_fn", "axis_name"), [(xy.x_axis, "x_axis"), (xy.y_axis, "y_axis")])
+@pytest.mark.parametrize("param_name", ["tick_values", "minor_tick_values"])
+@pytest.mark.parametrize(
+    ("bad_values", "expected_index"),
+    [
+        ([True], "[0]"),
+        ([0.0, False], "[1]"),
+        ([np.bool_(True)], "[0]"),
+        (np.array([False, True]), "[0]"),
+        ([np.nan], "[0]"),
+        ([0.0, float("inf")], "[1]"),
+        ([float("-inf")], "[0]"),
+        (np.array([0.0, np.inf]), "[1]"),
+        (["not-a-number"], "[0]"),
+        ([0.0, "bad"], "[1]"),
+    ],
+)
+def test_component_axis_tick_values_reject_bool_nonfinite_and_invalid(
+    axis_fn, axis_name, param_name, bad_values, expected_index
+):
+    with pytest.raises(ValueError) as exc_info:
+        axis_fn(**{param_name: bad_values})
+    msg = str(exc_info.value)
+    assert axis_name in msg
+    assert param_name in msg
+    assert expected_index in msg
+
+
+@pytest.mark.parametrize(("axis_fn", "axis_name"), [(xy.x_axis, "x_axis"), (xy.y_axis, "y_axis")])
+@pytest.mark.parametrize("param_name", ["tick_values", "minor_tick_values"])
+@pytest.mark.parametrize("bad_container", ["123", b"123", {0: 1.0}, 1.0, np.array(1.0)])
+def test_component_axis_tick_values_reject_non_sequence_inputs(
+    axis_fn, axis_name, param_name, bad_container
+):
+    with pytest.raises(ValueError) as exc_info:
+        axis_fn(**{param_name: bad_container})
+    msg = str(exc_info.value)
+    assert axis_name in msg
+    assert param_name in msg
+
+
+@pytest.mark.parametrize(
+    ("axis_fn", "attr"), [(xy.x_axis, "tick_values"), (xy.y_axis, "minor_tick_values")]
+)
+def test_component_axis_tick_values_accept_python_and_numpy_numeric_scalars(axis_fn, attr):
+    axis = axis_fn(**{attr: [np.int64(0), np.float32(1.5), 2]})
+    result = getattr(axis, attr)
+    assert result == [0.0, 1.5, 2.0]
+    assert all(type(v) is float for v in result)
+
+    arr_axis = axis_fn(**{attr: np.array([0.0, 2.5, 5.0])})
+    assert getattr(arr_axis, attr) == [0.0, 2.5, 5.0]
+    assert getattr(axis_fn(**{attr: ()}), attr) == []
+
+
+def test_polar_axes_share_tick_values_validator():
+    for polar_axis, axis_name in ((xy.theta_axis, "x_axis"), (xy.r_axis, "y_axis")):
+        with pytest.raises(ValueError, match=f"{axis_name} tick_values\\[0\\]"):
+            polar_axis(tick_values=[True])
+        with pytest.raises(ValueError, match=f"{axis_name} tick_values\\[0\\]"):
+            polar_axis(tick_values=[np.nan])
+        with pytest.raises(ValueError, match=f"{axis_name} tick_values\\[1\\]"):
+            polar_axis(tick_values=[0.0, "bad"])
+        valid = polar_axis(tick_values=[np.int64(0), np.float32(1.5)])
+        assert valid.tick_values == [0.0, 1.5]
+
+
 def test_line_chart():
     x = np.arange(100.0)
     chart = xy.line_chart(xy.line(x=x, y=np.sin(x), name="wave", color="#123456"))
