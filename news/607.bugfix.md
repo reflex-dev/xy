@@ -1,0 +1,1 @@
+Validate ``x_axis`` and ``y_axis`` ``tick_values`` and ``minor_tick_values`` through the shared finite-scalar validator so booleans, non-finite numbers, and invalid entries raise contextual ``ValueError`` errors at component construction.
