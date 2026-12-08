@@ -27,9 +27,10 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
   const renders = [];
   const windows = {};
   class ChartView {
-    constructor(el, spec, buffers) {
+    constructor(el, spec, buffers, comm) {
       this.spec = spec;
       this.buffers = buffers;
+      this.comm = comm;
       renders.push(this);
     }
     destroy() { this.destroyed = true; }
@@ -400,6 +401,77 @@ test("a chart never reopens a transport the app closed while it opened", async (
     assert.equal(connections, 1, "the chart did not reopen the transport");
   } finally {
     mounts.forEach((cleanup) => cleanup());
+    loaded.getSocket()?.disconnect();
+    app.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a shared-axis band calls on_point_hover once, with its primary row", async () => {
+  // The band picks every series it lists and marks all but the first
+  // `silent` (interaction spec 7.3). The namespace answers each one, as the
+  // view needs every exact row; only the primary may reach the handler.
+  const http = createServer();
+  const server = new Server(http, { path: "/_event", transports: ["websocket"] });
+  server.of("/_event");
+  const rows = [
+    { trace: 0, index: 1, x: 1, y: 5, series: "Booked" },
+    { trace: 1, index: 1, x: 1, y: 2, series: "Held" },
+    { trace: 2, index: 1, x: 1, y: 1, series: "Qualified held" },
+  ];
+  const picks = [];
+  server.of("/_xy").on("connection", (socket) => {
+    socket.on("sub", (request) => socket.emit("payload", {
+      ...request, version: 1, spec: { traces: [] },
+      buffers: [Buffer.from(new Float32Array([1]).buffer)],
+    }));
+    socket.on("msg", ({ fig, mid, v, m }) => {
+      if (m.type !== "pick") return;
+      picks.push(m);
+      const { silent, ...request } = m;
+      socket.emit("msg", {
+        fig, mid, version: v,
+        message: {
+          type: "pick_result", seq: request.seq, row: rows[request.trace],
+          ...(silent === true ? { silent: true } : {}),
+        },
+      });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const loaded = loadWrapper(`${origin}/_event`);
+  const app = io(`${origin}/_event`, {
+    path: "/_event", transports: ["websocket"], protocols: ["test"],
+    query: { token: "session-token" }, reconnection: false, autoConnect: false,
+  });
+  const hovered = [];
+  const replies = [];
+  let cleanup;
+  try {
+    cleanup = loaded.mount("band", {
+      figure: { token: "figure-token" },
+      onPointHover: (event) => hovered.push(event),
+    });
+    app.connect();
+    await until(() => loaded.renders.length === 1, "chart rendered");
+    const { comm } = loaded.renders[0];
+    comm.onMessage((message) => replies.push(message));
+    rows.forEach((row, i) => comm.send({
+      type: "pick", seq: i + 1, trace: row.trace, index: row.index,
+      ...(i > 0 ? { silent: true } : {}),
+    }));
+    await until(() => replies.length === 3, "every pick answered");
+    // Past the hover throttle, so a second dispatch would have landed.
+    await delay(300);
+    assert.deepEqual(picks.map((m) => m.silent === true), [false, true, true]);
+    assert.deepEqual(replies.map((m) => m.row.series), ["Booked", "Held", "Qualified held"]);
+    assert.deepEqual(hovered, [{
+      version: 1, type: "point_hover", token: "figure-token",
+      trace: 0, canonical_row_id: 1, data: { x: 1, y: 5 }, datum: { series: "Booked" },
+    }]);
+  } finally {
+    cleanup?.();
     loaded.getSocket()?.disconnect();
     app.disconnect();
     await new Promise((resolve) => server.close(resolve));

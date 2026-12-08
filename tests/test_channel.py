@@ -482,3 +482,10 @@ def test_silent_band_pick_answers_without_firing_on_hover():
     )
     assert loud[0]["row"]["y"] == 4.0 and quiet[0]["row"]["y"] == 5.0
     assert [row["index"] for row in fired] == [1]
+    # The reply repeats the flag, and only then: the Reflex wrapper raises
+    # `on_point_hover` from replies, so it has to tell the two apart.
+    assert loud[0] == {"type": "pick_result", "seq": 7, "row": loud[0]["row"]}
+    assert quiet[0] == {"type": "pick_result", "seq": 8, "row": quiet[0]["row"], "silent": True}
+    # Only a literal `true` is silent, as for the request.
+    truthy = handle(fig, {"type": "pick", "seq": 9, "trace": 0, "index": 1, "silent": 1})
+    assert "silent" not in truthy[0]

@@ -921,7 +921,11 @@ export function XYChart(props) {
         }
         return; // synthetic pick — not for the view
       }
-      if (message.type === "pick_result" && message.row) {
+      // A shared-axis band picks every series it lists and the view needs
+      // each exact row, but only its primary pick is a hover: the rest are
+      // answered `silent` (interaction spec 7.3). Dispatching them too left
+      // the handler with whichever series replied last.
+      if (message.type === "pick_result" && message.row && message.silent !== true) {
         if (cbRef.current.onPointHover) dispatchHover(message.row);
       }
       if (message.type === "selection") {

@@ -304,6 +304,11 @@ it is a mixed chart, which defaults to `mode="nearest"`; pass
 `reflex_xy.tooltip(mode="x")` to share the tooltip there too. `xy.chart(...)`
 outside Reflex is the neutral chart and always defaults to `mode="nearest"`.
 
+A shared tooltip changes what the hover handlers receive. `on_point_hover`
+takes one row, so it fires once per band with the band's primary row, not once
+per series. `on_hover` carries the whole band: its payload's `points` has one
+entry per series at the hovered x.
+
 ~~~python demo exec
 import reflex_xy
 import xy

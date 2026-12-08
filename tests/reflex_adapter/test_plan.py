@@ -356,6 +356,10 @@ def test_composed_line_chart_keeps_its_plan_kind_and_digest():
     plan = build_plan("chart", (xy.line("x", "y"),), {})
     assert plan.kind == "chart"
     assert plan.digest == "db3034539f9b360428a4"
+    # Nor do its messages: a child the plan refuses is reported against the
+    # factory the author called, before any chart of the inferred kind exists.
+    with pytest.raises(PlanError, match=r"^chart\(\) child 1 holds a Chart"):
+        build_plan("chart", (xy.line("x", "y"), xy.line_chart(xy.line("x", "y"))), {})
 
 
 def test_bind_error_names_both_sides():

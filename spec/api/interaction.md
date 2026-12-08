@@ -502,7 +502,12 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   `pick` goes to the kernel per series; each exact reply replaces its own row
   and re-renders, and the last one re-dispatches `xy:hover` with
   `exact: true`. Every pick but the first carries `silent: true`, so the
-  kernel's `on_hover` runs once per band, for that first row.
+  kernel's `on_hover` runs once per band, for that first row. The reply
+  repeats the flag (wire-protocol.md, `pick_result`): the Reflex wrapper raises
+  `on_point_hover` from replies, not from `on_hover`, and skips the silent
+  ones, so it too fires once per band with that row instead of being left
+  with whichever series answered last
+  (`tests/reflex_socket_connection.cjs`).
 - `xy.tooltip(show=False, mode="x")` keeps the hover contract — `xy:hover`
   with `points[]`, the kernel picks, the active dots — and drops only the
   tooltip element and the cursor line, as nearest mode drops only the

@@ -291,8 +291,13 @@ def handle_message(
         if row is not None and callbacks.on_hover is not None and not silent:
             callbacks.on_hover(row)
         # Reply ships even when row is None (stale drill_seq): the client
-        # clears its hover state on the empty result.
-        return {"type": "pick_result", "seq": content.get("seq"), "row": row}, None
+        # clears its hover state on the empty result. It repeats `silent`, for
+        # a transport that raises its hover callback from the reply and not
+        # from `on_hover` here (the Reflex wrapper's `on_point_hover`).
+        reply = {"type": "pick_result", "seq": content.get("seq"), "row": row}
+        if silent:
+            reply["silent"] = True
+        return reply, None
     if kind == "click":
         dseq = content.get("drill_seq")
         row = None
