@@ -5534,18 +5534,24 @@ def _link_marks(
     from ._linkgeom import link_controls
 
     x0, y0, x1, y1, first, _steps = _link_endpoints(t, blob, cols)
+    n_rows = len(first)
     n_segments = len(_column(blob, cols[t["x0"]]))
 
     def read(index: int) -> np.ndarray:
-        return _column(blob, cols[index])
+        # Per-segment channels repeat each row's value along its chords; one
+        # path per row needs only the row's first segment, so resolve paint
+        # and width at those segments instead of for every chord. Packed
+        # channels (direct RGBA, multi-component styles) hold several values
+        # per segment, so select whole segment strides.
+        column = _column(blob, cols[index])
+        if n_segments and len(column) >= n_segments and len(column) % n_segments == 0:
+            stride = len(column) // n_segments
+            return column.reshape(n_segments, stride)[first].reshape(-1)
+        return column
 
-    intrinsic = _trace_paint_rgba(t, "color", n_segments, color, read)
-    colors = _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)[
-        first
-    ]
-    widths = _paint.style_values(t, "width", n_segments, read, float(style.get("width", 1.5)))[
-        first
-    ]
+    intrinsic = _trace_paint_rgba(t, "color", n_rows, color, read)
+    colors = _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)
+    widths = _paint.style_values(t, "width", n_rows, read, float(style.get("width", 1.5)))
     paint = t.get("color") or {}
     plain_css = _css(paint.get("color"), color)
     constant_paint = paint.get("mode") in {None, "constant"} and _paint_rgba8(plain_css)[3] == 255

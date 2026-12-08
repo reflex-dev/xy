@@ -2840,8 +2840,37 @@ export class ChartView {
       // fallback that case has always relied on.
       const rows = Number(record.n);
       if (!(rows > 0)) return;
-      if (record._cpuStyle && record._cpuStyle.length !== rows * 4) return;
-      if (record._cpuRadius && record._cpuRadius.length !== rows * 2) return;
+      const shortStyle = record._cpuStyle && record._cpuStyle.length !== rows * 4;
+      const shortRadius = record._cpuRadius && record._cpuRadius.length !== rows * 2;
+      if ((shortStyle || shortRadius) && !this._printState) return;
+      if (shortStyle || shortRadius) {
+        // Printing cannot wait for the next append to renormalize: the page
+        // would print streamed outlines at screen width. Read the GPU rows
+        // back (every row is still at `previous`), scale them, and write
+        // them in place so the store keeps any append capacity it has.
+        const gl = this.gl;
+        const readback = (buf, comps) => {
+          const out = new Float32Array(rows * comps);
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+          return out;
+        };
+        const factor = dpr / previous;
+        if (record.styleBuf && (shortStyle || record._cpuStyle)) {
+          const style = readback(record.styleBuf, 4);
+          for (let i = 2; i < style.length; i += 4) style[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, style);
+          record._cpuStyle = style;
+        }
+        if (record.radiusBuf && (shortRadius || record._cpuRadius)) {
+          const radius = readback(record.radiusBuf, 2);
+          for (let i = 0; i < radius.length; i++) radius[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, radius);
+          record._cpuRadius = radius;
+        }
+        record._styleDpr = dpr;
+        return;
+      }
       const factor = dpr / previous;
       // Widths ride component 2 of the canonical style row; the other three
       // components (opacity, artist alpha, symbol) are dpr-independent.
@@ -3965,9 +3994,79 @@ export class ChartView {
       this._scheduleViewRequest(this.view, { delay: 0 });
     } else if (g._cpuFunnel) {
       this._filterFunnelStages(g, hidden);
+    } else if (g._segmentCpu) {
+      this._filterSegmentRows(g, hidden);
     } else {
       this._filterScatterRows(g, hidden);
     }
+  }
+
+  // Category filtering for the segment family (links, segments): drop the
+  // hidden categories' segments from the instance buffers and the CPU copies
+  // hover reads, exactly as `_filterScatterRows` does for points. Links are
+  // filtered whole (every chord of a row shares its row's code), so each
+  // surviving link keeps its `link.steps` consecutive chords. `_segmentRows`
+  // maps a drawn segment back to its shipped row for hover and readouts.
+  _filterSegmentRows(g, hidden) {
+    const gl = this.gl;
+    const full = g._segmentFull || (g._segmentFull = {
+      ...g._segmentCpu, n: g.n, style: g._cpuStyle || null, styleDpr: g._styleDpr,
+    });
+    const codes = full.color;
+    if (!gl || !codes || g.colorMode !== 2) return;
+    const n = full.n;
+    const steps = g._linkSteps || 0;
+    let vis = null;
+    if (hidden && hidden.size) {
+      const idx = new Uint32Array(n);
+      let m = 0;
+      for (let i = 0; i < n; i++) if (!hidden.has(codes[i])) idx[m++] = i;
+      vis = idx.subarray(0, m);
+    }
+    const gather = (src, comps = 1) => {
+      if (!vis) return src;
+      const out = new (src.constructor)(vis.length * comps);
+      for (let j = 0; j < vis.length; j++) {
+        for (let c = 0; c < comps; c++) out[j * comps + c] = src[vis[j] * comps + c];
+      }
+      return out;
+    };
+    const reupload = (buf, data) => {
+      if (!buf || !data) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    };
+    const cpu = {
+      x0: gather(full.x0), x1: gather(full.x1), y0: gather(full.y0), y1: gather(full.y1),
+      color: codes,
+    };
+    reupload(g.x0Buf, cpu.x0);
+    reupload(g.x1Buf, cpu.x1);
+    reupload(g.y0Buf, cpu.y0);
+    reupload(g.y1Buf, cpu.y1);
+    reupload(g.cBuf, gather(codes));
+    if (full.style && g.styleBuf) {
+      // Widths in the full copy were baked at `styleDpr`; bring them to the
+      // current dpr before gathering so a print or zoom rescale is kept.
+      const factor = this.dpr / (full.styleDpr || this.dpr);
+      if (factor !== 1) for (let i = 2; i < full.style.length; i += 4) full.style[i] *= factor;
+      full.styleDpr = this.dpr;
+      g._cpuStyle = gather(full.style, 4);
+      g._styleDpr = this.dpr;
+      reupload(g.styleBuf, g._cpuStyle);
+    }
+    g._segmentCpu = cpu;
+    g.n = vis ? vis.length : n;
+    if (vis) {
+      const rows = new Int32Array(vis.length);
+      for (let j = 0; j < vis.length; j++) rows[j] = steps ? Math.floor(vis[j] / steps) : vis[j];
+      g._segmentRows = rows;
+    } else {
+      delete g._segmentRows;
+    }
+    g._segmentDashOffsets = null;
+    g._segmentDashDirections = null;
+    this._pickDirty = true;
   }
 
   // Hiding a funnel stage removes that segment and nothing else: the stage
@@ -4084,6 +4183,8 @@ export class ChartView {
         // _filterScatterRows is gated on CPU color codes a funnel does not
         // have — routing a rebuilt funnel there silently un-hid its stages.
         this._filterFunnelStages(g, cats);
+      } else if (g._segmentCpu) {
+        this._filterSegmentRows(g, cats);
       } else {
         this._filterScatterRows(g, cats);
       }
@@ -5733,8 +5834,11 @@ export class ChartView {
       g.lut = this._lut(t.color.colormap);
     } else if (t.color && t.color.mode === "categorical") {
       g.colorMode = 2;
-      g.cBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
+      const codes = this._columnView(buffer, this.spec.columns[t.color.buf]);
+      g.cBuf = this._upload(codes);
       g.lut = this._paletteLut(t.color.palette);
+      // Retained for legend category filtering (`_filterSegmentRows`).
+      g._segmentCpu.color = codes;
     } else if (t.color && t.color.mode === "direct_rgba") {
       g.colorMode = 3;
       g.rgbaBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
@@ -7002,7 +7106,7 @@ export class ChartView {
       if (this._raf) cancelAnimationFrame(this._raf);
       this._raf = null;
       this._rafKeepPick = keepPick;
-      this._drawNow();
+      this._printDraw();
       return;
     }
     if (this._raf) {
@@ -7762,6 +7866,21 @@ export class ChartView {
       add(k0[i], i); add(k1[i], i);
     }
     const visited = new Uint8Array(n);
+    // A link is its own stroke (link geometry contract): its dash starts at
+    // its own start, as each row's SVG path and raster stroke do. Walking the
+    // shared-endpoint graph would carry one link's dash phase into the next.
+    const linkSteps = g.trace.kind === "links" ? Number(g.trace.link?.steps) : 0;
+    if (linkSteps > 0) {
+      for (let start = 0; start < n; start += linkSteps) {
+        let accumulated = 0;
+        for (let i = start; i < Math.min(n, start + linkSteps); i++) {
+          offsets[i] = accumulated;
+          directions[i] = 1;
+          visited[i] = 1;
+          accumulated += lengths[i];
+        }
+      }
+    }
     const walk = (start) => {
       let current = start, accumulated = 0;
       while (true) {
@@ -10035,8 +10154,10 @@ export class ChartView {
         : 0;
       const dist = Math.hypot(cssX - (ax + t * vx), cssY - (ay + t * vy));
       if (dist <= maxPx && (!best || dist < best.dist)) {
-        // A link's flattened segments all answer for their row.
-        const index = g._linkSteps ? Math.floor(i / g._linkSteps) : i;
+        // A link's flattened segments all answer for their row; a category
+        // filter maps drawn segments back to shipped rows (_segmentRows).
+        const index = g._segmentRows ? g._segmentRows[i]
+          : g._linkSteps ? Math.floor(i / g._linkSteps) : i;
         best = { trace: g.trace.id, index, g, dist, synthetic: true };
       }
     }
@@ -10406,8 +10527,10 @@ export class ChartView {
 
   destroy() {
     if (this._destroyed) return;
-    this._unregisterPrint?.();
+    // Destroyed first: leaving print mid-teardown removes its snapshot but
+    // must not lay out or redraw the chart being torn down.
     this._destroyed = true;
+    this._unregisterPrint?.();
     if (this._dataAnim) {
       this._emitAnimationLifecycle?.("end", this._dataAnim.phase, { cancelled: true });
     }

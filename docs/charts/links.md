@@ -148,7 +148,8 @@ Call `xy.links(x0=..., y0=..., x1=..., y1=...)` inside `xy.links_chart(...)` or
 ### Can links use dates and categories?
 
 Yes. Use dates on either axis and category labels on either axis. A link's two
-ends on the same axis must both be dates or both be numbers.
+ends on the same axis must be the same kind: both dates, both numbers, or both
+category labels.
 
 ### How do I stop timeline markers from overlapping?
 

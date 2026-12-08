@@ -1002,10 +1002,19 @@ try{{
     vHist.destroy(); holderHist.remove();
     // Links (link geometry contract): the kernel flattens each row's cubic
     // into link.steps chords that ride the segment program, and hover reports
-    // the link row, never the chord.
+    // the link row, never the chord. The chords here are four steps of a real
+    // vertical cubic from (0.5, 0.5) to (3.5, 3.5), so the probe can tell a
+    // curve from a straight line: the curve is lit where it bulges away from
+    // the diagonal, and the diagonal itself is dark there.
     let links=0, linksErr="";
     try {{
-      const lbuf=new ArrayBuffer(32);
+      const steps=4;
+      const bez=(t)=>{{
+        const u=1-t, b0=u*u*u, b1=3*u*u*t, b2=3*u*t*t, b3=t*t*t;
+        return [b0*0.5+b1*0.5+b2*3.5+b3*3.5, b0*0.5+b1*2+b2*2+b3*3.5];
+      }};
+      const pts=Array.from({{length:steps+1}},(_,i)=>bez(i/steps));
+      const lbuf=new ArrayBuffer(4*steps*4);
       const lcols=[]; let loff=0;
       function lcol(vals){{
         new Float32Array(lbuf,loff*4,vals.length).set(vals);
@@ -1013,26 +1022,37 @@ try{{
         loff+=vals.length;
         return lcols.length-1;
       }}
+      const seg=(k,j)=>pts.slice(0,steps).map((_,i)=>pts[i+k][j]);
       const linkSpec={{
         protocol:{PROTOCOL_VERSION},width:220,height:170,title:"",
         x_axis:{{kind:"linear",label:"",range:[0,4]}},
         y_axis:{{kind:"linear",label:"",range:[0,4]}},
         traces:[{{id:0,kind:"links",name:"links",style:{{color:"#ef4444",opacity:1,width:6,role:"links"}},
-          tier:"direct",n_points:1,n_marks:2,link:{{curve:"vertical",bend:0.5,steps:2,rows:1}},
-          x0:lcol([1,2]),y0:lcol([1,2]),x1:lcol([2,3]),y1:lcol([2,3])}}],
+          tier:"direct",n_points:1,n_marks:steps,link:{{curve:"vertical",bend:0.5,steps,rows:1}},
+          x0:lcol(seg(0,0)),y0:lcol(seg(0,1)),x1:lcol(seg(1,0)),y1:lcol(seg(1,1))}}],
         columns:lcols,backend:"none",show_legend:false,show_modebar:false
       }};
       const holderLink=document.createElement("div");
       document.body.appendChild(holderLink);
       const vLink=xy.renderStandalone(holderLink,linkSpec,lbuf);
       vLink._drawNow();
-      const lpx=new Uint8Array(4);
-      vLink.gl.readPixels(Math.round(vLink.plot.w/2*(vLink.dpr||1)),Math.round(vLink.plot.h/2*(vLink.dpr||1)),
-        1,1,vLink.gl.RGBA,vLink.gl.UNSIGNED_BYTE,lpx);
       const gLink=vLink.gpuTraces[0];
-      const lhit=vLink._segmentHover(gLink,vLink.plot.w*0.625,vLink.plot.h*0.375,6);
-      links=(lpx[3]>8 && lpx[0]>lpx[2] && gLink._linkSteps===2 && gLink._cpu.x.length===1
+      const dpr=vLink.dpr||1;
+      // Sample in data space: GL rows count up from the bottom of the plot.
+      const red=(dx,dy)=>{{
+        const px=new Uint8Array(4);
+        vLink.gl.readPixels(Math.round(dx/4*vLink.plot.w*dpr),Math.round(dy/4*vLink.plot.h*dpr),
+          1,1,vLink.gl.RGBA,vLink.gl.UNSIGNED_BYTE,px);
+        return px[3]>8 && px[0]>px[2];
+      }};
+      const [cx,cy]=bez(0.25);
+      const onCurve=red(cx,cy);
+      const onDiagonal=red(cx,cx);
+      const [hx,hy]=bez(0.4);
+      const lhit=vLink._segmentHover(gLink,hx/4*vLink.plot.w,(1-hy/4)*vLink.plot.h,6);
+      links=(onCurve && !onDiagonal && gLink._linkSteps===steps && gLink._cpu.x.length===1
         && lhit && lhit.index===0 && xy.MARK_KINDS.links===xy.MARK_KINDS.segments)?1:0;
+      if (!links) linksErr=`curve=${{onCurve}}_diag=${{onDiagonal}}_hit=${{lhit&&lhit.index}}`;
       vLink.destroy(); holderLink.remove();
     }} catch (e) {{ links=0; linksErr=String(e&&e.message||e).replace(/\s+/g,"_"); }}
     const expectPad=-(2*Math.max(2,Math.ceil(v.dpr||1)))/200;

@@ -141,9 +141,15 @@ other. Pass `dodge="y"` (lanes on the y axis) or `dodge="x"` (lanes on the x
 axis) to spread each cluster across its lane. Neighbors move apart just
 enough to stop overlapping, larger markers move further, and a crowded
 cluster is squeezed to stay within `dodge_spread` of the lane (80% by
-default). Clusters are ordered along the other axis, earliest at the top. The
-layout depends only on the data and the chart size, so the browser, SVG, PDF,
-and PNG output agree.
+default). Each cluster is ordered along the other axis: with `dodge="y"` the
+earliest marker is at the top of its lane, with `dodge="x"` it is at the left.
+The layout depends only on the data and the chart size, so the browser, SVG,
+PDF, and PNG output agree.
+
+Dodging places individual markers, so a dodged scatter always draws direct
+points: `density=True` together with `dodge` is an error, and streaming
+`append` is not supported on a dodged trace (rebuild the chart with the new
+rows instead).
 
 ~~~python demo exec
 import numpy as np

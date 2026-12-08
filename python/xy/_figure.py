@@ -1443,7 +1443,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
     @staticmethod
     def _rect_edge_len(values: Any, label: str) -> int:
         if hasattr(values, "to_numpy"):
-            values = values.to_numpy()
+            try:
+                # PyArrow arrays with nulls refuse the default zero-copy view;
+                # only the length is needed, so a copy is fine here.
+                values = values.to_numpy(zero_copy_only=False)
+            except TypeError:
+                values = values.to_numpy()
         arr = np.asarray(values)
         if arr.ndim != 1:
             raise ValueError(f"{label} must be 1-D, got shape {arr.shape}")

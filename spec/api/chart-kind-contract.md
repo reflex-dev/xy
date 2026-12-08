@@ -183,11 +183,14 @@ the chords; a straight link ships one chord (`steps = 1`). Per-row channels
 (`color`, `width`, `opacity`) are expanded to their row's chords through the
 same `source_sel` the segment emitter uses. `tier` is always `direct` (one
 stroke per row, no reduction, §28). Non-finite rows are dropped and recorded
-in `shipped_sel`, exactly as for points.
+in `shipped_sel`, exactly as for points. The four chord columns encode against
+their own derived bounds (`ship_values`), not the endpoint columns': a curve
+spans values neither endpoint column holds, and an extreme span (`x0=0`,
+`x1=1e40`) must still encode finitely (§19).
 
 | Renderer | How it draws a link |
 | --- | --- |
-| WebGL | `MARK_KINDS.links` *is* `SEGMENT_MARK`: the shipped chords draw through the segment program unchanged (dash, color modes, per-instance width/opacity, legend dimming). |
+| WebGL | `MARK_KINDS.links` *is* `SEGMENT_MARK`: the shipped chords draw through the segment program unchanged (color modes, per-instance width/opacity, legend dimming). Dashes restart at each link's own start (the per-row SVG/raster strokes do); the shared-endpoint dash walk applies to plain segments only. A categorical legend row hides its links whole (`_filterSegmentRows`), and hover maps the surviving chords back to shipped rows (`_segmentRows`). |
 | SVG | One `<path d="M… C… …">` per row: the endpoints are mapped to pixels *first*, then the control points are taken from the table above — the exact cubic. |
 | Native raster | One stroked polyline per row (real joins), flattened from the mapped endpoints at `RASTER_REFINE` (4) × `link.steps` — the display list has no curve opcode and pays nothing on the wire. |
 
@@ -197,9 +200,13 @@ axis category registry. Polar coordinates are refused (`links draw on
 cartesian axes only`) rather than drawn as a chord through the disc.
 
 **Dodge anchoring.** An endpoint whose `(x, y)` equals a point of a dodged
-scatter on the same axes takes that point's dodge offset (first matching row
-wins), so a link drawn to a dodged marker still touches it (scatter dodge
-contract below).
+scatter on the same axes takes that point's dodge offset, so a link drawn to a
+dodged marker still touches it (scatter dodge contract below). The first
+matching canonical row wins — a centred member whose offset is 0 included —
+and every endpoint is matched against its original coordinates exactly once,
+across all dodged scatters, so an offset applied for one scatter never makes
+it match another. The lookup is vectorized (a lexicographic search per
+scatter) and the dodge layout is memoized per payload build.
 
 **Picking.** Hover hit-tests the chords on the CPU (`_segmentHover`) and
 reports `floor(chord / steps)`: the **link row**, never a chord. The row-level
@@ -222,21 +229,32 @@ column is the canonical value plus its offset; the canonical store, pick
 readouts and selections keep the undodged lane. Every renderer — WebGL, SVG,
 PDF, native PNG — draws the shipped column, so they agree by construction. The
 pixel scale comes from `_nominal_plot_size`: a numeric figure width/height
-minus the authored `padding` (or the exporters' default gutters 62/14/10/42);
-a fluid dimension uses the exporters' own fallback (900 × 420, `_svg.layout`),
-so a fluid chart dodges exactly as its static export draws it.
+minus the authored `padding` (or `_svg.layout`'s default gutters — 62/14/10/42,
+or 46/8/6/36 below 520 px wide) and minus the title band `_svg.layout`
+reserves; a fluid dimension uses the exporters' own fallback (900 × 420), so a
+fluid chart dodges exactly as its static export draws it. Recorded
+approximation (§28): measured axis rooms, colorbars and outside legends are not
+known before the spec exists and are not subtracted, and a mount drawn at a
+CSS size other than the figure's (a Reflex `height=` that differs from the
+figure height) keeps the data-unit offsets, so its spacing scales with the
+mount — markers planned to touch can overlap slightly in a shorter mount.
 Zooming moves the dodged markers with their data coordinates; it does not
 re-pack them.
 
 **The layout.** The lane axis must be categorical (else `ValueError`); the run
 axis is the other one, in transformed space. Per lane, rows are ordered by run
-position (ties keep input order). Two lane neighbours belong to one cluster
-when their run-axis pixel gap is smaller than the sum of their drawn radii
-(`size / 2`; a continuous size channel maps linearly onto `size_range`), and
-clusters chain. A cluster of *m* markers is stacked in run order with
-neighbours `r_j + r_{j+1}` pixels apart (just touching), every gap shrinking
-to `spread · band / (m − 1)` when the stack would not fit in `dodge_spread`
-(default 0.8) of the band, and the stack is centred on the lane. The earliest
+position (ties keep input order). A marker joins the cluster in progress when
+its run-axis extent overlaps the extent of any marker already in it — not only
+its predecessor's: one large disc can reach past several small ones — using
+drawn radii (`size / 2`; a continuous size channel maps linearly onto
+`size_range`, and a non-finite size takes the minimum diameter, as the
+renderers draw it). A cluster of *m* markers is stacked in run order with
+neighbours `r_j + r_{j+1}` pixels apart (just touching) when the whole stack
+fits in `dodge_spread` (default 0.8) of the band; otherwise every gap is
+`spread · band / (m − 1)`. The stack is centred on the lane, and a full-band
+cluster (`dodge_spread=1`) is inset by a sub-pixel so its outermost members
+never sit exactly half a lane out, where a category readout would round them
+into the neighbouring lane. The earliest
 member lands first on screen — top for `dodge="y"`, left for `"x"` — on
 either axis orientation. Non-finite rows keep offset 0. The lane axis
 autorange widens by `spread / 2` at both ends (before the usual margin) so the

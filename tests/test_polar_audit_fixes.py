@@ -584,11 +584,14 @@ def test_the_dpr_rescale_defers_to_the_append_rebuild_on_a_short_mirror() -> Non
     mirror would shrink the store out from under the appended rows, and scaling it
     would leave that tail at the old dpr regardless. Leaving `_styleDpr` stale
     hands the repair back to the append guard's rebuild — the fallback
-    `scripts/append_stream_smoke.py` asserts via `dprChangeRebuilds`.
+    `scripts/append_stream_smoke.py` asserts via `dprChangeRebuilds`. Print is
+    the one exception: it cannot wait for an append, so it reads the GPU rows
+    back and scales them in place (`tests/test_print_browser.py`).
     """
     assert "const rows = Number(record.n);" in CHARTVIEW
-    assert "if (record._cpuStyle && record._cpuStyle.length !== rows * 4) return;" in CHARTVIEW
-    assert "if (record._cpuRadius && record._cpuRadius.length !== rows * 2) return;" in CHARTVIEW
+    assert "record._cpuStyle && record._cpuStyle.length !== rows * 4;" in CHARTVIEW
+    assert "record._cpuRadius && record._cpuRadius.length !== rows * 2;" in CHARTVIEW
+    assert "if ((shortStyle || shortRadius) && !this._printState) return;" in CHARTVIEW
     # The guard the fallback runs through must stay in place.
     kernel = (ROOT / "js/src/54_kernel.ts").read_text(encoding="utf-8")
     assert "if (g.styleBuf && g._styleDpr !== this.dpr) return false;" in kernel

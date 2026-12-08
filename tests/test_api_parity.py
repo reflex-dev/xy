@@ -36,6 +36,7 @@ COMPOSITION_ONLY = {"data", "class_name", "key", "animation", "x_axis", "y_axis"
 # explicit so a future rename must update the guard deliberately).
 MARK_PAIRS = [
     ("scatter", "scatter"),
+    ("links", "links"),
     ("ribbon", "ribbon"),
     ("sankey", "sankey"),
     ("funnel", "funnel"),

@@ -19,10 +19,13 @@ mount paths are each printed.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
+import time
 import zlib
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -57,7 +60,11 @@ def _chart():
 def _pdf_images(pdf: bytes) -> dict[int, tuple[int, int, bytes, bytes]]:
     """Flate-encoded image XObjects: {object id: (width, height, dict, pixels)}."""
     images = {}
-    for match in re.finditer(rb"(\d+) 0 obj\s*<<(.*?)>>\s*stream\r?\n", pdf, re.S):
+    # The dictionary may not run past its own object: without the `endobj`
+    # guard a dictionary-only object could match into the NEXT object's
+    # stream and key that image to the wrong id (object order is free in PDF).
+    header = rb"(\d+) 0 obj\s*<<((?:(?!endobj).)*?)>>\s*stream\r?\n"
+    for match in re.finditer(header, pdf, re.S):
         head = match.group(2)
         if b"/Subtype /Image" not in head or b"/FlateDecode" not in head:
             continue
@@ -86,42 +93,72 @@ def _plot_image(pdf: bytes, css_width: int) -> tuple[int, np.ndarray, np.ndarray
     raise AssertionError(f"no plot-layer image in the PDF ({len(images)} images)")
 
 
-def _print(html: str, *, ready: str = "true") -> tuple[bytes, dict]:
+# One budget per browser probe: every phase draws on the same deadline, so a
+# chart that never mounts fails within this bound instead of stacking a fresh
+# timeout per phase.
+PROBE_BUDGET_S = 90.0
+
+
+@contextlib.contextmanager
+def _browser() -> Iterator[ChromiumSession]:
     chromium = find_chromium()
     if chromium is None:
         if os.environ.get("XY_REQUIRE_BROWSER"):
             pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium was found")
         pytest.skip("Chromium unavailable")
     try:
-        session = ChromiumSession(chromium)
+        # Like every other CI browser harness (scripts/*_smoke.py): CI runs
+        # Chromium in a container where its sandbox cannot start.
+        session = ChromiumSession(chromium, gl="software", sandbox=False)
     except ChromiumError as exc:
         if os.environ.get("XY_REQUIRE_BROWSER"):
             raise
         pytest.skip(f"headless Chromium could not be launched: {exc}")
     with session as s:
-        _target, sid, page = s._page_session(html, 60)
+        yield s
+
+
+def _remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise AssertionError(f"browser probe exceeded its {PROBE_BUDGET_S:.0f}s budget")
+    return left
+
+
+def _print(html: str, *, ready: str = "true") -> tuple[bytes, dict]:
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    with _browser() as s:
+        _target, sid, page = s._page_session(html, _remaining(deadline))
         s._call(
             "Emulation.setDeviceMetricsOverride",
             {"width": 900, "height": 600, "deviceScaleFactor": 1, "mobile": False},
             session_id=sid,
+            timeout_s=_remaining(deadline),
         )
-        s._navigate_and_settle(sid, page, 60)
+        s._navigate_and_settle(sid, page, _remaining(deadline))
+        wait_ms = int(_remaining(deadline) * 1000)
         s._call(
             "Runtime.evaluate",
             {
-                "expression": f"new Promise(r => {{ const t = () => ({ready}) ? r() : setTimeout(t, 20); t(); }})",
+                "expression": (
+                    f"new Promise((ok, fail) => {{ const end = Date.now() + {wait_ms};"
+                    f" const t = () => ({ready}) ? ok()"
+                    " : Date.now() > end ? fail(new Error('chart never mounted'))"
+                    " : setTimeout(t, 20); t(); })"
+                ),
                 "awaitPromise": True,
             },
             session_id=sid,
+            timeout_s=_remaining(deadline),
         )
-        before = _evaluate(s, sid, _CANVAS_STATE)
+        before = _evaluate(s, sid, _CANVAS_STATE, deadline)
         printed = s._call(
             "Page.printToPDF",
             {"printBackground": True, "paperWidth": 8.5, "paperHeight": 5},
             session_id=sid,
-            timeout_s=60,
+            timeout_s=_remaining(deadline),
         )
-        after = _evaluate(s, sid, _CANVAS_STATE)
+        after = _evaluate(s, sid, _CANVAS_STATE, deadline)
     return base64.b64decode(printed["data"]), {"before": before, "after": after}
 
 
@@ -132,9 +169,12 @@ _CANVAS_STATE = """JSON.stringify((() => {
 })())"""
 
 
-def _evaluate(session, sid, expression):
+def _evaluate(session, sid, expression, deadline):
     reply = session._call(
-        "Runtime.evaluate", {"expression": expression, "returnByValue": True}, session_id=sid
+        "Runtime.evaluate",
+        {"expression": expression, "returnByValue": True},
+        session_id=sid,
+        timeout_s=_remaining(deadline),
     )
     return json.loads(reply["result"]["value"])
 
@@ -199,12 +239,10 @@ def test_link_hover_reports_the_link_row():
             1,
         )
     )
-    chromium = find_chromium()
-    if chromium is None:
-        pytest.skip("Chromium unavailable")
-    with ChromiumSession(chromium) as s:
-        _target, sid, page = s._page_session(html, 60)
-        s._navigate_and_settle(sid, page, 60)
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    with _browser() as s:
+        _target, sid, page = s._page_session(html, _remaining(deadline))
+        s._navigate_and_settle(sid, page, _remaining(deadline))
         result = _evaluate(
             s,
             sid,
@@ -218,7 +256,66 @@ def test_link_hover_reports_the_link_row():
   const hit = view._segmentHover(g, (x0 + x1) / 2 - view.plot.x, (y0 + y1) / 2 - view.plot.y, 4);
   return { steps, n: g.n, index: hit && hit.index, rows: g._cpu.x.length };
 })())""",
+            deadline,
         )
     assert result["n"] == result["steps"] == xy._linkgeom.LINK_STEPS
     assert result["rows"] == 1
     assert result["index"] == 0
+
+
+def test_link_category_toggle_hides_links_and_dashes_restart_per_link():
+    """A categorical link legend row hides its links (rows, not chords), hover
+    still names the shipped row, and each link's dash starts at its own
+    start even where links share an endpoint."""
+    chart = xy.links_chart(
+        xy.links(
+            [0.0, 1.0, 2.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 1.0],
+            color=["keep", "drop", "keep"],
+            dash=[6, 3],
+        ),
+        xy.legend(),
+        width=480,
+        height=300,
+    )
+    html = chart.to_html().replace(
+        'xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+        'window.__view = xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+        1,
+    )
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    with _browser() as s:
+        _target, sid, page = s._page_session(html, _remaining(deadline))
+        s._navigate_and_settle(sid, page, _remaining(deadline))
+        result = _evaluate(
+            s,
+            sid,
+            """JSON.stringify((() => {
+  const view = window.__view;
+  const ti = view.gpuTraces.findIndex((t) => t.trace.kind === "links");
+  const g = view.gpuTraces[ti];
+  const steps = g._linkSteps;
+  view._drawNow();
+  const dashStarts = [0, 1, 2].map((r) => g._segmentDashOffsets[r * steps]);
+  const drop = g.trace.color.categories.indexOf("drop");
+  view._legendOffCats.set(ti, new Set([drop]));
+  view._applyCategoryVisibility(ti);
+  view._drawNow();
+  // Hover the middle chord of the LAST surviving link (shipped row 2).
+  const mid = steps + Math.floor(steps / 2);
+  const [[x0, y0], [x1, y1]] = view._projectSegmentEndpoints(g, g._segmentCpu, mid, view._polarGeometry());
+  const hit = view._segmentHover(g, (x0 + x1) / 2 - view.plot.x, (y0 + y1) / 2 - view.plot.y, 4);
+  const filtered = g.n;
+  view._legendOffCats.get(ti).clear();
+  view._applyCategoryVisibility(ti);
+  return { steps, dashStarts, filtered, hit: hit && hit.index, restored: g.n };
+})())""",
+            deadline,
+        )
+    steps = result["steps"]
+    assert result["dashStarts"] == [0, 0, 0]
+    assert result["filtered"] == 2 * steps  # the "drop" link is gone
+    assert result["hit"] == 2
+    assert result["restored"] == 3 * steps

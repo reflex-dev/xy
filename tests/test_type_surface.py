@@ -115,6 +115,7 @@ CHART_READOUTS = (
 )
 FIGURE_BUILDERS = (
     "line",
+    "links",
     "scatter",
     "area",
     "histogram",

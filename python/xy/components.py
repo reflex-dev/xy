@@ -44,7 +44,7 @@ from typing import Any, Literal, Optional, TypeAlias, Union
 
 import numpy as np
 
-from . import _validate, channels, export, plugins, styles
+from . import _dodge, _validate, channels, export, plugins, styles
 from ._figure import Figure, Selection, structural_probe
 from ._typing import ArrayLike, ColorLike, Scalar, TableLike
 from .dom import CHART_DOM_SLOTS, validate_dom_slots
@@ -622,7 +622,7 @@ def scatter(
     stroke: Any = None,
     stroke_width: Any = 0.0,
     dodge: Optional[str] = None,
-    dodge_spread: float = 0.8,
+    dodge_spread: float = _dodge.DEFAULT_SPREAD,
     _artist_alpha: Any = None,
     _marker_path: Optional[dict[str, Any]] = None,
     _marker_glyph: Optional[str] = None,
@@ -697,8 +697,13 @@ def scatter(
             "stroke_width": stroke_width,
             # Dodge rides only when requested, so an undodged scatter keeps
             # the exact props (and Reflex plan digest) it had before dodge.
+            # A spread means nothing without a dodge, so it travels with it.
             **({"dodge": dodge} if dodge is not None else {}),
-            **({"dodge_spread": dodge_spread} if dodge_spread != 0.8 else {}),
+            **(
+                {"dodge_spread": dodge_spread}
+                if dodge is not None and dodge_spread != _dodge.DEFAULT_SPREAD
+                else {}
+            ),
             "_artist_alpha": _artist_alpha,
             "_marker_path": _marker_path,
             "_marker_glyph": _marker_glyph,
@@ -1065,8 +1070,10 @@ def links(
             ``linear-gradient(...)``, or a sequence of CSS colors (optionally
             ``(position, color)`` pairs).
         domain: Explicit minimum and maximum for continuous colors.
-        width: Stroke width in pixels, scalar or per link.
-        opacity: Stroke opacity from zero to one, scalar or per link.
+        width: Stroke width in pixels: a scalar, values per link, or a
+            column name resolved from ``data``.
+        opacity: Stroke opacity from zero to one: a scalar, values per link,
+            or a column name resolved from ``data``.
         dash: Optional line dash pattern.
         curve: ``"vertical"`` (leave and arrive vertically — lane to lane),
             ``"horizontal"`` (leave and arrive horizontally), or ``"straight"``.
@@ -5968,7 +5975,7 @@ def _apply_scatter(fig: Figure, m: Mark, data: Any) -> None:
             stroke=m.props["stroke"],
             stroke_width=m.props["stroke_width"],
             dodge=m.props.get("dodge"),
-            dodge_spread=m.props.get("dodge_spread", 0.8),
+            dodge_spread=m.props.get("dodge_spread", _dodge.DEFAULT_SPREAD),
             _artist_alpha=m.props.get("_artist_alpha"),
             _marker_path=m.props.get("_marker_path"),
             _marker_glyph=m.props.get("_marker_glyph"),

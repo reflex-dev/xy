@@ -31,8 +31,15 @@ const PRINT_MAX_PIXELS = 12_000_000;
 const PRINT_VIEWS: Set<any> = new Set();
 const PRINT_WINDOWS: WeakSet<Window> = new WeakSet();
 
-function enterPrint() {
-  for (const view of PRINT_VIEWS) {
+// Only the printing window's charts change resolution: one bundle can serve
+// charts in several windows (popouts, iframes sharing a realm), and a print
+// in one must not re-lay out the others.
+function viewsIn(win: Window) {
+  return [...PRINT_VIEWS].filter((view) => view.root?.ownerDocument?.defaultView === win);
+}
+
+function enterPrint(win: Window) {
+  for (const view of viewsIn(win)) {
     try {
       view._enterPrint();
     } catch (error) {
@@ -41,8 +48,8 @@ function enterPrint() {
   }
 }
 
-function leavePrint() {
-  for (const view of PRINT_VIEWS) {
+function leavePrint(win: Window) {
+  for (const view of viewsIn(win)) {
     try {
       view._leavePrint();
     } catch (error) {
@@ -54,10 +61,12 @@ function leavePrint() {
 function installPrintListeners(win: Window) {
   if (!win || PRINT_WINDOWS.has(win)) return;
   PRINT_WINDOWS.add(win);
-  win.addEventListener("beforeprint", enterPrint);
-  win.addEventListener("afterprint", leavePrint);
+  win.addEventListener("beforeprint", () => enterPrint(win));
+  win.addEventListener("afterprint", () => leavePrint(win));
   const media = typeof win.matchMedia === "function" ? win.matchMedia("print") : null;
-  media?.addEventListener?.("change", (event) => (event.matches ? enterPrint() : leavePrint()));
+  media?.addEventListener?.("change", (event) => (
+    event.matches ? enterPrint(win) : leavePrint(win)
+  ));
 }
 
 Object.assign(ChartView.prototype, {
@@ -73,10 +82,43 @@ Object.assign(ChartView.prototype, {
   },
 
   // The print resolution for this view: the largest power of two whose
-  // biggest canvas (the full-size chrome layer) stays under PRINT_MAX_PIXELS.
+  // biggest canvas (the full-size chrome layer) stays under PRINT_MAX_PIXELS
+  // and whose plot fits the GL viewport limit on both sides — a wide, short
+  // chart can pass the pixel budget and still overflow MAX_VIEWPORT_DIMS,
+  // which the shared host refuses outright.
   _printDprFor() {
-    const area = Math.max(1, this.size?.w || 1) * Math.max(1, this.size?.h || 1);
-    return PRINT_DPRS.find((dpr) => area * dpr * dpr <= PRINT_MAX_PIXELS) ?? 1;
+    const w = Math.max(1, this.size?.w || 1);
+    const h = Math.max(1, this.size?.h || 1);
+    let maxW = Infinity;
+    let maxH = Infinity;
+    try {
+      const dims = this.gl?.getParameter(this.gl.MAX_VIEWPORT_DIMS);
+      if (dims) [maxW, maxH] = [Number(dims[0]), Number(dims[1])];
+    } catch (_error) { /* no context: the pixel budget alone decides */ }
+    return PRINT_DPRS.find((dpr) => w * h * dpr * dpr <= PRINT_MAX_PIXELS
+      && w * dpr <= maxW && h * dpr <= maxH) ?? 1;
+  },
+
+  // One synchronous print frame. A frame can ask for another while it is
+  // still drawing (a density normalization step calls draw()); nesting that
+  // inside the active GL pass would drop the chart's marks, so it is queued
+  // and run after the current frame, a bounded number of times.
+  _printDraw() {
+    if (this._printDrawing) {
+      this._printRedraw = true;
+      return;
+    }
+    this._printDrawing = true;
+    try {
+      let frames = 0;
+      do {
+        this._printRedraw = false;
+        this._drawNow();
+      } while (this._printRedraw && ++frames < 4);
+    } finally {
+      this._printDrawing = false;
+      this._printRedraw = false;
+    }
   },
 
   _enterPrint() {
@@ -95,7 +137,7 @@ Object.assign(ChartView.prototype, {
       this._rescaleDprBakedBuffers();
       this._applyLayout();
     }
-    this._drawNow();
+    this._printDraw();
     if (!this._glHost) state.snapshot = this._printFreezeGlCanvas();
   },
 

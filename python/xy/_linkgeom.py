@@ -5,8 +5,9 @@ normative in **axis-transformed space** (exactly like the ribbon cubic, and
 for the same reason): an SVG ``C`` is a cubic in pixel space, and pixel space
 is an affine image of transformed space, where cubics are invariant — so the
 SVG exporter's true curve, the raster's flattening, and the client's segments
-all draw literally the same curve on linear, time, category, log and symlog
-axes. See spec/api/chart-kind-contract.md, "The link geometry contract".
+all draw the same curve on linear, time, category, log and symlog axes, up to
+flattening error (the client draws `LINK_STEPS` chords, the raster its own
+finer flattening, SVG the exact cubic). See spec/api/chart-kind-contract.md, "The link geometry contract".
 
 Pure arithmetic with no opinion about units: callers pass transformed (or
 pixel) endpoints and get the same kind of coordinates back.
@@ -73,7 +74,9 @@ def link_points(
     b0, b1, b2, b3 = u**3, 3 * u**2 * t, 3 * u * t**2, t**3
     xs = b0 * x0[:, None] + b1 * c1x[:, None] + b2 * c2x[:, None] + b3 * x1[:, None]
     ys = b0 * y0[:, None] + b1 * c1y[:, None] + b2 * c2y[:, None] + b3 * y1[:, None]
-    # Pin the endpoints exactly: the Bernstein sum can be off by an ulp, and
-    # dodge anchoring and hover both compare endpoints for equality.
+    # Pin the endpoints. For finite control points the Bernstein weights at
+    # t=0 and t=1 are exactly (1,0,0,0) and (0,0,0,1), so this changes
+    # nothing; it matters when a control point is non-finite (0 * inf = NaN),
+    # where dodge anchoring and hover still need the endpoints themselves.
     xs[:, 0], ys[:, 0], xs[:, -1], ys[:, -1] = x0, y0, x1, y1
     return xs, ys

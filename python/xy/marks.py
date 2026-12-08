@@ -312,15 +312,17 @@ def _append_segment_trace(
     name = self._optional_text(name, f"{kind} name")
     labelled = (("x0", x0), ("x1", x1), ("y0", y0), ("y1", y1))
     kinds = ["float"] * 4
+    copies = [0] * 4
     if temporal:
         canonical = []
         for label, values in labelled:
             try:
-                arr, col_kind, _copies = columns._canonicalize(values)
+                arr, col_kind, col_copies = columns._canonicalize(values)
             except ValueError as exc:
                 raise ValueError(f"{kind} {label}: {exc}") from None
             canonical.append(arr)
             kinds[len(canonical) - 1] = col_kind
+            copies[len(canonical) - 1] = col_copies
         arrays = canonical
         for a, b, axis in ((0, 1, "x"), (2, 3, "y")):
             if kinds[a] != kinds[b]:
@@ -354,11 +356,13 @@ def _append_segment_trace(
     )
     checkpoint = self._checkpoint()
     try:
+        # Temporal endpoints were canonicalized above; their copy counts ride
+        # into the store so `ingest_copies` reports what was actually paid.
         x0c, x1c, y0c, y1c = [
-            self.store._ingest_canonical(v, k, 0, defer_zone_maps=False)
+            self.store._ingest_canonical(v, k, c, defer_zone_maps=False)
             if temporal
             else self.store.ingest(v)
-            for v, k in zip(arrays, kinds, strict=True)
+            for v, k, c in zip(arrays, kinds, copies, strict=True)
         ]
         self.traces.append(
             Trace(
@@ -2498,8 +2502,11 @@ def scatter(
         elif density is False and n > DIRECT_SOFT_CEILING:
             # §28: opting out of aggregation above the ceiling is allowed but
             # never silent — fill-rate and the ~1 GB allocation cliff are real (§5 F3).
+            # Dodge pins the direct tier itself, so name what the caller
+            # actually passed rather than a density=False they never wrote.
+            cause = "dodge=" + repr(dodge) if dodge is not None else "density=False"
             warnings.warn(
-                f"density=False with {n:,} points forces direct draw above the "
+                f"{cause} with {n:,} points forces direct draw above the "
                 f"ceiling ({DIRECT_SOFT_CEILING:,}); expect fill-rate-bound frames "
                 "and possible buffer-allocation failure.",
                 RuntimeWarning,

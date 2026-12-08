@@ -306,15 +306,154 @@ def test_dodge_x_spreads_along_a_categorical_x_axis():
 
 
 def test_dodge_svg_and_png_draw_the_shipped_layout():
-    chart = _timeline(dodge="y")
+    from test_png_export import _decode_rgba  # noqa: PLC0415
+    from xy._svg import _axis_scales, layout  # noqa: PLC0415
+
+    chart = _timeline(dodge="y", color="#ff0000", opacity=1.0)
     fig = chart.figure()
     spec, blob = fig.build_payload()
-    shipped = _column(blob, spec["columns"][_trace(spec, "scatter")["y"]])
-    svg = chart.to_svg()
-    assert svg.count("<circle") >= 4
-    distinct = {round(float(v), 4) for v in shipped}
-    assert len(distinct) >= 3  # the cluster really left the lane centre
-    assert chart.to_png()[:8] == b"\x89PNG\r\n\x1a\n"
+    trace = _trace(spec, "scatter")
+    shipped_y = _column(blob, spec["columns"][trace["y"]])
+    shipped_x = _column(blob, spec["columns"][trace["x"]])
+    assert len({round(float(v), 4) for v in shipped_y}) >= 3  # the cluster left the centre
+    _w, _h, _compact, plot = layout(spec)
+    _xs, _ys, sx, sy = _axis_scales(spec, plot)[:4]
+    # `_column` returns decoded values, exactly what the exporters project.
+    expected = sorted(
+        (round(float(sx(float(x))), 1), round(float(sy(float(y))), 1))
+        for x, y in zip(shipped_x, shipped_y, strict=True)
+    )
+    # SVG: every marker centre is the shipped (dodged) position, not the lane.
+    circles = sorted(
+        (round(float(cx), 1), round(float(cy), 1))
+        for cx, cy in re.findall(
+            r'<circle[^>]*\bcx="([0-9.\-]+)"[^>]*\bcy="([0-9.\-]+)"', chart.to_svg()
+        )
+        if any(abs(float(cy) - e[1]) < 0.6 and abs(float(cx) - e[0]) < 0.6 for e in expected)
+    )
+    assert len(circles) == len(expected)
+    # Native PNG: the marker colour is under every shipped centre.
+    rgba = _decode_rgba(chart.to_png(scale=1.0))
+    for x, y in expected:
+        r, g, b = (int(c) for c in rgba[int(round(y)), int(round(x)), :3])
+        assert r > 200 and g < 80 and b < 80, (x, y, (r, g, b))
+
+
+def test_dodge_clusters_chain_through_a_large_marker():
+    # Run positions 30, 35, 45 px with diameters 40, 2, 2: the large first
+    # disc reaches past the second marker to the third, so all three move.
+    out = _dodge.dodge_offsets(
+        np.array([30.0, 35.0, 45.0]),
+        np.zeros(3),
+        np.array([40.0, 2.0, 2.0]),
+        run_px_per_unit=1.0,
+        lane_px_per_unit=100.0,
+    )
+    assert np.all(out != 0.0)
+
+
+def test_dodge_keeps_touching_gaps_when_the_stack_fits():
+    # Diameters 20, 2, 2 in a 16 px band would overflow; in a 100 px band the
+    # stack (11 + 2 = 13 px) fits, so neighbours touch exactly.
+    out = _dodge.dodge_offsets(
+        np.zeros(3),
+        np.zeros(3),
+        np.array([20.0, 2.0, 2.0]),
+        run_px_per_unit=1.0,
+        lane_px_per_unit=100.0,
+    )
+    assert np.diff(out * 100.0) == pytest.approx([11.0, 2.0])
+    # Overflowing: every gap is the band share, so the cluster spans the band.
+    tight = _dodge.dodge_offsets(
+        np.zeros(3),
+        np.zeros(3),
+        np.array([20.0, 2.0, 2.0]),
+        run_px_per_unit=1.0,
+        lane_px_per_unit=10.0,
+        spread=0.8,
+    )
+    assert np.diff(tight * 10.0) == pytest.approx([4.0, 4.0])
+
+
+def test_full_band_dodge_never_reaches_the_neighbouring_lane():
+    out = _dodge.dodge_offsets(
+        np.zeros(5),
+        np.zeros(5),
+        np.full(5, 30.0),
+        run_px_per_unit=1.0,
+        lane_px_per_unit=20.0,
+        spread=1.0,
+    )
+    assert np.abs(out).max() < 0.5  # rounds to its own lane, not the next
+
+
+def test_non_finite_sizes_dodge_at_the_minimum_diameter():
+    channel = xy.channels.SizeChannel(
+        mode="continuous", values=np.array([1.0, np.inf]), domain=(1.0, 2.0), range_px=(4.0, 20.0)
+    )
+    assert _dodge.size_diameters(channel, 2).tolist() == [4.0, 4.0]
+
+
+def test_dodge_spread_travels_only_with_dodge():
+    assert "dodge_spread" not in xy.scatter([0.0], ["a"], dodge_spread=0.5).props
+    assert xy.scatter([0.0], ["a"], dodge="y", dodge_spread=0.5).props["dodge_spread"] == 0.5
+
+
+def test_dodge_layout_reserves_the_title_and_compact_gutters():
+    plain = xy.scatter_chart(xy.scatter([0.0], ["a"]), width=900, height=200).figure()
+    titled = xy.scatter_chart(xy.scatter([0.0], ["a"]), width=900, height=200, title="T").figure()
+    compact = xy.scatter_chart(xy.scatter([0.0], ["a"]), width=400, height=200).figure()
+    assert titled._nominal_plot_size(0)[1] < plain._nominal_plot_size(0)[1]
+    assert compact._nominal_plot_size(0) == (400 - 46 - 8, 200 - 6 - 36)
+
+
+def test_link_anchor_keeps_a_centred_member_and_matches_original_coordinates():
+    # Three coincident points: the centred member's offset is 0, and the link
+    # ending on (0, "a") must stay on it, not jump to a later duplicate.
+    fig = xy.scatter_chart(
+        xy.scatter([0.0, -0.001, 0.0], ["a", "a", "a"], size=10, dodge="y"),
+        xy.links([5.0], ["a"], [0.0], ["a"]),
+        width=600,
+        height=200,
+    ).figure()
+    spec, blob = fig.build_payload()
+    offsets = fig._dodge_layout(fig.traces[0], 600)
+    cols = _payload_columns(spec, blob, _trace(spec, "links"))
+    first_row = int(np.flatnonzero(fig.traces[0].x.values == 0.0)[0])
+    assert cols["y1"][LINK_STEPS - 1] == pytest.approx(
+        fig.traces[0].y.values[first_row] + offsets[first_row], abs=1e-5
+    )
+
+
+def test_huge_link_spans_encode_finitely():
+    spec, blob = xy.links_chart(xy.links([0.0], [0.0], [1e40], [1.0])).figure().build_payload()
+    cols = _payload_columns(spec, blob, _trace(spec, "links"))
+    assert all(np.isfinite(v).all() for v in cols.values())
+
+
+def test_links_accept_nullable_arrow_endpoints():
+    pa = pytest.importorskip("pyarrow")
+    spec, _blob = (
+        xy.links_chart(
+            xy.links(
+                pa.array([0.0, None, 1.0]),
+                [0.0, 1.0, 2.0],
+                pa.array([1.0, 2.0, None]),
+                [1.0, 2.0, 3.0],
+            )
+        )
+        .figure()
+        .build_payload()
+    )
+    assert _trace(spec, "links")["n_marks"] == LINK_STEPS  # one finite row
+
+
+def test_dodge_density_warning_names_dodge(monkeypatch):
+    import xy.marks as marks_module  # noqa: PLC0415
+
+    monkeypatch.setattr(marks_module, "DIRECT_SOFT_CEILING", 3)
+    with pytest.warns(RuntimeWarning, match="dodge='y'"):
+        xy.scatter_chart(xy.scatter(np.arange(5.0), ["a"] * 5, dodge="y")).figure()
 
 
 @pytest.mark.parametrize(

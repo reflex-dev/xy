@@ -1099,6 +1099,14 @@ values. This explicitly handles FarhanAliRaza's observation that decimation,
 not missing canonical data, caused random-walk series to disappear from bands.
 Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
 
+**Scatter dodge resolves against a nominal plot size** (chart-kind contract,
+"The scatter dodge contract"). The layout is computed once per payload build in
+pixels, from the figure's size minus the exporters' default gutters and title
+band, and ships as data-unit offsets. Measured axis rooms, colorbars, outside
+legends and a mount drawn at a different CSS size are not reflected, so touching
+spacing is approximate there — recorded here rather than silent. Dodge pins the
+direct tier; there is no aggregated dodge.
+
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"
 means uniform in the axis's scale coordinates, not in raw data. Concretely:

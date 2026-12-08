@@ -318,8 +318,10 @@ remains the separate knob for the default grey frame.
 Dashboards often make their PDF by printing the browser page rather than by
 calling an exporter, so the live client owns print fidelity
 (`js/src/58_print.ts`). The contract: every connected chart prints with its
-marks, grid, title and annotations present, aligned with its DOM axes, and
-sharper than the screen.
+marks, grid, title and annotations present and aligned with its DOM axes, at
+the largest power-of-two scale (4×, 2× or 1×) its canvases fit under the
+pixel budget and the GL viewport limit — sharper than the screen unless the
+chart is very large.
 
 **Mechanism.** Every `ChartView` registers with a per-window print registry on
 construction (and leaves it on `destroy`). On `beforeprint` — and on the
@@ -330,12 +332,15 @@ turning false) restores the screen `devicePixelRatio` and redraws.
 
 | Rule | Why |
 | --- | --- |
-| Print resolution is the largest of **4×, 2×, 1×** whose full-size chrome canvas stays under 12 M pixels. | Powers of two only: Chrome prints a canvas repainted after its last presented frame with a quantized scale unless its backing store is a power-of-two multiple of its CSS box — 3× put the plot ~1.6 % narrower than its axes on paper. 4× is ~384 dpi. |
+| Print resolution is the largest of **4×, 2×, 1×** whose full-size chrome canvas stays under 12 M pixels and whose width and height each fit `MAX_VIEWPORT_DIMS`. | Powers of two only: Chrome prints a canvas repainted after its last presented frame with a quantized scale unless its backing store is a power-of-two multiple of its CSS box — 3× put the plot ~1.6 % narrower than its axes on paper. 4× is ~384 dpi. |
 | While printing, `draw()` paints synchronously instead of scheduling an animation frame. | The print media flips `prefers-color-scheme`; the resulting `refreshTheme()` re-lays out every canvas, and no animation frame runs before the print snapshot. Before this every chart printed blank. |
 | `_applyLayout` writes a canvas backing-store size only when it changes. | A same-size write clears the canvas; a re-layout that keeps every size must not blank the last frame. |
 | While printing, a 2D layer is emptied by stepping its width away and back (`freshSurface2d`), never by a whole-canvas `clearRect`, and the shared-host present composites `source-over` instead of `copy`. | Chrome prints such a canvas from its vector recording, where a whole-canvas clear (full `clearRect`, a same-size reset, or `copy`) becomes a clear-mask over everything painted *beneath* the element — the full-size annotation layer erased the grid and the plot. |
 | A native (non-shared-host) WebGL canvas is additionally frozen into a 2D stand-in for the print. | Printing must not depend on drawing-buffer preservation. |
 | A view whose context the governor released prints its existing 2D stand-in (screen resolution). | There is no context to redraw; it still prints its last frame rather than blank. |
+| Only the printing window's charts change resolution; the registry is filtered by each view's `ownerDocument.defaultView`. | One bundle can serve charts in several windows; printing one must not re-lay out the others. |
+| A redraw requested while a print frame is drawing (a density normalization step) is queued and run after it, at most four frames. | Nesting it inside the active GL pass would drop the chart's marks. |
+| Width rows of a streamed (appended) trace whose CPU mirror is short are read back from the GPU and rescaled for the print. | Otherwise its outlines print at screen width. |
 
 Print CSS (`@media print` in `XY_CHROME_CSS`) hides the modebar, tooltip,
 tooltip cursor and crosshair, and asks the chart root not to split across

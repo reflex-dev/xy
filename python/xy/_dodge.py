@@ -39,13 +39,14 @@ def dodge_offsets(
 
     `run` is each row's position along the axis the cluster runs on (x for
     ``dodge="y"``), `lane` its category position on the dodge axis, and
-    `diameter_px` the drawn marker diameter. Two lane neighbours (in run
-    order) belong to one cluster when their run-axis pixel gap is smaller than
-    the sum of their radii; clusters chain, exactly like overlapping discs do.
+    `diameter_px` the drawn marker diameter. A marker joins the cluster in
+    progress when its run-axis extent overlaps the extent of ANY marker
+    already in it (not only the previous one): one large marker can reach past
+    several small ones, and every disc it covers must move with it.
 
     A cluster of ``m`` members is stacked about the lane centre in run order.
-    Neighbours sit ``r_j + r_{j+1}`` pixels apart (just touching) while the
-    stack fits in ``spread`` of the band; past that every gap shrinks to
+    Neighbours sit ``r_j + r_{j+1}`` pixels apart (just touching) when the
+    whole stack fits in ``spread`` of the band; otherwise every gap becomes
     ``spread * band / (m - 1)`` so the cluster never leaves its band.
     `lane_screen_sign` is +1 when larger lane values are drawn further along
     the screen's increasing direction for the lane axis (down for y, right
@@ -72,23 +73,31 @@ def dodge_offsets(
     lane_values = lane[rows]
     # Stable: lane first, then run position, then input order.
     order = np.lexsort((np.arange(len(rows)), run_px, lane_values))
-    band_px = lane_px_per_unit * float(spread)
+    # A full-band cluster (spread=1) would put its outermost members exactly
+    # half a lane from the centre, where category readouts round into the
+    # NEIGHBOURING lane. A sub-pixel inset keeps every member inside its own.
+    band_px = lane_px_per_unit * min(float(spread), 1.0 - 1e-6)
     start = 0
     while start < len(order):
         end = start + 1
+        # The cluster's far run-axis edge so far: the furthest any member's
+        # disc reaches, which a large early marker can set for many rows.
+        reach = run_px[order[start]] + radius[order[start]]
         while (
             end < len(order)
             and lane_values[order[end]] == lane_values[order[start]]
-            and run_px[order[end]] - run_px[order[end - 1]]
-            < radius[order[end]] + radius[order[end - 1]]
+            and run_px[order[end]] - radius[order[end]] < reach
         ):
+            reach = max(reach, run_px[order[end]] + radius[order[end]])
             end += 1
         members = order[start:end]
         m = len(members)
         if m > 1:
             touching = radius[members[:-1]] + radius[members[1:]]
-            cap = band_px / (m - 1)
-            gaps = np.minimum(touching, cap)
+            if float(touching.sum()) <= band_px:
+                gaps = touching
+            else:
+                gaps = np.full(m - 1, band_px / (m - 1))
             # Stack in run order, then centre the stack on the lane.
             position = np.concatenate([[0.0], np.cumsum(gaps)])
             position -= (position[0] + position[-1]) / 2.0
@@ -108,6 +117,9 @@ def size_diameters(size_ch: Optional[SizeChannel], n: int) -> np.ndarray:
         return np.full(n, float(size_ch.constant))
     values = np.asarray(size_ch.values, dtype=np.float64)
     lo, hi = size_ch.domain or (0.0, 1.0)
+    # Non-finite sizes ship as the domain floor (the minimum diameter), so
+    # the layout must reserve that, not the clipped maximum a +inf gives.
+    values = np.where(np.isfinite(values), values, lo)
     r0, r1 = size_ch.range_px
     span = hi - lo
     unit = np.zeros(n) if span == 0 else np.clip((values - lo) / span, 0.0, 1.0)
