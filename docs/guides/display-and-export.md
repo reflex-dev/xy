@@ -131,6 +131,21 @@ exported document. Standalone HTML uses inline scripts and styles by design;
 read [Serving, CSP, and offline use](/docs/xy/guides/serving-csp-and-offline-use/)
 before placing it inside a stricter application policy.
 
+## Printing a Page
+
+Printing a page that contains charts (the browser's Print, or Save as PDF)
+prints each chart as shown: marks, grid lines, title, and annotations. While
+the page prints, each chart redraws at four times its screen resolution so
+the marks stay sharp on paper, then returns to normal afterwards. The
+toolbar, tooltip, and crosshair are hidden in print, and a chart is kept on
+one page where possible. This works the same in notebooks, standalone HTML,
+and Reflex apps.
+
+Charts print at the size they have on screen. To fit a wide chart on the
+page, give it a width that fits, or set the page's print scale. For a
+file you control fully (fixed size, no browser involved), use
+`to_image("pdf")` instead.
+
 ## Compatibility Conveniences
 
 `to_png()`, `to_svg()`, and `to_html()` remain supported with their existing

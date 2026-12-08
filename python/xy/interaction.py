@@ -1361,6 +1361,10 @@ def append_data(
     t = _trace(fig, trace_id)
     if t.kind not in {"scatter", "line"}:
         raise ValueError(f"append supports scatter/line traces, not {t.kind!r}")
+    if t.dodge is not None:
+        # A tail upload would ship undodged rows next to a layout resolved
+        # over the old rows; refuse rather than draw a half-dodged lane.
+        raise ValueError("append does not support dodged scatter traces; rebuild the chart")
 
     ax, x_kind, _ = columns._canonicalize(x)
     ay, y_kind, _ = columns._canonicalize(y)

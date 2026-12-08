@@ -4470,6 +4470,9 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
         elif kind == "hexbin":
             marks.append(_hexbin_marks(t, blob, cols, trace_sx, trace_sy, style, color))
 
+        elif kind == "links":
+            marks.append(_link_marks(t, blob, cols, trace_sx, trace_sy, style, color))
+
         elif kind in {"errorbar", "stem", "box_whisker", "box_median", "contour", "segments"}:
             marks.append(_segment_marks(t, blob, cols, trace_sx, trace_sy, style, color, polar))
 
@@ -5494,6 +5497,88 @@ def _segment_marks(
         for i in range(len(x0))
         if keep[i]
     )
+
+
+def _link_endpoints(
+    t: dict[str, Any], blob: bytes, cols: list
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+    """Regroup a links payload's flattened segments into rows.
+
+    Returns each row's data-space endpoints, the index of its first shipped
+    segment (where its per-row paint and width channels are read), and the
+    segments per row (link geometry contract)."""
+    x0 = _column(blob, cols[t["x0"]])
+    x1 = _column(blob, cols[t["x1"]])
+    y0 = _column(blob, cols[t["y0"]])
+    y1 = _column(blob, cols[t["y1"]])
+    steps = max(1, int((t.get("link") or {}).get("steps", 1)))
+    first = np.arange(0, len(x0) - steps + 1, steps, dtype=np.int64)
+    last = first + steps - 1
+    return x0[first], y0[first], x1[last], y1[last], first, steps
+
+
+def _link_marks(
+    t: dict[str, Any],
+    blob: bytes,
+    cols: list,
+    sx: _Scale,
+    sy: _Scale,
+    style: dict,
+    color: str,
+) -> str:
+    """One true cubic `<path>` per link (link geometry contract).
+
+    Control points are derived from the *mapped* endpoints: pixel space is an
+    affine image of axis-transformed space, where the contract defines the
+    cubic, so this is the same curve the client draws from its flattening."""
+    from ._linkgeom import link_controls
+
+    x0, y0, x1, y1, first, _steps = _link_endpoints(t, blob, cols)
+    n_segments = len(_column(blob, cols[t["x0"]]))
+
+    def read(index: int) -> np.ndarray:
+        return _column(blob, cols[index])
+
+    intrinsic = _trace_paint_rgba(t, "color", n_segments, color, read)
+    colors = _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)[
+        first
+    ]
+    widths = _paint.style_values(t, "width", n_segments, read, float(style.get("width", 1.5)))[
+        first
+    ]
+    paint = t.get("color") or {}
+    plain_css = _css(paint.get("color"), color)
+    constant_paint = paint.get("mode") in {None, "constant"} and _paint_rgba8(plain_css)[3] == 255
+    css_paint = escape(plain_css)
+    link = t.get("link") or {}
+    px0, py0, px1, py1 = sx(x0), sy(y0), sx(x1), sy(y1)
+    c1x, c1y, c2x, c2y = link_controls(
+        px0,
+        py0,
+        px1,
+        py1,
+        curve=str(link.get("curve", "vertical")),
+        bend=float(link.get("bend", 0.5)),
+    )
+    out = []
+    for i in range(len(x0)):
+        values = (px0[i], py0[i], c1x[i], c1y[i], c2x[i], c2y[i], px1[i], py1[i])
+        if not all(math.isfinite(float(v)) for v in values):
+            continue
+        a, b, c, d, e, f, g, h = (_num(float(v)) for v in values)
+        stroke = (
+            css_paint
+            if constant_paint
+            else f"rgb({round(colors[i, 0] * 255)},{round(colors[i, 1] * 255)},"
+            f"{round(colors[i, 2] * 255)})"
+        )
+        out.append(
+            f'<path d="M{a},{b}C{c},{d} {e},{f} {g},{h}" stroke="{stroke}" '
+            f'stroke-opacity="{_num(float(colors[i, 3]))}" '
+            f'stroke-width="{_num(float(widths[i]))}" fill="none" stroke-linecap="round"'
+            f"{_dash_attr(style)}/>"
+        )
+    return "".join(out)
 
 
 #: Markers per emitted string block. One SVG element per point means the mark
@@ -6637,7 +6722,7 @@ def _heatmap_image(
 
 # Trace kinds whose legend entry is a short line sample rather than a marker
 # glyph or filled patch (mirrors _raster._LEGEND_LINE_KINDS).
-_LEGEND_LINE_KINDS = frozenset({"line", "segments", "step", "stairs", "errorbar"})
+_LEGEND_LINE_KINDS = frozenset({"line", "segments", "links", "step", "stairs", "errorbar"})
 
 
 _LEGEND_CHAR_WIDTH = 6.2

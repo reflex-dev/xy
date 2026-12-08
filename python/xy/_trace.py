@@ -58,6 +58,10 @@ class Trace:
     # marks (spec/api/chart-kind-contract.md, ribbon geometry contract).
     color2_ch: Optional[ColorChannel] = None
     size_ch: Optional[SizeChannel] = None  # scatter size encoding
+    # Scatter dodge request ({"axis": "x"|"y", "spread": float}); the layout
+    # itself is resolved per payload build (`_dodge.dodge_offsets`) because
+    # it depends on the plot's pixel scale, never stored as canonical data.
+    dodge: Optional[dict[str, Any]] = None
     # Declarative data-transition metadata. Keys are two uint32 words per
     # canonical row (a deterministic 64-bit digest), kept out of the f64
     # column store because they are identity rather than numeric geometry.

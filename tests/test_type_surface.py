@@ -38,6 +38,7 @@ MARK_FACTORIES = (
     "stairs",
     "stem",
     "segments",
+    "links",
     "triangle_mesh",
 )
 ANNOTATION_FACTORIES = (
@@ -84,6 +85,7 @@ CHART_FACTORIES = (
     "stairs_chart",
     "stem_chart",
     "segments_chart",
+    "links_chart",
     "triangle_mesh_chart",
     "funnel_chart",
 )

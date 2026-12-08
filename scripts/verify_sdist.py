@@ -54,6 +54,7 @@ REQUIRED_FILES = {
     "js/src/55_marks.ts",
     "js/src/56_animation.ts",
     "js/src/57_viewstate.ts",
+    "js/src/58_print.ts",
     "js/src/60_entries.ts",
     "package.json",
     "package-lock.json",

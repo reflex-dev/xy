@@ -312,3 +312,39 @@ writer sees it (`_svg.legend_options_with_slot`), so spellings that agree in the
 browser agree in a PNG. An explicit `background` paints **opaque**, matching the
 browser's `background:var(--chart-legend-bg, …)`; `--xy-legend-frame-alpha`
 remains the separate knob for the default grey frame.
+
+## 10. Printing a page
+
+Dashboards often make their PDF by printing the browser page rather than by
+calling an exporter, so the live client owns print fidelity
+(`js/src/58_print.ts`). The contract: every connected chart prints with its
+marks, grid, title and annotations present, aligned with its DOM axes, and
+sharper than the screen.
+
+**Mechanism.** Every `ChartView` registers with a per-window print registry on
+construction (and leaves it on `destroy`). On `beforeprint` — and on the
+`print` media query turning true, for engines that only flip the media; both
+paths are idempotent — each live view re-lays out its canvases at a print
+resolution and draws one frame synchronously. `afterprint` (or the media query
+turning false) restores the screen `devicePixelRatio` and redraws.
+
+| Rule | Why |
+| --- | --- |
+| Print resolution is the largest of **4×, 2×, 1×** whose full-size chrome canvas stays under 12 M pixels. | Powers of two only: Chrome prints a canvas repainted after its last presented frame with a quantized scale unless its backing store is a power-of-two multiple of its CSS box — 3× put the plot ~1.6 % narrower than its axes on paper. 4× is ~384 dpi. |
+| While printing, `draw()` paints synchronously instead of scheduling an animation frame. | The print media flips `prefers-color-scheme`; the resulting `refreshTheme()` re-lays out every canvas, and no animation frame runs before the print snapshot. Before this every chart printed blank. |
+| `_applyLayout` writes a canvas backing-store size only when it changes. | A same-size write clears the canvas; a re-layout that keeps every size must not blank the last frame. |
+| While printing, a 2D layer is emptied by stepping its width away and back (`freshSurface2d`), never by a whole-canvas `clearRect`, and the shared-host present composites `source-over` instead of `copy`. | Chrome prints such a canvas from its vector recording, where a whole-canvas clear (full `clearRect`, a same-size reset, or `copy`) becomes a clear-mask over everything painted *beneath* the element — the full-size annotation layer erased the grid and the plot. |
+| A native (non-shared-host) WebGL canvas is additionally frozen into a 2D stand-in for the print. | Printing must not depend on drawing-buffer preservation. |
+| A view whose context the governor released prints its existing 2D stand-in (screen resolution). | There is no context to redraw; it still prints its last frame rather than blank. |
+
+Print CSS (`@media print` in `XY_CHROME_CSS`) hides the modebar, tooltip,
+tooltip cursor and crosshair, and asks the chart root not to split across
+pages (`break-inside: avoid`). Charts print at their laid-out CSS size; a
+fluid chart prints at the width it had on screen.
+
+The Reflex adapter links the same ESM bundle (`xy/static/index.js`) and mounts
+through `renderStandalone`, so it inherits the behavior with no adapter code.
+`tests/test_print_browser.py` prints the shared-host, native-WebGL and
+Reflex-client mount paths through CDP `Page.printToPDF` (which dispatches
+`beforeprint`/`afterprint`) and reads the PDF back: the plot layer is embedded
+at 4×, carries the series' pixels, and no inverted-alpha clear mask is present.

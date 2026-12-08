@@ -294,7 +294,7 @@ def main() -> None:
         "object-src 'none'; "
         "base-uri 'none'; form-action 'none'"
     )
-    page = f"""<!doctype html><html><head><meta charset=utf-8>
+    page = rf"""<!doctype html><html><head><meta charset=utf-8>
 <meta http-equiv="Content-Security-Policy" content="{csp}"><title>pending</title></head>
 <body><div id=chart></div>
 <script>{standalone}</script>
@@ -1000,6 +1000,41 @@ try{{
     const vHist=xy.renderStandalone(holderHist,histSpec,hbuf);
     const histBase=baselineLit(vHist,((0-(-1))/(2-(-1)))*vHist.plot.w);
     vHist.destroy(); holderHist.remove();
+    // Links (link geometry contract): the kernel flattens each row's cubic
+    // into link.steps chords that ride the segment program, and hover reports
+    // the link row, never the chord.
+    let links=0, linksErr="";
+    try {{
+      const lbuf=new ArrayBuffer(32);
+      const lcols=[]; let loff=0;
+      function lcol(vals){{
+        new Float32Array(lbuf,loff*4,vals.length).set(vals);
+        lcols.push({{byte_offset:loff*4,len:vals.length,offset:0,scale:1,kind:"float"}});
+        loff+=vals.length;
+        return lcols.length-1;
+      }}
+      const linkSpec={{
+        protocol:{PROTOCOL_VERSION},width:220,height:170,title:"",
+        x_axis:{{kind:"linear",label:"",range:[0,4]}},
+        y_axis:{{kind:"linear",label:"",range:[0,4]}},
+        traces:[{{id:0,kind:"links",name:"links",style:{{color:"#ef4444",opacity:1,width:6,role:"links"}},
+          tier:"direct",n_points:1,n_marks:2,link:{{curve:"vertical",bend:0.5,steps:2,rows:1}},
+          x0:lcol([1,2]),y0:lcol([1,2]),x1:lcol([2,3]),y1:lcol([2,3])}}],
+        columns:lcols,backend:"none",show_legend:false,show_modebar:false
+      }};
+      const holderLink=document.createElement("div");
+      document.body.appendChild(holderLink);
+      const vLink=xy.renderStandalone(holderLink,linkSpec,lbuf);
+      vLink._drawNow();
+      const lpx=new Uint8Array(4);
+      vLink.gl.readPixels(Math.round(vLink.plot.w/2*(vLink.dpr||1)),Math.round(vLink.plot.h/2*(vLink.dpr||1)),
+        1,1,vLink.gl.RGBA,vLink.gl.UNSIGNED_BYTE,lpx);
+      const gLink=vLink.gpuTraces[0];
+      const lhit=vLink._segmentHover(gLink,vLink.plot.w*0.625,vLink.plot.h*0.375,6);
+      links=(lpx[3]>8 && lpx[0]>lpx[2] && gLink._linkSteps===2 && gLink._cpu.x.length===1
+        && lhit && lhit.index===0 && xy.MARK_KINDS.links===xy.MARK_KINDS.segments)?1:0;
+      vLink.destroy(); holderLink.remove();
+    }} catch (e) {{ links=0; linksErr=String(e&&e.message||e).replace(/\s+/g,"_"); }}
     const expectPad=-(2*Math.max(2,Math.ceil(v.dpr||1)))/200;
     const edgepad=Math.abs(v._edgePadForValue(0,0,8,200)-expectPad)<1e-9?1:0;
     // Hostile-spec suite: the renderer must fail LOUDLY (throw / visible
@@ -1422,7 +1457,7 @@ try{{
       && fnFilterN && fnA11y && fnHitHidden && fnPaintFull && fnRestored
       && fnHiddenHover && fnMix && fnGrow && fnAnim && fnDash)?1:0;
     vFn.destroy();holderFn.remove();
-    const base=`XY_OK lit=${{lit}} total=${{w*h}} labels=${{labels}} pick=${{hits}} row=${{hasXY}} selAll=${{selAll}} selSome=${{selSome}} active=${{active}} btns=${{btns}} modebarHidden=${{modebarHiddenAtRest}} modebarTopLeft=${{modebarTopLeft}} modebarHover=${{modebarHoverReveal}} modebarNoCollapse=${{modebarNoCollapse}} modebarMenu=${{modebarMenu}} modebarDrag=${{modebarDrag}} modebarSelect=${{modebarSelect}} lassoEdit=${{lassoEdit}} modebarExport=${{modebarExport}} panToggle=${{panToggle}} zin=${{zin}} smooth=${{smooth}} labelThrottle=${{labelThrottle}} hoverSkip=${{hoverSkip}} zanch=${{zanch}} retarget=${{retarget}} nosnap=${{nosnap}} prefetch=${{prefetch}} maxwait=${{maxwait}} box=${{boxOk}} xonly=${{xonly}} zmode=${{zmode}} densityLit=${{densityLit}} drill=${{drilled}} pending=${{pending}} dblend=${{dblend}} dseq=${{dseq}} hov=${{hov}} sstale=${{sstale}} sfresh=${{sfresh}} srestore=${{srestore}} plut=${{plut}} reg=${{reg}} refresh=${{refresh}} dpick=${{dpick}} hold=${{hold}} zoomout=${{zoomout}} broad=${{broadfallback}} dying=${{dying}} dback=${{dback}} dnorm=${{dnorm}} dnormDone=${{dnormDone}} stale=${{stale}} thrash=${{thrash}} qwire=${{qwire}} dwire=${{dwire}} drestore=${{drestore}} stream=${{stream}} tj=${{Math.round(maxJump*100)}} td=${{Math.round(reviveDip*100)}} malformed=${{malformed}} pixdet=${{pixdet}} splitbuf=${{splitbuf}} barBase=${{barBase}} histBase=${{histBase}} edgepad=${{edgepad}} mgrad=${{mgrad}} axisontop=${{axisontop}} mtipbase=${{mtipbase}} mcorner=${{mcorner}} mstroke=${{mstroke}} bgrad=${{bgrad}} bcorner=${{bcorner}} msmooth=${{msmooth}} bgocc=${{bgocc}} meancolor=${{meancolor}} funnel=${{funnel}} dretire=${{dretire}}`;
+    const base=`XY_OK lit=${{lit}} total=${{w*h}} labels=${{labels}} pick=${{hits}} row=${{hasXY}} selAll=${{selAll}} selSome=${{selSome}} active=${{active}} btns=${{btns}} modebarHidden=${{modebarHiddenAtRest}} modebarTopLeft=${{modebarTopLeft}} modebarHover=${{modebarHoverReveal}} modebarNoCollapse=${{modebarNoCollapse}} modebarMenu=${{modebarMenu}} modebarDrag=${{modebarDrag}} modebarSelect=${{modebarSelect}} lassoEdit=${{lassoEdit}} modebarExport=${{modebarExport}} panToggle=${{panToggle}} zin=${{zin}} smooth=${{smooth}} labelThrottle=${{labelThrottle}} hoverSkip=${{hoverSkip}} zanch=${{zanch}} retarget=${{retarget}} nosnap=${{nosnap}} prefetch=${{prefetch}} maxwait=${{maxwait}} box=${{boxOk}} xonly=${{xonly}} zmode=${{zmode}} densityLit=${{densityLit}} drill=${{drilled}} pending=${{pending}} dblend=${{dblend}} dseq=${{dseq}} hov=${{hov}} sstale=${{sstale}} sfresh=${{sfresh}} srestore=${{srestore}} plut=${{plut}} reg=${{reg}} refresh=${{refresh}} dpick=${{dpick}} hold=${{hold}} zoomout=${{zoomout}} broad=${{broadfallback}} dying=${{dying}} dback=${{dback}} dnorm=${{dnorm}} dnormDone=${{dnormDone}} stale=${{stale}} thrash=${{thrash}} qwire=${{qwire}} dwire=${{dwire}} drestore=${{drestore}} stream=${{stream}} tj=${{Math.round(maxJump*100)}} td=${{Math.round(reviveDip*100)}} malformed=${{malformed}} pixdet=${{pixdet}} splitbuf=${{splitbuf}} barBase=${{barBase}} histBase=${{histBase}} links=${{links}} linksErr=${{linksErr}} edgepad=${{edgepad}} mgrad=${{mgrad}} axisontop=${{axisontop}} mtipbase=${{mtipbase}} mcorner=${{mcorner}} mstroke=${{mstroke}} bgrad=${{bgrad}} bcorner=${{bcorner}} msmooth=${{msmooth}} bgocc=${{bgocc}} meancolor=${{meancolor}} funnel=${{funnel}} dretire=${{dretire}}`;
     const baseWithStyle=`${{base}} vstyle=${{vstyle}}`;
     // Responsive: 100%-by-100% chart in a 400x300 container tracks its parent;
     // growing the container must fire the ResizeObserver and re-render bigger.
@@ -1652,6 +1687,7 @@ try{{
     dprw = int(re.search(r"dprw=(\d+)", title).group(1))
     bar_base = int(re.search(r"barBase=(\d+)", title).group(1))
     hist_base = int(re.search(r"histBase=(\d+)", title).group(1))
+    links_probe = int(re.search(r"links=(\d+)", title).group(1))
     edgepad = int(re.search(r"edgepad=(\d+)", title).group(1))
     mark_grad = int(re.search(r"mgrad=(\d+)", title).group(1))
     axis_on_top = int(re.search(r"axisontop=(\d+)", title).group(1))
@@ -1846,6 +1882,10 @@ try{{
         raise SystemExit("zero-pinned bars left a lit-pixel gap above the x-axis")
     if hist_base != 1:
         raise SystemExit("zero-pinned histogram left a lit-pixel gap above the x-axis")
+    if links_probe != 1:
+        raise SystemExit(
+            "links did not light the segment program or hover did not report the link row"
+        )
     if edgepad != 1:
         raise SystemExit("baseline edge pad is not DPR-aware")
     if axis_on_top != 1:

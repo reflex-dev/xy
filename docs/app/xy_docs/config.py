@@ -75,6 +75,7 @@ DOCS_SECTIONS = (
             ("Uncertainty", "/charts/uncertainty/"),
             ("Stem", "/charts/stem-plot/"),
             ("Segments", "/charts/segments/"),
+            ("Links & Timelines", "/charts/links/"),
             ("Sankey", "/charts/sankey/"),
             ("Funnel", "/charts/funnel-chart/"),
         ),

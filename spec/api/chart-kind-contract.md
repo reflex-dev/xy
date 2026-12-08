@@ -15,7 +15,7 @@ reduces to a few GPU primitives on top of the shared infrastructure.
 |---|---|---|
 | Points | built (`scatter`) | scatter, bubble |
 | Lines | built (`line`) | line, spline, step/stairs, ECDF, error-band outlines |
-| Segments | built (`errorbar`/`stem`/`contour`/`segments`/`box_whisker`/`box_median`) | error bars, stems, box whiskers, contour isolines |
+| Segments | built (`errorbar`/`stem`/`contour`/`segments`/`links`/`box_whisker`/`box_median`) | error bars, stems, box whiskers, contour isolines, curved links |
 | Rectangles | built (`histogram`/`box`/`violin`; compact-bar variant for `bar`/`column`) | bar, histogram, box, violin, candlestick/OHLC, waterfall |
 | Filled polygons | built (`area`/`error_band`) | area fill, confidence bands, stacked area |
 | Grid texture | built (`density` tier, `heatmap`) | heatmap, image, 2D histogram, filled contour |
@@ -24,10 +24,10 @@ reduces to a few GPU primitives on top of the shared infrastructure.
 Establish the primitive once; the charts sharing it are mostly wiring.
 
 The registry is the authority on what exists. `MARK_KINDS` (`js/src/55_marks.ts`)
-holds twenty kinds today — `area`, `bar`, `box`, `box_median`, `box_whisker`,
+holds twenty-one kinds today — `area`, `bar`, `box`, `box_median`, `box_whisker`,
 `column`, `contour`, `error_band`, `errorbar`, `funnel`, `heatmap`, `hexbin`,
-`histogram`, `line`, `ribbon`, `scatter`, `segments`, `stem`, `triangle_mesh`,
-`violin` — each with a
+`histogram`, `line`, `links`, `ribbon`, `scatter`, `segments`, `stem`,
+`triangle_mesh`, `violin` — each with a
 matching `_emit_<K>` in `_payload.py`. `density` is a *tier* of `scatter`, not a
 kind. Public builders that reuse an existing kind add no registry entry:
 `hist` → `histogram`, and `step`/`stairs`/`ecdf` → `line`.
@@ -146,6 +146,101 @@ lasso selection is correctly absent rather than present and wrong. When
 `tooltip_rows` is present, the client and kernel exact-pick path preserve those
 semantic fields so a Sankey tooltip describes the flow or node rather than its
 internal placement coordinates.
+
+#### The link geometry contract
+
+A `links` row is one stroked cubic Bézier from `(x0, y0)` to `(x1, y1)`: the
+curve that joins a point in one lane of a timeline to a point in another, or
+any node-to-node connection. It is the stroked sibling of the ribbon, and the
+same reasoning fixes its space.
+
+**The curve.** A cubic in *axis-transformed space* (log10 for log axes, the
+symlog map for symlog, identity for linear, time and category axes). With
+`bend` *b* in [0, 1]:
+
+| `curve` | first control point | second control point |
+| --- | --- | --- |
+| `"vertical"` (default) | `(x0, y0 + b·(y1 − y0))` | `(x1, y1 − b·(y1 − y0))` |
+| `"horizontal"` | `(x0 + b·(x1 − x0), y0)` | `(x1 − b·(x1 − x0), y1)` |
+| `"straight"` | `(x0, y0)` | `(x1, y1)` (the chord) |
+
+`"vertical"` leaves and arrives vertically on screen; at `b = 0.5` it is d3's
+`curveBumpY`, and `"horizontal"` at `b = 0.5` is `curveBumpX` (the ribbon's
+edge). Transformed space for the ribbon's reason: an SVG `C` is a cubic in
+pixel space, pixel space is an affine image of transformed space, and every
+control point above is affine-equivariant per axis — so all three renderers
+draw literally the same curve on every axis type, including a flipped
+(`reverse=True`) axis. `_linkgeom.py` is the single reference
+(`link_controls`, `link_points`).
+
+**On the wire.** The kernel flattens, the client does not: `_emit_links`
+evaluates each finite row's cubic at `LINK_STEPS` (48) uniform parameter steps
+in transformed space, maps the points back to data values, and ships them as
+an ordinary instanced segment payload — `x0`/`y0`/`x1`/`y1` hold
+`rows × steps` chords, row-major, chord *k* of row *r* at index
+`r·steps + k`. `link: {curve, bend, steps, rows}` lets every consumer regroup
+the chords; a straight link ships one chord (`steps = 1`). Per-row channels
+(`color`, `width`, `opacity`) are expanded to their row's chords through the
+same `source_sel` the segment emitter uses. `tier` is always `direct` (one
+stroke per row, no reduction, §28). Non-finite rows are dropped and recorded
+in `shipped_sel`, exactly as for points.
+
+| Renderer | How it draws a link |
+| --- | --- |
+| WebGL | `MARK_KINDS.links` *is* `SEGMENT_MARK`: the shipped chords draw through the segment program unchanged (dash, color modes, per-instance width/opacity, legend dimming). |
+| SVG | One `<path d="M… C… …">` per row: the endpoints are mapped to pixels *first*, then the control points are taken from the table above — the exact cubic. |
+| Native raster | One stroked polyline per row (real joins), flattened from the mapped endpoints at `RASTER_REFINE` (4) × `link.steps` — the display list has no curve opcode and pays nothing on the wire. |
+
+**Coordinates.** Endpoints may be numbers, datetimes (`x0` and `x1`, or `y0`
+and `y1`, must agree; mixing raises) or category labels resolved through the
+axis category registry. Polar coordinates are refused (`links draw on
+cartesian axes only`) rather than drawn as a chord through the disc.
+
+**Dodge anchoring.** An endpoint whose `(x, y)` equals a point of a dodged
+scatter on the same axes takes that point's dodge offset (first matching row
+wins), so a link drawn to a dodged marker still touches it (scatter dodge
+contract below).
+
+**Picking.** Hover hit-tests the chords on the CPU (`_segmentHover`) and
+reports `floor(chord / steps)`: the **link row**, never a chord. The row-level
+`_cpu` copy holds each link's start point, and the kernel's exact readout
+(`interaction.pick`) projects the canonical row's `x0`/`y0` through
+`shipped_sel`. `pointPick` stays false (no GPU id pass for strokes), so box and
+lasso selection are absent rather than wrong.
+
+#### The scatter dodge contract
+
+`xy.scatter(..., dodge="y")` (or `"x"`) spreads markers that overlap on one
+category lane across that lane's band, so a cluster of events close in time
+stays readable. It is a placement of individual markers, so `dodge` pins the
+direct tier (`density=True` with `dodge` raises) and refuses streaming
+`append` (the layout is resolved over the rows a build sees).
+
+**When it is resolved.** Once per payload build, in data units, by
+`PayloadMixin._dodge_layout` → `_dodge.dodge_offsets`. The shipped `y` (or `x`)
+column is the canonical value plus its offset; the canonical store, pick
+readouts and selections keep the undodged lane. Every renderer — WebGL, SVG,
+PDF, native PNG — draws the shipped column, so they agree by construction. The
+pixel scale comes from `_nominal_plot_size`: a numeric figure width/height
+minus the authored `padding` (or the exporters' default gutters 62/14/10/42);
+a fluid dimension uses the exporters' own fallback (900 × 420, `_svg.layout`),
+so a fluid chart dodges exactly as its static export draws it.
+Zooming moves the dodged markers with their data coordinates; it does not
+re-pack them.
+
+**The layout.** The lane axis must be categorical (else `ValueError`); the run
+axis is the other one, in transformed space. Per lane, rows are ordered by run
+position (ties keep input order). Two lane neighbours belong to one cluster
+when their run-axis pixel gap is smaller than the sum of their drawn radii
+(`size / 2`; a continuous size channel maps linearly onto `size_range`), and
+clusters chain. A cluster of *m* markers is stacked in run order with
+neighbours `r_j + r_{j+1}` pixels apart (just touching), every gap shrinking
+to `spread · band / (m − 1)` when the stack would not fit in `dodge_spread`
+(default 0.8) of the band, and the stack is centred on the lane. The earliest
+member lands first on screen — top for `dodge="y"`, left for `"x"` — on
+either axis orientation. Non-finite rows keep offset 0. The lane axis
+autorange widens by `spread / 2` at both ends (before the usual margin) so the
+outer lanes' stacks stay in view and lanes stay evenly spaced.
 
 #### The funnel geometry contract
 
