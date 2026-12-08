@@ -228,8 +228,9 @@ def tooltip_title_demo():
 
 Tooltips often need context no axis shows — an owner, a status, a note. Name
 the column in `fields=` (or in a `{column}` placeholder) and XY ships it as text
-for the rows of each mark whose `data=` has it. Text is inserted as text, never
-parsed as HTML, and numbers use the field's `format=`. `footer=` adds one last,
+for the rows of each mark whose `data=` has it. (A column that another layer
+plots is read from that layer's own hover instead.) Text is inserted as text,
+never parsed as HTML, and numbers use the field's `format=`. `footer=` adds one last,
 muted line with the same placeholders as `title=` — a natural place for a hint
 such as "Click to open".
 

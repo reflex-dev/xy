@@ -853,9 +853,11 @@ announces. Enter/Space on the focused mark activates it exactly like a click.
 
 `xy.tooltip(fields=…)` (and `{…}` placeholders in `title=`/`footer=`) may
 name any column of a scatter, bar or column mark's `data=`, not only the
-columns bound to x/y/color/size. For each such mark, every named column that
-the mark does not bind to a channel and that its `data=` contains ships as
-text on that mark's traces (`row_text`). Line-like marks sort and decimate
+columns bound to x/y/color/size. Every named column that no mark of the
+chart binds to a channel ships as text on the traces of each such mark whose
+`data=` contains it (`row_text`). A column another layer plots is left out:
+that layer's own hover already reads it, and copying it onto every layer of a
+shared-data chart would change their readouts and format every row in Python. Line-like marks sort and decimate
 their rows, so per-row text could not stay aligned with what they draw; they
 keep channel-bound fields only. Columns named `trace` or `index` are never
 shipped: those keys identify the hovered row itself. Strings ship verbatim; numbers are formatted in Python

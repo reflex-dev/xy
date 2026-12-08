@@ -4145,6 +4145,11 @@ class Chart(Component):
         tooltip_aliases: dict[str, str] = {}
         tooltip_sources: dict[str, list[dict[str, Any]]] = {}
         tooltip_columns, tooltip_formats = _tooltip_text_columns(tooltips[-1] if tooltips else None)
+        if tooltip_columns:
+            # A column some layer plots already reaches the tooltip through
+            # that layer's own hover; only columns no mark plots ship as text.
+            plotted = set().union(*(_mark_bound_columns(m) for m in marks))
+            tooltip_columns = [name for name in tooltip_columns if name not in plotted]
         colorbar_candidates: list[dict[str, Any]] = []
         for m in marks:
             data = m.data if m.data is not None else self.data
@@ -5148,7 +5153,7 @@ def _tooltip_text_columns(node: Optional[Tooltip]) -> tuple[list[str], dict[str,
 
 
 def _mark_bound_columns(mark: Mark) -> set[str]:
-    """Column names a mark binds to a channel (they already reach tooltips)."""
+    """Column names a mark binds to a channel (they already reach its tooltip)."""
     bound = {value for value in (mark.x, mark.y) if isinstance(value, str)}
     for prop in ("color", "size", "z"):
         value = mark.props.get(prop)
@@ -5206,9 +5211,8 @@ def _apply_mark_row_metadata(
         columns = {name: _resolve(data, name, context=f"{kind}.event_fields") for name in names}
         _mark_rows.attach_event_fields(traces, columns, f"{kind} event_fields")
     if tooltip_columns and kind in _ROW_TEXT_KINDS:
-        bound = _mark_bound_columns(mark)
         for name in tooltip_columns:
-            if name in bound or name in _TOOLTIP_ROW_KEYS:
+            if name in _TOOLTIP_ROW_KEYS:
                 continue
             raw = _data_column(data, name)
             if raw is None:

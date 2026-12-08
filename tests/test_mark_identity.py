@@ -814,3 +814,16 @@ def test_browser_hidden_tooltip_still_announces_mark_names(tmp_path: Path) -> No
     )
     assert out["announced"] == "Bar 1 of 4. Alpha: 12 wins. Link"
     assert out["shown"] == "none"
+
+
+def test_tooltip_text_skips_columns_another_layer_plots() -> None:
+    data = {"c": ["a", "b"], "bar_v": [1.0, 2.0], "dot_v": [3.0, 4.0], "note": ["x", "y"]}
+    chart = xy.chart(
+        xy.bar(x="c", y="bar_v", data=data),
+        xy.scatter(x="c", y="dot_v", data=data),
+        xy.tooltip(fields=["c", "bar_v", "dot_v", "note"]),
+    )
+    traces = _payload(chart)["traces"]
+    # `dot_v` belongs to the scatter's hover, `bar_v` to the bar's; only the
+    # column no layer plots rides along as text.
+    assert [t.get("row_text") for t in traces] == [{"note": ["x", "y"]}, {"note": ["x", "y"]}]
