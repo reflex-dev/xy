@@ -503,8 +503,9 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   and re-renders, and the last one re-dispatches `xy:hover` with
   `exact: true`. Every pick but the first carries `silent: true`, so the
   kernel's `on_hover` runs once per band, for that first row. The Reflex
-  wrapper raises `on_point_hover` from that `exact: true` re-dispatch and its
-  `row`, in either mode, so it too sees one row per band, the primary one. It
+  wrapper raises `on_point_hover` from the `exact: true` re-dispatch and its
+  `row` in every mode: the single hovered row in nearest mode, and here one
+  row per band, the primary one. It
   used to raise it from every `pick_result` frame, which under a band left
   the handler with whichever series answered last
   (`tests/reflex_socket_connection.cjs`). Its throttle
