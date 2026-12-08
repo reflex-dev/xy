@@ -305,9 +305,11 @@ it is a mixed chart, which defaults to `mode="nearest"`; pass
 outside Reflex is the neutral chart and always defaults to `mode="nearest"`.
 
 A shared tooltip changes what the Reflex hover handlers receive.
-`on_point_hover` takes one row, so it fires for a band's primary row, never once
-per series; like every `on_point_hover` it is throttled to one call per 120 ms,
-latest wins, so a pointer sweeping across bands reports the one it rests on. The
+`on_point_hover` receives a point envelope, which describes one row (`trace`,
+`canonical_row_id`, `data`, `datum`), so under a shared tooltip that row is the
+band's primary row, never one call per series. Like every `on_point_hover` it
+is throttled to one call per 120 ms, latest wins: a pointer sweeping across
+bands reports the one it rests on and can skip the ones it crossed. The
 `on_hover` prop of a Reflex chart carries the whole band: its payload's `points`
 has one entry per series at the hovered x. That prop is not the core `on_hover`
 callback above, which still receives a single exact row.

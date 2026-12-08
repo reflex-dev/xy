@@ -507,9 +507,10 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   `on_point_hover` from replies, not from `on_hover`, and skips the silent
   ones, so it too sees one row per band, that row, instead of being left
   with whichever series answered last
-  (`tests/reflex_socket_connection.cjs`). Its 120 ms latest-wins throttle
-  (reflex-integration.md, hover events) still applies across bands, so it
-  fires at most once per band.
+  (`tests/reflex_socket_connection.cjs`). Its throttle
+  (reflex-integration.md, hover events) is not per band: it fires at most
+  once per 120 ms, the latest band replacing any pending row, so a band the
+  pointer crosses inside that window is skipped.
 - `xy.tooltip(show=False, mode="x")` keeps the hover contract — `xy:hover`
   with `points[]`, the kernel picks, the active dots — and drops only the
   tooltip element and the cursor line, as nearest mode drops only the
