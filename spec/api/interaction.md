@@ -506,9 +506,10 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   one, which differ once NaN rows were dropped (§19). Comparing them
   discarded every reply on such a series, so its band never turned exact
   (`tests/test_tooltip_band.py::test_browser_band_reply_names_the_canonical_row`).
-  The exact row keeps the shipped index it was requested at for every lookup
-  into the client's own arrays (sibling tooltip fields, the default time
-  precision); its `index` stays canonical for events
+  The exact row keeps the shipped index it was requested at for lookups into
+  its own series' client arrays (a tooltip field that series supplies, the
+  default time precision). A field another series supplies is still read at
+  that series' nearest sample. The row's `index` stays canonical for events
   (`test_browser_band_exact_row_keeps_its_time_precision`).
   Every pick but the first carries `silent: true`, so the
   kernel's `on_hover` runs once per band, for that first row. The Reflex
