@@ -1046,7 +1046,13 @@ dispatch per 120 ms with a leading edge and a latest-wins trailing flush:
 lets an `on_view_change`-computed detail chart track a pan/zoom live), and the
 resting viewport always lands as the last event with `phase: "final"`. Linked
 and republish sources are suppressed. Hover events are latest-wins and
-throttled to one dispatch per 120 ms. For viewport synchronization:
+throttled to one dispatch per 120 ms. `on_point_hover` is the client's exact
+hover: the wrapper raises it from `xy:hover` with `exact: true`, whose `row`
+is the kernel's reply for the hovered point (a shared-axis band's primary
+row), and turns the client's hover events on for it as it does for
+`on_hover`. It never reads `pick_result` frames, which are the view's:
+a band has one per series, and only the view knows which are current. For
+viewport synchronization:
 
 ```python
 @rx.event

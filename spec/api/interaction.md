@@ -502,11 +502,11 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   `pick` goes to the kernel per series; each exact reply replaces its own row
   and re-renders, and the last one re-dispatches `xy:hover` with
   `exact: true`. Every pick but the first carries `silent: true`, so the
-  kernel's `on_hover` runs once per band, for that first row. The reply
-  repeats the flag (wire-protocol.md, `pick_result`): the Reflex wrapper raises
-  `on_point_hover` from replies, not from `on_hover`, and skips the silent
-  ones, so it too sees one row per band, that row, instead of being left
-  with whichever series answered last
+  kernel's `on_hover` runs once per band, for that first row. The Reflex
+  wrapper raises `on_point_hover` from that `exact: true` re-dispatch and its
+  `row`, in either mode, so it too sees one row per band, the primary one. It
+  used to raise it from every `pick_result` frame, which under a band left
+  the handler with whichever series answered last
   (`tests/reflex_socket_connection.cjs`). Its throttle
   (reflex-integration.md, hover events) is not per band: it fires at most
   once per 120 ms, the latest band replacing any pending row, so a band the

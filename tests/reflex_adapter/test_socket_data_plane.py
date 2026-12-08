@@ -426,23 +426,6 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
             row = reply["message"]["row"]
             assert row["x"] == pytest.approx(3 / 15)
             assert row["y"] == pytest.approx(3 / 15 * 3.0)
-            assert "silent" not in reply["message"]
-
-            # a shared-axis band's secondary pick is answered too, flagged so
-            # the wrapper keeps it out of on_point_hover
-            await client.emit(
-                "msg",
-                {
-                    "fig": token,
-                    "mid": "m1",
-                    "m": {"type": "pick", "trace": 0, "index": 4, "seq": 8, "silent": True},
-                },
-                namespace="/_xy",
-            )
-            reply = await collector.next(collector.messages)
-            assert reply["message"]["seq"] == 8
-            assert reply["message"]["silent"] is True
-            assert reply["message"]["row"]["x"] == pytest.approx(4 / 15)
 
             # select -> selection mask as binary buffers
             await client.emit(

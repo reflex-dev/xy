@@ -233,13 +233,9 @@ The client enforces `msg.seq` only when it is present, and additionally
 accepts `msg.trace` and `msg.stale` for pending-request bookkeeping — no
 current kernel path emits either field.
 
-**`pick_result`** — `{type, seq, row, silent?}`. `row` is `null` when the index is out
+**`pick_result`** — `{type, seq, row}`. `row` is `null` when the index is out
 of range or `drill_seq` was stale; the reply ships regardless so the client
-clears its hover state. `silent: true` repeats the request's flag and is
-absent otherwise: a shared-axis band's secondary picks (interaction spec §7.3)
-are answered like any other, and a transport that raises its hover callback
-from replies — the Reflex wrapper's `on_point_hover` — skips those, as the
-kernel's `on_hover` does. A point row is
+clears its hover state. A point row is
 `{trace, index, x, y, x_kind, y_kind}` plus `color_value` or `color_category`
 and `size_value` when those channels exist. A heatmap row is
 `{trace, index, row, col}` plus `color_value` when the cell is finite. Picks
