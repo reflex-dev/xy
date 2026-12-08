@@ -327,7 +327,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
             val = float(t.grid.values[idx])
             if np.isfinite(val):
                 out["color_value"] = val
-        return out
+        return _with_row_identity(t, idx, out)
     if t.tooltip_rows is not None and idx < len(t.tooltip_rows):
         # Semantic rows replace the coordinate projection outright: for these
         # marks the x/y slots hold internal placement coordinates (a ribbon's
@@ -357,6 +357,26 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
     if sc and sc.mode == "continuous" and sc.values is not None:
         out["size_value"] = _json_scalar(float(sc.values[idx]))
     return _with_row_identity(t, idx, out)
+
+
+def _pad_row_metadata(t: "Trace", rows: int) -> None:
+    """Keep per-row identity/text aligned with appended rows (§11).
+
+    `append` carries no links, names, keys or text for its new rows, so they
+    get none: `None` per row, which every consumer already reads as "unset".
+    Without the padding a rebuilt payload indexed past the metadata lists.
+    """
+    pad: list[Any] = [None] * rows
+    if t.row_keys is not None:
+        t.row_keys = [*t.row_keys, *pad]
+    if t.hrefs is not None:
+        t.hrefs = [*t.hrefs, *pad]
+    if t.aria_labels is not None:
+        t.aria_labels = [*t.aria_labels, *pad]
+    if t.row_text:
+        t.row_text = {name: [*values, *pad] for name, values in t.row_text.items()}
+    if t.event_fields:
+        t.event_fields = {name: [*values, *pad] for name, values in t.event_fields.items()}
 
 
 def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:
@@ -1333,6 +1353,9 @@ def _drill_points(
         trace_update["channels"] = channels.ship_style_channels(
             t.style_channels, sel, writer.add_f32, writer.add_u8
         )
+    # Links, accessible names and tooltip text follow the drilled subset
+    # (interaction spec §11.6): the points ARE marks again.
+    fig._ship_row_text(trace_update, t, sel)
     return ({"traces": [trace_update]}, buffers)
 
 
@@ -1531,6 +1554,7 @@ def append_data(
         if tail is not None:
             channel = t.style_channels[name]
             channel.values = np.concatenate((channel.values, tail), axis=0)
+    _pad_row_metadata(t, len(ax))
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:

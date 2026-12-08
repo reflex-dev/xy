@@ -43,8 +43,9 @@ class PointData(TypedDict):
 
 
 class ScreenPoint(TypedDict):
-    """Canvas-relative CSS pixel coordinates; ``None`` for keyboard
-    activation, where no pointer position exists."""
+    """Canvas-relative CSS pixel coordinates. Keyboard activation (Enter or
+    Space on a focused mark) reports the focused mark's projected position;
+    ``None`` only when no position could be resolved."""
 
     x: Optional[float]
     y: Optional[float]
@@ -117,7 +118,7 @@ class PointClickEvent(_PointEventBase):
             "data": {"x": float, "y": float},   # f64 data-space coords
             "datum": {channel: value, ...},     # remaining per-point channels
             "screen": {"x": float | None, "y": float | None},  # CSS px;
-                                        # None for keyboard activation
+                                        # keyboard: the focused mark's position
             "modifiers": {"shift": bool, "alt": bool,
                           "ctrl": bool, "meta": bool},
         }

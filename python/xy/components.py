@@ -2037,9 +2037,10 @@ def bar(
         y_axis: Identifier of the y axis used by this mark.
         labels: Value labels drawn on each bar. ``True`` labels the drawn
             value; a number format string (``".0%"``, ``",.0f"``, ``"$,.1f"``
-            — the tooltip ``format=`` grammar) formats it; a column name or a
-            sequence supplies the text (one per bar, or one sequence per
-            series). Rendered live and in SVG/PNG exports.
+            — the tooltip ``format=`` grammar) formats it; any other string
+            names a ``data=`` column, and a sequence supplies the text (one
+            per bar, or one sequence per series). Rendered live and in
+            SVG/PNG exports.
         label_position: ``"outside"`` (past the bar end), ``"inside"`` (inside
             the end), ``"center"``, or ``"auto"`` — center for stacked and
             normalized multi-series bars, outside otherwise.
@@ -2172,9 +2173,10 @@ def column(
         y_axis: Identifier of the y axis used by this mark.
         labels: Value labels drawn on each bar. ``True`` labels the drawn
             value; a number format string (``".0%"``, ``",.0f"``, ``"$,.1f"``
-            — the tooltip ``format=`` grammar) formats it; a column name or a
-            sequence supplies the text (one per bar, or one sequence per
-            series). Rendered live and in SVG/PNG exports.
+            — the tooltip ``format=`` grammar) formats it; any other string
+            names a ``data=`` column, and a sequence supplies the text (one
+            per bar, or one sequence per series). Rendered live and in
+            SVG/PNG exports.
         label_position: ``"outside"`` (past the bar end), ``"inside"`` (inside
             the end), ``"center"``, or ``"auto"`` — center for stacked and
             normalized multi-series bars, outside otherwise.
@@ -5086,7 +5088,9 @@ def _apply_mark_transition_metadata(
         # Line-like marks sort their rows by x at ingest, so canonical row i is
         # not input row i: reorder the identities the same way.
         order: np.ndarray | None = None
-        if mark.kind in {"line", "area", "error_band"}:
+        # Polar line-likes keep the authored track order (marks.line skips the
+        # sort under polar), so their keys must not be permuted either.
+        if mark.kind in {"line", "area", "error_band"} and fig.coords != "polar":
             positions = _original_mark_positions(fig, mark, data, expected)
             if positions is not None:
                 order = np.argsort(positions, kind="stable")
@@ -5116,6 +5120,12 @@ _TOOLTIP_PLACEHOLDER = re.compile(r"\{([^}]+)\}")
 _TOOLTIP_RESERVED_FIELDS = frozenset(
     {"x", "y", "color", "size", "color_value", "color_category", "size_value", "name"}
 )
+# Row bookkeeping the client keys every hovered row by; a data column with one
+# of these names cannot be shipped as tooltip text without shadowing it.
+_TOOLTIP_ROW_KEYS = frozenset({"trace", "index"})
+# Marks whose direct-tier emitters ship `row_text` (interaction spec §11.5).
+# Line-likes sort and decimate their rows, so text could not stay aligned.
+_ROW_TEXT_KINDS = frozenset({"scatter", "bar", "column"})
 
 
 def _tooltip_text_columns(node: Optional[Tooltip]) -> tuple[list[str], dict[str, str]]:
@@ -5195,10 +5205,10 @@ def _apply_mark_row_metadata(
         names = _string_list(list(event_fields), f"{kind} event_fields") or []
         columns = {name: _resolve(data, name, context=f"{kind}.event_fields") for name in names}
         _mark_rows.attach_event_fields(traces, columns, f"{kind} event_fields")
-    if tooltip_columns:
+    if tooltip_columns and kind in _ROW_TEXT_KINDS:
         bound = _mark_bound_columns(mark)
         for name in tooltip_columns:
-            if name in bound:
+            if name in bound or name in _TOOLTIP_ROW_KEYS:
                 continue
             raw = _data_column(data, name)
             if raw is None:
@@ -5239,7 +5249,10 @@ def _apply_bar_labels(fig: Figure, mark: Mark, data: Any, traces: list[Any]) -> 
     if spec is True:
         number_format = ".0%" if mode == "normalized" else None
     elif isinstance(spec, str):
-        column = _data_column(data, spec)
+        # A number format wins over a column of the same name: checking the
+        # data first would make a Reflex plan probe record ".0%" as a
+        # required column and fail every later bind.
+        column = None if _mark_rows.is_number_spec(spec) else _data_column(data, spec)
         if column is not None:
             raw_texts = _mark_rows.per_series_rows(column, len(traces), n_items, f"{kind} labels")
         elif _mark_rows.is_number_spec(spec):

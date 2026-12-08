@@ -133,7 +133,7 @@ Object.assign(ChartView.prototype, {
     }
     // Text columns the tooltip names that no channel carries (`row_text`,
     // interaction spec §11). Strings only — rendered with textContent.
-    const text = g.trace && g.trace.row_text;
+    const text = this._markTrace(hit)?.row_text;
     if (text && typeof text === "object") {
       for (const [name, values] of Object.entries(text)) {
         if (row[name] !== undefined || !Array.isArray(values)) continue;
@@ -1176,13 +1176,14 @@ Object.assign(ChartView.prototype, {
   },
 
   _renderTooltip(row, clientX, clientY, options: any = {}) {
-    if (!row || this.spec.show_tooltip === false) {
+    if (!row) {
       this._hideTooltip();
       return;
     }
+    const hidden = this.spec.show_tooltip === false;
     const items = this._tooltipItems(row);
     const lines = this._tooltipLines(items);
-    if (!this._customTooltip) {
+    if (!this._customTooltip && !hidden) {
       // textContent/text nodes, not innerHTML: field labels and category
       // values are user data and must never be parsed as markup.
       this._renderBuiltinTooltip(items);
@@ -1204,6 +1205,14 @@ Object.assign(ChartView.prototype, {
         ? `${noun} ${prefix.flat + 1} of ${prefix.total}. ${spoken}`
         : spoken;
       if (this.a11yLive.textContent !== announcement) this.a11yLive.textContent = announcement;
+    }
+    // `show=False` hides the visual tooltip only: the live region above still
+    // names the focused mark (and its link), or keyboard users would walk
+    // linked bars in silence (interaction spec §11.4).
+    if (hidden) {
+      // Also drops the anchor, so a later draw cannot re-show it.
+      this._hideTooltip();
+      return;
     }
     this.tooltip.style.display = "block";
     const pos = this._tooltipAnchorPx();

@@ -780,7 +780,8 @@ A chart that replaces hand-built HTML bars must let each bar say *which
 thing* it is: to the app (click/hover events), to the browser (a link), to a
 screen reader (an accessible name), and to the tooltip (arbitrary text). The
 per-row options below live on `xy.scatter`, `xy.bar`, and `xy.column`; `key=`
-works on every mark. Implementation: `python/xy/_mark_rows.py` (validation and
+is accepted by the marks whose constructors take it — `scatter`, `line`,
+`area`, `error_band`, `errorbar`, `funnel`, `bar`, and `column`. Implementation: `python/xy/_mark_rows.py` (validation and
 conversion), `components._apply_mark_row_metadata` (resolution against
 `data=`), `interaction._with_row_identity` (exact pick),
 `_payload._ship_row_text` (wire), `js/src/53_interaction.ts` (links,
@@ -803,17 +804,20 @@ The exact pick (`interaction.row_dict`) gains three optional fields, absent
 when the mark does not declare them so existing payloads keep their shape:
 
 - `key` — the author's `key=` value for the row, JSON-safe (NumPy scalars
-  unwrap, datetimes become ISO strings, missing values become `None`). Line,
-  area and error-band marks sort rows by x at ingest; keys are reordered the
-  same way so `key` always names the drawn row. Stacked segments share their
-  category's key.
+  unwrap, `datetime64` of any unit and datetimes become ISO strings, missing
+  values become `None`). Cartesian line, area and error-band marks sort rows
+  by x at ingest; keys are reordered the same way so `key` always names the
+  drawn row. Polar line-likes keep the authored track order, and so do their
+  keys. Stacked segments share their category's key.
 - `series` — the trace name, which tells a stacked segment's series apart.
 - `fields` — `{column: value}` for each column named by `event_fields=`.
 
 `key`/`event_fields` never cross the wire: the kernel holds them and attaches
-them to the `pick` reply, so they reach `on_click`/`on_hover`, the Reflex
-envelopes, and `Selection.rows()` projections, but not kernel-less
-standalone HTML. Bars record `shipped_sel` like scatter, so a pick after a
+them to the `pick` reply — grid (heatmap) picks included — so they reach
+`on_click`/`on_hover`, the Reflex envelopes, and `Selection.rows()`
+projections, but not kernel-less standalone HTML. An aggregated density
+surface has no rows to identify; once it drills into points, every exact pick
+carries the identity again. Bars record `shipped_sel` like scatter, so a pick after a
 dropped NaN segment (§19) still resolves to the right canonical row and key.
 
 ### 11.3 Links: `href=`, `href_target=`
@@ -842,15 +846,19 @@ walk, as a hidden funnel does (bars are geometry, not samples — the §10
 point-series exception does not apply). The live region announces
 `"Bar N of total. <name>"` where `<name>` is the row's `aria_label` when set,
 else the tooltip text, and appends `". Link"` when the mark has an `href`.
-Enter/Space on the focused mark activates it exactly like a click.
+`xy.tooltip(show=False)` hides only the visual tooltip; the live region still
+announces. Enter/Space on the focused mark activates it exactly like a click.
 
 ### 11.5 Tooltip text columns and footer
 
 `xy.tooltip(fields=…)` (and `{…}` placeholders in `title=`/`footer=`) may
-name any column of a mark's `data=`, not only the columns bound to
-x/y/color/size. For each mark, every named column that the mark does not bind
-to a channel and that its `data=` contains ships as text on that mark's
-traces (`row_text`). Strings ship verbatim; numbers are formatted in Python
+name any column of a scatter, bar or column mark's `data=`, not only the
+columns bound to x/y/color/size. For each such mark, every named column that
+the mark does not bind to a channel and that its `data=` contains ships as
+text on that mark's traces (`row_text`). Line-like marks sort and decimate
+their rows, so per-row text could not stay aligned with what they draw; they
+keep channel-bound fields only. Columns named `trace` or `index` are never
+shipped: those keys identify the hovered row itself. Strings ship verbatim; numbers are formatted in Python
 with the field's `format=` number spec (the same grammar, `_svg._fmt_number_spec`)
 or plain text, so the readout is identical with or without a kernel. The
 client copies them onto the local row and the exact reply keeps them; every
@@ -870,7 +878,11 @@ author strings, so they ride the JSON spec — never numbers (§29) — indexed 
 shipped mark (NaN rows dropped, §19). A density-tier scatter has no marks to
 carry them, so a scatter with any of them keeps direct draw up to the
 per-point-channel ceiling (`DIRECT_SOFT_CEILING`), like per-point style
-channels; beyond it the density grid drops them — recorded in dossier §28.
+channels; beyond it the density grid drops them and every drilled point
+window ships its subset's values again (`_drill_points`; the client stores
+them on the drilled window's trace) — recorded in dossier §28. A streaming
+`append` gives its new rows no link, name, key, text or event fields (`None`),
+keeping every list aligned with the canonical rows.
 The fields are additive and the protocol stays at 15: a cached client that
 ignores them draws the same scene and only forgoes links, names and the extra
 tooltip lines (wire-protocol §7).

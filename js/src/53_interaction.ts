@@ -477,6 +477,7 @@ Object.assign(ChartView.prototype, {
     const hadHover = this._hoverId !== -1;
     this._hoverId = -1;
     this._hoverTarget = null;
+    this._syncLinkCursor(null);
     this._lastHoverXY = null;
     this._a11yKeyboardReadout = null;
     this._pickSeq = (this._pickSeq || 0) + 1;
@@ -508,6 +509,15 @@ Object.assign(ChartView.prototype, {
     });
   },
 
+  // The spec entry whose per-mark arrays the hit's index addresses: the
+  // drilled subset's for a density trace's drilled point, else the trace's.
+  _markTrace(hit) {
+    const g = hit && hit.g;
+    if (!g) return null;
+    if (g.tier === "density") return g.drill ? g.drill.trace : null;
+    return g.trace || null;
+  },
+
   _a11yBarTrace(g) {
     const kind = g && g.trace && g.trace.kind;
     return (kind === "bar" || kind === "column") && !!g.trace.bar;
@@ -516,19 +526,20 @@ Object.assign(ChartView.prototype, {
   // Per-mark identity shipped on the trace (interaction spec §11): the
   // author's accessible name and link for the hit row, or null.
   _markAriaLabel(hit) {
-    const values = hit && hit.g && hit.g.trace && hit.g.trace.aria_label;
+    const values = this._markTrace(hit)?.aria_label;
     const value = Array.isArray(values) ? values[hit.index] : null;
     return typeof value === "string" && value ? value : null;
   },
 
   _markHref(hit) {
-    const values = hit && hit.g && hit.g.trace && hit.g.trace.href;
+    const values = this._markTrace(hit)?.href;
     const value = Array.isArray(values) ? values[hit.index] : null;
     return typeof value === "string" && isSafeHref(value) ? value : null;
   },
 
   _hasMarkLinks() {
-    return (this.gpuTraces || []).some((g) => Array.isArray(g.trace && g.trace.href));
+    return (this.gpuTraces || []).some((g) => Array.isArray(g.trace && g.trace.href)
+      || Array.isArray(g.drill && g.drill.trace && g.drill.trace.href));
   },
 
   // Link cursor over a mark with an href: a data attribute keyed by the
@@ -546,7 +557,7 @@ Object.assign(ChartView.prototype, {
   _followHref(hit, e) {
     const href = this._markHref(hit);
     if (!href) return false;
-    const target = hit.g.trace.href_target === "_self" && !(e && (e.ctrlKey || e.metaKey))
+    const target = this._markTrace(hit).href_target === "_self" && !(e && (e.ctrlKey || e.metaKey))
       ? "_self" : "_blank";
     if (target === "_self") {
       window.location.assign(href);
@@ -622,6 +633,7 @@ Object.assign(ChartView.prototype, {
       this._hideTooltip();
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._a11yKeyboardReadout = null;
       // Invalidate an exact-value reply already in flight so dismissal cannot

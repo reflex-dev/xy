@@ -408,8 +408,10 @@ own sampling. See
 
 Pass `fields=` and `format=` to `xy.tooltip()`, e.g.
 `xy.tooltip(fields=["revenue", "growth"], labels={"revenue": "Revenue", "growth": "Growth"}, format={"revenue": ",.0f", "growth": ".1%"})`.
-Only source columns bound to a rendered channel (x, y, color, size, or
-heatmap value) can be used as tooltip fields.
+Columns bound to a rendered channel (x, y, color, size, or heatmap value) read
+from that channel; any other column of a scatter or bar mark's `data=` ships as
+text — in `fields=`, `title=`, or `footer=` placeholders. See
+[Text Columns and a Footer](#text-columns-and-a-footer).
 
 ### How do I put data values in the tooltip title?
 

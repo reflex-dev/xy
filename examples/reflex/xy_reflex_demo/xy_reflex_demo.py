@@ -374,7 +374,7 @@ def ranking_bars_chart() -> xy.Chart:
             ],
         ),
         xy.y_axis(reverse=True),
-        xy.tooltip(fields=["closed", "lead"], footer="Click to open {team}"),
+        xy.tooltip(fields=["closed", "lead"], footer="Click to select {team}"),
         xy.interaction_config(navigation=False),
         title="Closed tickets by team",
         width="100%",
@@ -1437,11 +1437,13 @@ def index() -> rx.Component:
                 code_accordion(Demo.cond_summary, Demo.toggle_ds, cond_data_view),
             ),
             section(
-                "11 · Dashboard bars that open a drill-down",
+                "11 · Dashboard bars that report which bar was clicked",
                 "Value labels past each bar, percentages inside stacked "
                 "segments of at least 10%, and every bar clickable: "
-                "on_point_click receives the bar's key, its series, and the "
-                "event_fields columns. Arrow keys walk the bars; Enter clicks.",
+                "on_point_click receives the bar's key and series (the "
+                "ranking adds its event_fields column), shown in the readout "
+                "below — the hook a drill-down would open from. Arrow keys "
+                "walk the bars; Enter clicks.",
                 rx.vstack(
                     dashboard_bars_view(),
                     kv(

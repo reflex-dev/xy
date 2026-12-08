@@ -365,15 +365,20 @@ writer and the native PNG raster, and they are `pointer-events: none`, so a
 label never steals its bar's click.
 
 - **Text.** `True` labels the drawn value (`tip - base`; a normalized stack's
-  fraction, formatted `".0%"` by default). A string is a column of `data=`
-  when the data has it, otherwise it must be a number format in the tooltip
-  grammar (`".0%"`, `",.0f"`, `"$,.1f"`); anything else is a `ValueError`
-  rather than a silently literal label. A sequence (one per bar, or one per
+  fraction, formatted `".0%"` by default). A string that parses as a number
+  format in the tooltip grammar (`".0%"`, `",.0f"`, `"$,.1f"`) formats the
+  value; any other string must be a column of `data=`, and an unknown one is a
+  `ValueError` rather than a silently literal label. The format check runs
+  first so a Reflex plan probe never records a format as a required column. A sequence (one per bar, or one per
   series for matrix `y`) supplies the text; `None` skips a bar. Zero-length
   and non-finite bars get no label.
-- **Placement.** `label_position="outside"` anchors past the bar end,
-  `"inside"` inside the end, `"center"` at the segment midpoint, each with a
-  4 px gap; negative bars and a reversed value axis flip the side. `"auto"`
+- **Placement.** `label_position="outside"` anchors past the bar end and
+  `"inside"` inside the end, each with a 4 px gap; `"center"` sits at the
+  segment midpoint with no gap, measured in the value axis's scale (a log bar
+  from 1 to 100 centres at 10). Negative bars and a reversed value axis flip
+  the side. A label projects through its bar's own axes (`x_axis`/`y_axis` on
+  the annotation, shipped only when not primary), so a bar on `y2` is labelled
+  on `y2` in the browser, SVG and PNG alike. `"auto"`
   is `"center"` for stacked/normalized multi-series bars (a stacked segment
   has no free outer end) and `"outside"` otherwise.
 - **Minimum share.** `label_min_share` hides a label whose bar is less than

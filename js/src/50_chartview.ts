@@ -10189,6 +10189,7 @@ export class ChartView {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._hideTooltip();
@@ -10214,6 +10215,9 @@ export class ChartView {
           this._hideTooltip();
         }
       } else if (this._hoverBand(e, cssX, cssY, bandMode)) {
+        // The band owns the tooltip, but the pointer may still be over a
+        // linked bar: the link cursor follows the actual hit (§11.3).
+        if (this._hasMarkLinks()) this._syncLinkCursor(this._hoverAt(cssX, cssY));
         return;
       }
     }

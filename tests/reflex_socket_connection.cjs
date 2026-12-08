@@ -480,7 +480,9 @@ test("on_point_hover is the view's exact hover, not a pick reply", async () => {
     await delay(300);
     assert.deepEqual(hovered, [{
       version: 1, type: "point_hover", token: "figure-token",
-      trace: 0, canonical_row_id: 1, data: { x: 1, y: 5 }, datum: { series: "Booked" },
+      trace: 0, canonical_row_id: 1, data: { x: 1, y: 5 },
+      // The mark identity is lifted out of `datum` (interaction spec §11).
+      key: null, series: "Booked", fields: {}, datum: {},
     }]);
     // Unmounting stops listening.
     cleanup();

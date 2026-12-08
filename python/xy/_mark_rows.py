@@ -134,6 +134,11 @@ def cell_text(value: Any, number_format: Optional[str] = None) -> Optional[str]:
 def _row_list(raw: Any) -> list[Any]:
     if hasattr(raw, "to_list"):
         return list(raw.to_list())
+    dtype = getattr(raw, "dtype", None)
+    if isinstance(raw, np.ndarray) and dtype is not None and dtype.kind in "mM":
+        # `tolist()` turns datetime64[ns]/timedelta64[ns] into bare integers;
+        # keep the NumPy scalars so `json_value` renders ISO strings.
+        return list(raw.reshape(-1)) if raw.ndim else [raw[()]]
     if hasattr(raw, "tolist") and not isinstance(raw, (str, bytes)):
         out = raw.tolist()
         return out if isinstance(out, list) else [out]
@@ -288,6 +293,26 @@ def contrast_text_color(css: Any) -> Optional[str]:
     return _funnel_label_color(css)
 
 
+def _scale_midpoint(fig: Figure, axis_id: str, lo: float, hi: float) -> float:
+    """The data value drawn halfway between `lo` and `hi` on `axis_id`.
+
+    On a log axis a bar from 1 to 100 is centred at 10, not 50.5; symlog
+    likewise. Linear axes keep the arithmetic midpoint.
+    """
+    scale = fig._axis_scale(axis_id)
+    if scale == "log" and lo > 0.0 and hi > 0.0:
+        return float(10.0 ** ((math.log10(lo) + math.log10(hi)) / 2.0))
+    if scale == "symlog":
+        constant = float(fig.axis_options.get(axis_id, {}).get("constant") or 1.0)
+
+        def forward(v: float) -> float:
+            return math.copysign(math.log1p(abs(v) / constant), v)
+
+        mid = (forward(lo) + forward(hi)) / 2.0
+        return math.copysign(constant * math.expm1(abs(mid)), mid)
+    return (lo + hi) / 2.0
+
+
 def add_bar_labels(
     fig: Figure,
     traces: list[Trace],
@@ -329,7 +354,7 @@ def add_bar_labels(
             d = 1.0 if (hi >= lo) != reversed_axis else -1.0
             pad = BAR_LABEL_PAD_PX
             if position == "center":
-                at = (lo + hi) / 2.0
+                at = _scale_midpoint(fig, value_axis, lo, hi)
                 anchor, dx, dy, va = "middle", 0.0, 0.0, "center"
             elif horizontal:
                 at = hi
@@ -356,4 +381,6 @@ def add_bar_labels(
                 style={"font_size": size, "vertical_align": va},
                 # Mark-owned: a legend toggle hides the label with its bar.
                 owner={"trace": trace.id, "category": -1},
+                # A bar on x2/y2 labels itself on x2/y2.
+                axes=(trace.x_axis, trace.y_axis),
             )

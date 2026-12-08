@@ -669,3 +669,148 @@ def test_browser_tooltip_shows_unbound_text_columns_and_a_footer(tmp_path: Path)
     assert out["values"] == ["12", "Ann", "<b>bold</b>"]
     assert out["footer"] == "Click to open Alpha"
     assert out["markup"] == 0, "row text must be inserted as text, never parsed"
+
+
+# -- review follow-ups -----------------------------------------------------------
+
+
+def test_value_labels_bind_to_the_bars_secondary_axis() -> None:
+    chart = xy.bar_chart(
+        xy.line([0.0, 1.0], [0.0, 1.0]),
+        xy.bar(["a", "b"], [500.0, 250.0], y_axis="y2", labels=True),
+        xy.y_axis(domain=(0.0, 1.0)),
+        xy.y_axis(id="y2", domain=(0.0, 1000.0), side="right"),
+        width=400,
+        height=300,
+    )
+    labels = _labels(chart)
+    assert {(a.get("x_axis"), a.get("y_axis")) for a in labels} == {(None, "y2")}
+    # Primary-axis labels stay byte-identical: no axis keys at all.
+    assert not {"x_axis", "y_axis"} & set(_labels(_ranking(labels=True))[0])
+    # Projected through y2 the labels land inside the plot; through y they
+    # would sit hundreds of plot-heights above it.
+    svg = chart.to_svg()
+    ys = [float(m) for m in re.findall(r'<tspan[^>]*\by="([0-9.\-]+)"[^>]*>(?:500|250)<', svg)]
+    assert len(ys) == 2 and all(0.0 < y < 300.0 for y in ys), ys
+
+
+def test_center_labels_sit_at_the_scale_midpoint_on_a_log_axis() -> None:
+    chart = xy.column_chart(
+        xy.column(["a"], [99.0], base=1.0, labels=True, label_position="center"),
+        xy.y_axis(type_="log"),
+    )
+    assert _labels(chart)[0]["y"] == pytest.approx(10.0)
+
+
+def test_polar_line_keys_keep_the_authored_order() -> None:
+    chart = xy.polar_chart(xy.line([350.0, 10.0], [1.0, 2.0], key=["end", "start"]))
+    fig = chart.figure()
+    assert [fig.pick(0, i)["key"] for i in range(2)] == ["end", "start"]
+
+
+def test_nanosecond_datetime_keys_are_iso_strings() -> None:
+    keys = np.array(["2026-01-02T03:04:05", "2026-01-03"], dtype="datetime64[ns]")
+    fig = xy.scatter_chart(xy.scatter([1.0, 2.0], [3.0, 4.0], key=keys)).figure()
+    assert fig.pick(0, 0)["key"].startswith("2026-01-02T03:04:05")
+
+
+def test_heatmap_picks_carry_the_series_name() -> None:
+    fig = xy.heatmap_chart(xy.heatmap([[1.0, 2.0], [3.0, 4.0]], name="grid")).figure()
+    assert fig.pick(0, 1)["series"] == "grid"
+
+
+def test_append_pads_row_metadata_for_new_rows() -> None:
+    chart = xy.scatter_chart(
+        xy.scatter(
+            [1.0, float("nan")],
+            [3.0, 4.0],
+            href=["/a", "/b"],
+            aria_label=["A", "B"],
+            key=["a", "b"],
+        )
+    )
+    fig = chart.figure()
+    fig.build_payload()
+    message, _buffers = fig.append(0, [3.0], [5.0])
+    trace = message["spec"]["traces"][0]
+    assert trace["href"] == ["/a", None]  # row 1 is NaN and is not shipped
+    assert trace["aria_label"] == ["A", None]
+    assert fig.pick(0, 1)["key"] is None
+
+
+def test_drilled_points_ship_their_links_and_names() -> None:
+    from xy.config import SCATTER_DENSITY_THRESHOLD  # noqa: PLC0415
+
+    n = SCATTER_DENSITY_THRESHOLD + 50_000
+    rng = np.random.default_rng(3)
+    x, y = rng.uniform(0, 100, n), rng.uniform(0, 100, n)
+    hrefs = [f"/p/{i}" for i in range(n)]
+    fig = xy.scatter_chart(xy.scatter(x, y, href=hrefs, density=True)).figure()
+    fig.build_payload()
+    update, _ = fig.density_view(0, 40.0, 41.0, 40.0, 41.0, 512, 384)
+    drilled = update["traces"][0]
+    assert drilled["mode"] == "points"
+    shipped = [int(h.rsplit("/", 1)[1]) for h in drilled["href"]]
+    assert len(shipped) == drilled["x"]["len"]
+    # Each shipped link belongs to the point at the same position: its
+    # canonical row lies inside the (padded) drilled window.
+    (lo_x, hi_x), (lo_y, hi_y) = drilled["x_range"], drilled["y_range"]
+    assert all(lo_x <= x[i] <= hi_x and lo_y <= y[i] <= hi_y for i in shipped)
+
+
+def test_label_formats_are_not_plan_columns() -> None:
+    pytest.importorskip("reflex")
+    from reflex_xy.plan import build_plan  # noqa: PLC0415
+
+    plan = build_plan("bar_chart", (xy.bar("team", "wins", labels=".0%"),), {})
+    assert ".0%" not in plan.columns
+    plan = build_plan("bar_chart", (xy.bar("team", "wins", labels="owner"),), {})
+    assert "owner" in plan.columns
+
+
+def test_tooltip_text_skips_line_marks_and_row_bookkeeping_names() -> None:
+    data = {"x": [1.0, 2.0], "y": [3.0, 4.0], "note": ["a", "b"], "index": ["i", "j"]}
+    line = xy.line_chart(xy.line("x", "y", data=data), xy.tooltip(fields=["note"]))
+    assert "row_text" not in _payload(line)["traces"][0]
+    scatter = xy.scatter_chart(
+        xy.scatter("x", "y", data=data), xy.tooltip(fields=["note", "index"])
+    )
+    assert _payload(scatter)["traces"][0]["row_text"] == {"note": ["a", "b"]}
+
+
+_HIDDEN_TIP_PROBE = r"""
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const v = window.__fcProbeView;
+    for (let i = 0; i < 200 && !(v.gpuTraces[0] && v.gpuTraces[0]._cpu); i++) await sleep(25);
+    v._drawNow();
+    v.canvas.focus();
+    v.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    const announced = v.a11yLive.textContent;
+    v._drawNow();
+    document.body.setAttribute("data-xy-hidden", JSON.stringify({
+      announced, shown: v.tooltip.style.display,
+    }));
+  } catch (e) {
+    document.body.setAttribute("data-xy-hidden-error", String(e.stack || e));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_hidden_tooltip_still_announces_mark_names(tmp_path: Path) -> None:
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the hidden tooltip probe")
+    out = run_browser_probe(
+        chromium,
+        probe_document(_link_chart(children=(xy.tooltip(show=False),)), _HIDDEN_TIP_PROBE),
+        tmp_path / "hidden.html",
+        "data-xy-hidden",
+        label="hidden tooltip announcements",
+    )
+    assert out["announced"] == "Bar 1 of 4. Alpha: 12 wins. Link"
+    assert out["shown"] == "none"

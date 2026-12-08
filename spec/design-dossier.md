@@ -1107,8 +1107,10 @@ accessible names (`aria_label`) and tooltip text columns (`row_text`) ship one
 string per drawn mark, so a density grid — which has no marks — cannot carry
 them. A scatter that declares any of them therefore keeps direct draw up to
 `DIRECT_SOFT_CEILING`, the same ceiling per-point style channels get; past it
-the density tier drops them (the kernel-side `key`/`event_fields` still ride
-every exact pick, drilled points included). Bar value labels with
+the density surface carries none, and each drilled point window ships its own
+subset's values (the kernel-side `key`/`event_fields` ride every exact pick,
+drilled points included). Line-like marks do not take per-row tooltip text at
+all: sorting and M4 decimation would detach the text from the drawn rows. Bar value labels with
 `label_position="outside"` widen an unconfigured value axis's margin to 0.12 so
 the labels are not clipped; an authored margin or domain wins.
 

@@ -67,6 +67,7 @@ from ._svg import (
     _title_metrics,
     affine_fast_path,
     annotation_label_placement,
+    annotation_scales,
     apply_export_background,
     axis_ticks,
     hexbin_ring,
@@ -1153,6 +1154,7 @@ def render_raster(
         phase="text",
         default_text=_css(dom_style.get("--chart-annotation-text"), "") or default_text,
         polar=polar,
+        scales=(x_scales, y_scales),
     )
     # "none" silences the whole axis chrome (sparklines); "off" hides only the
     # label text and keeps baselines and the axis title (mpl shared axes).
@@ -1714,6 +1716,7 @@ def _emit_annotations(
     phase: str = "marks",
     polar: "Optional[_PolarProjection]" = None,
     default_text: str = _TEXT,
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]" = None,
 ) -> None:
     px0, py0 = plot["x"], plot["y"]
     text_phase = phase == "text"
@@ -1821,8 +1824,9 @@ def _emit_annotations(
             if polar is not None:
                 cmd.polar_clip(polar)
         if text_phase and ann.get("text"):
+            ax_x, ax_y = annotation_scales(ann, sx, sy, scales)
             x, y, label_anchor, vertical_align = annotation_label_placement(
-                ann, style, sx, sy, plot, width, height, polar
+                ann, style, ax_x, ax_y, plot, width, height, polar
             )
             if not (np.isfinite(x) and np.isfinite(y)):
                 continue
