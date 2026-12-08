@@ -2,6 +2,20 @@ import { XY_CHROME_CSS } from "./20_theme";
 import { ChartView } from "./50_chartview";
 import { markOf } from "./55_marks";
 
+// Link schemes a mark may open (interaction spec §11). Python refuses every
+// other explicit scheme at build; this re-check guards an edited HTML export.
+// Browsers ignore whitespace/control characters inside a scheme, so the test
+// runs on the stripped form ("java\tscript:" is still javascript:).
+const SAFE_HREF_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
+
+function isSafeHref(href) {
+  if (typeof href !== "string" || !href.trim()) return false;
+  // eslint-disable-next-line no-control-regex
+  const probe = href.trim().replace(/[\u0000-\u0020\u007f]/g, "");
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(probe);
+  return !scheme || SAFE_HREF_SCHEMES.has(scheme[1].toLowerCase());
+}
+
 // ChartView interaction: pointer/drag/wheel wiring, crosshair, box + lasso
 // selection, the modebar, and the animated view (pan/zoom) state machine.
 // Split out of 50_chartview.js; augments the prototype so `this.*` is
@@ -482,12 +496,64 @@ Object.assign(ChartView.prototype, {
     // geometry; ordinary point-series navigation deliberately keeps the full
     // retained CPU rows even when the legend hides their paint, preserving
     // the pre-funnel accessibility path and stable "Point N of total" count.
+    // Bars walk in series then category order, like any other point series
+    // (interaction spec §11). They are geometry, not samples, so a
+    // legend-hidden bar series leaves the walk the way a hidden funnel does.
     return (this.gpuTraces || []).filter((g) => {
       const mark = markOf(g.trace.kind);
-      return (mark.pointPick || mark.stageNav) && g.tier !== "density" &&
-        (!mark.stageNav || !g._legendHidden) && g._cpu &&
+      const bar = this._a11yBarTrace(g);
+      return (mark.pointPick || mark.stageNav || bar) && g.tier !== "density" &&
+        (!(mark.stageNav || bar) || !g._legendHidden) && g._cpu &&
         g._cpu.x && g._cpu.y && this._a11yGroupCount(g) > 0;
     });
+  },
+
+  _a11yBarTrace(g) {
+    const kind = g && g.trace && g.trace.kind;
+    return (kind === "bar" || kind === "column") && !!g.trace.bar;
+  },
+
+  // Per-mark identity shipped on the trace (interaction spec §11): the
+  // author's accessible name and link for the hit row, or null.
+  _markAriaLabel(hit) {
+    const values = hit && hit.g && hit.g.trace && hit.g.trace.aria_label;
+    const value = Array.isArray(values) ? values[hit.index] : null;
+    return typeof value === "string" && value ? value : null;
+  },
+
+  _markHref(hit) {
+    const values = hit && hit.g && hit.g.trace && hit.g.trace.href;
+    const value = Array.isArray(values) ? values[hit.index] : null;
+    return typeof value === "string" && isSafeHref(value) ? value : null;
+  },
+
+  _hasMarkLinks() {
+    return (this.gpuTraces || []).some((g) => Array.isArray(g.trace && g.trace.href));
+  },
+
+  // Link cursor over a mark with an href: a data attribute keyed by the
+  // defeatable canvas stylesheet, never an inline cursor.
+  _syncLinkCursor(hit) {
+    if (!this.canvas) return;
+    if (this._markHref(hit)) this.canvas.dataset.xyLink = "";
+    else delete this.canvas.dataset.xyLink;
+  },
+
+  // Open a mark's link: a new tab with no opener and no referrer by default
+  // (`href_target="_blank"`), or this page for `"_self"`. Ctrl/Cmd forces a
+  // new tab, as it does on an ordinary link. Runs without a kernel, so links
+  // work in standalone HTML.
+  _followHref(hit, e) {
+    const href = this._markHref(hit);
+    if (!href) return false;
+    const target = hit.g.trace.href_target === "_self" && !(e && (e.ctrlKey || e.metaKey))
+      ? "_self" : "_blank";
+    if (target === "_self") {
+      window.location.assign(href);
+    } else {
+      window.open(href, "_blank", "noopener,noreferrer");
+    }
+    return true;
   },
 
   // stageNav walks what is DRAWN: a funnel category filter narrows the group
@@ -511,9 +577,15 @@ Object.assign(ChartView.prototype, {
       return;
     }
     if (activate) {
-      if (!this._interactionFlag("click") || !this._hoverTarget) return;
-      e.preventDefault();
       const hit = this._hoverTarget;
+      if (!hit) return;
+      const clickOn = this._interactionFlag("click");
+      if (!clickOn && !this._markHref(hit)) return;
+      e.preventDefault();
+      if (!clickOn) {
+        this._followHref(hit, e);
+        return;
+      }
       const rect = this.canvas.getBoundingClientRect();
       const clientX = this._lastHoverXY?.clientX ?? rect.left;
       const clientY = this._lastHoverXY?.clientY ?? rect.top;
@@ -541,6 +613,7 @@ Object.assign(ChartView.prototype, {
         }
         this.comm.send(msg);
       }
+      this._followHref(hit, e);
       return;
     }
     if (e.key === "Escape") {
@@ -647,12 +720,19 @@ Object.assign(ChartView.prototype, {
       this._ignoreNextClick = false;
       return;
     }
-    if (!this._interactionFlag("click")) return;
+    // A mark link works with the click event switch off: `href=` alone makes
+    // the mark a link (interaction spec §11).
+    const clickOn = this._interactionFlag("click");
+    if (!clickOn && !this._hasMarkLinks()) return;
     const rect = this.canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const [x, y] = this._dataFromCanvas(cssX, cssY);
     const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    if (!clickOn) {
+      if (hit) this._followHref(hit, e);
+      return;
+    }
     const detail = {
       x,
       y,
@@ -681,6 +761,7 @@ Object.assign(ChartView.prototype, {
       }
       this.comm.send(msg);
     }
+    if (hit) this._followHref(hit, e);
   },
 
   _updateBand(band, e) {

@@ -10225,6 +10225,7 @@ export class ChartView {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._hideTooltip();
@@ -10247,6 +10248,7 @@ export class ChartView {
     }
     this._hoverId = id;
     this._hoverTarget = hit;
+    this._syncLinkCursor(hit);
     this._showTooltip(hit, e.clientX, e.clientY);
     this._drawKeepPick();
   }

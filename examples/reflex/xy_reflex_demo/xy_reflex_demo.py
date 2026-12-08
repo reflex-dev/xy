@@ -345,6 +345,70 @@ def drilldown_chart(n: int = DRILLDOWN_POINTS) -> xy.Chart:
 DRILLDOWN = reflex_xy.inline(drilldown_chart())
 
 
+# §11 — dashboard bars: value labels, percentage labels on stacked segments,
+# and a click that tells the app which bar (key) and which segment (series).
+TEAM_IDS = ["team-atlas", "team-beacon", "team-comet", "team-drift", "team-ember"]
+TEAMS = ["Atlas", "Beacon", "Comet", "Drift", "Ember"]
+
+
+def ranking_bars_chart() -> xy.Chart:
+    data = {
+        "team": TEAMS,
+        "closed": [48, 41, 33, 27, 12],
+        "team_id": TEAM_IDS,
+        "lead": ["Avery", "Blake", "Casey", "Devon", "Emery"],
+    }
+    return xy.bar_chart(
+        xy.bar(
+            "team",
+            "closed",
+            data=data,
+            orientation="horizontal",
+            color="#6e56cf",
+            corner_radius=3,
+            labels=True,
+            key="team_id",
+            event_fields=["lead"],
+            aria_label=[
+                f"{t}: {n} closed" for t, n in zip(data["team"], data["closed"], strict=True)
+            ],
+        ),
+        xy.y_axis(reverse=True),
+        xy.tooltip(fields=["closed", "lead"], footer="Click to open {team}"),
+        xy.interaction_config(navigation=False),
+        title="Closed tickets by team",
+        width="100%",
+        height=260,
+    )
+
+
+def composition_bars_chart() -> xy.Chart:
+    return xy.bar_chart(
+        xy.bar(
+            TEAMS,
+            [[30, 12, 20, 9, 4], [12, 20, 6, 14, 2], [6, 9, 7, 4, 6]],
+            series=["Resolved", "In progress", "Reopened"],
+            colors=["#2f9e75", "#6e56cf", "#d9485f"],
+            mode="normalized",
+            orientation="horizontal",
+            labels=True,
+            label_min_share=0.1,
+            key=TEAM_IDS,
+        ),
+        xy.x_axis(format=".0%"),
+        xy.y_axis(reverse=True),
+        xy.legend(loc="outside top"),
+        xy.interaction_config(navigation=False),
+        title="Ticket outcomes by team",
+        width="100%",
+        height=280,
+    )
+
+
+RANKING_BARS = reflex_xy.inline(ranking_bars_chart())
+COMPOSITION_BARS = reflex_xy.inline(composition_bars_chart())
+
+
 # --- state ------------------------------------------------------------------
 
 
@@ -367,6 +431,9 @@ class Demo(rx.State):
     # §3 streaming
     streaming: bool = False
     _stream_t: float = 0.0
+    # §11 dashboard bars
+    bar_clicked: str = ""
+    bar_hovered: str = ""
     # §4 viewport-computed detail
     view_ready: bool = False
     view_x0: float = 0.0
@@ -434,6 +501,17 @@ class Demo(rx.State):
             **event.get("data", {}),
             "modifiers": ",".join(k for k, v in modifiers.items() if v) or "none",
         }
+
+    @rx.event
+    def on_bar_click(self, event: reflex_xy.PointClickEvent):
+        # The bar's key= value and, for a stacked segment, its series.
+        lead = event["fields"].get("lead")
+        parts = [str(event["key"]), event["series"] or "", f"lead={lead}" if lead else ""]
+        self.bar_clicked = " · ".join(p for p in parts if p)
+
+    @rx.event
+    def on_bar_hover(self, event: reflex_xy.PointHoverEvent):
+        self.bar_hovered = " · ".join(str(p) for p in (event["key"], event["series"]) if p)
 
     @rx.event
     def on_select(self, event: reflex_xy.SelectEndEvent):
@@ -890,6 +968,29 @@ def legend_view() -> rx.Component:
     )
 
 
+# §11 wiring — every bar is a button: on_point_click receives its key
+def dashboard_bars_view() -> rx.Component:
+    return rx.grid(
+        reflex_xy.chart(
+            figure=RANKING_BARS,
+            on_point_click=Demo.on_bar_click,
+            on_point_hover=Demo.on_bar_hover,
+            height="260px",
+            id="bars-ranking",
+        ),
+        reflex_xy.chart(
+            figure=COMPOSITION_BARS,
+            on_point_click=Demo.on_bar_click,
+            on_point_hover=Demo.on_bar_hover,
+            height="280px",
+            id="bars-composition",
+        ),
+        columns="2",
+        gap="1rem",
+        width="100%",
+    )
+
+
 # --- /kinds: every chart kind on one page -----------------------------------
 
 
@@ -1334,6 +1435,38 @@ def index() -> rx.Component:
                 "toggle flips the handle and the chart re-subscribes.",
                 cond_data_view(),
                 code_accordion(Demo.cond_summary, Demo.toggle_ds, cond_data_view),
+            ),
+            section(
+                "11 · Dashboard bars that open a drill-down",
+                "Value labels past each bar, percentages inside stacked "
+                "segments of at least 10%, and every bar clickable: "
+                "on_point_click receives the bar's key, its series, and the "
+                "event_fields columns. Arrow keys walk the bars; Enter clicks.",
+                rx.vstack(
+                    dashboard_bars_view(),
+                    kv(
+                        "clicked bar",
+                        rx.el.span(
+                            rx.cond(Demo.bar_clicked != "", Demo.bar_clicked, "click a bar"),
+                            id="bar-click",
+                        ),
+                    ),
+                    kv(
+                        "hovered bar",
+                        rx.el.span(
+                            rx.cond(Demo.bar_hovered != "", Demo.bar_hovered, "hover a bar"),
+                            id="bar-hover",
+                        ),
+                    ),
+                    width="100%",
+                    spacing="3",
+                ),
+                code_accordion(
+                    ranking_bars_chart,
+                    composition_bars_chart,
+                    Demo.on_bar_click,
+                    dashboard_bars_view,
+                ),
             ),
             spacing="5",
             width="100%",

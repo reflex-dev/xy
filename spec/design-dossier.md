@@ -879,6 +879,9 @@ tech. Ship from Phase 1, not as a retrofit:
   `aria-live` region for hover readouts.
 - **Keyboard navigation**: arrow keys walk points (direct tiers) or bins (aggregated
   tiers), reusing the exact hover pipeline of §17 — one code path, two input devices.
+  Bars and funnel stages are walked too; Enter/Space activates the focused mark like
+  a click, and a mark's authored `aria_label` replaces the tooltip text in the live
+  region (interaction spec §11).
 - **"View as table"** escape hatch: the column store already has the data; render the
   visible window as an HTML table on demand.
 - High-contrast + `prefers-reduced-motion` respected in the theme system; colormaps
@@ -1098,6 +1101,16 @@ available, so standalone bands retain sampled-coordinate joining and local
 values. This explicitly handles FarhanAliRaza's observation that decimation,
 not missing canonical data, caused random-walk series to disappear from bands.
 Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
+
+**Per-mark text is direct-tier only** (interaction §11.6). Links (`href`),
+accessible names (`aria_label`) and tooltip text columns (`row_text`) ship one
+string per drawn mark, so a density grid — which has no marks — cannot carry
+them. A scatter that declares any of them therefore keeps direct draw up to
+`DIRECT_SOFT_CEILING`, the same ceiling per-point style channels get; past it
+the density tier drops them (the kernel-side `key`/`event_fields` still ride
+every exact pick, drilled points included). Bar value labels with
+`label_position="outside"` widen an unconfigured value axis's margin to 0.12 so
+the labels are not clipped; an authored margin or domain wins.
 
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"

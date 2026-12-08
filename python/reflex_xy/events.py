@@ -64,6 +64,13 @@ class _PointEventBase(TypedDict):
     token: str
     trace: int
     canonical_row_id: int
+    # The mark's identity (interaction spec §11): the author's ``key=`` value
+    # for this row (``None`` without ``key=``), the series name (``None`` for
+    # an unnamed series — a stacked segment is told apart by it), and the
+    # ``event_fields=`` columns (``{}`` when none were requested).
+    key: Any
+    series: Optional[str]
+    fields: dict[str, Any]
     data: PointData
     # Remaining per-point channels (color/size/label columns) keyed by
     # channel name; the set depends on the trace's encodings.
@@ -82,6 +89,9 @@ class PointHoverEvent(_PointEventBase):
             "token": str,               # chart identity token
             "trace": int,               # trace index in the figure
             "canonical_row_id": int,    # row id in canonical data order
+            "key": Any,                 # the mark's key= value, or None
+            "series": str | None,       # series name, or None
+            "fields": {column: value, ...},     # event_fields= columns
             "data": {"x": float, "y": float},   # f64 data-space coords
             "datum": {channel: value, ...},     # remaining per-point channels
         }
@@ -101,6 +111,9 @@ class PointClickEvent(_PointEventBase):
             "token": str,               # chart identity token
             "trace": int,               # trace index in the figure
             "canonical_row_id": int,    # row id in canonical data order
+            "key": Any,                 # the mark's key= value, or None
+            "series": str | None,       # series name, or None
+            "fields": {column: value, ...},     # event_fields= columns
             "data": {"x": float, "y": float},   # f64 data-space coords
             "datum": {channel: value, ...},     # remaining per-point channels
             "screen": {"x": float | None, "y": float | None},  # CSS px;

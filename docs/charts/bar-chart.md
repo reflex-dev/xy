@@ -141,6 +141,49 @@ def quarterly_mix():
     return reflex_xy.chart(chart, height="320px")
 ~~~
 
+## Value Labels
+
+`labels=True` prints each bar's value: past the bar end for a single or
+grouped series, centered in each segment for a stacked or normalized one. Pass
+a number format such as `".0%"` or `"$,.0f"` to format the value, or a column
+name to print your own text. `label_min_share=0.1` hides labels on segments
+below 10% of their bar, where the text would not fit.
+
+~~~python demo exec
+import reflex_xy
+import xy
+
+channels = ["Email", "Social", "Search", "Direct"]
+converted = [32, 18, 24, 11]
+bounced = [9, 21, 7, 4]
+browsing = [14, 26, 12, 3]
+
+chart = xy.bar_chart(
+    xy.bar(
+        channels,
+        [converted, browsing, bounced],
+        series=["Converted", "Browsing", "Bounced"],
+        colors=["#2f9e75", "#6e56cf", "#d9485f"],
+        mode="normalized",
+        orientation="horizontal",
+        labels=True,
+        label_min_share=0.1,
+    ),
+    xy.x_axis(format=".0%"),
+    xy.y_axis(reverse=True),
+    xy.legend(loc="outside top"),
+    title="Visit outcome by channel",
+)
+
+
+def visit_outcomes():
+    return reflex_xy.chart(chart, height="300px")
+~~~
+
+Labels render in the browser, SVG, and native PNG alike. To make each bar
+open a detail view or a link, see
+[Clickable dashboard charts](/docs/xy/guides/clickable-dashboard-charts/).
+
 ## Interactive Bar Charts
 
 Every bar chart is interactive out of the box — drag to pan, scroll or pinch to
@@ -160,6 +203,9 @@ a Reflex app, or exported HTML with no extra configuration.
 | `width` | Bar thickness as a fraction of the category band. |
 | `opacity` | Bar opacity from 0 to 1. |
 | `name` | Series label shown in the `legend()`. |
+| `labels`, `label_position`, `label_min_share` | Value labels: text source, placement, and the smallest labelled share. |
+| `key`, `event_fields` | The row identity and extra columns returned by click and hover events. |
+| `href`, `aria_label` | Per-bar link and accessible name. |
 
 Pass column names with `data=` instead of arrays when your data is a table.
 Note `bar` and `column` share the same implementation — use `bar` for

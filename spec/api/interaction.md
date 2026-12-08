@@ -165,7 +165,7 @@ aliases for `ranges.x`/`ranges.y` (`50_chartview.ts`, `_eventView`).
 | --- | --- |
 | `xy:hover` | `{row, trace, index, view}` plus the structured payload `{active: true, cursor: {px, data}, points}` (view-state.md §7.1) — genuinely additive; the kernel's exact-value reply re-dispatches with `exact: true` and a refreshed payload. `cursor.px` is chart-root-relative pixels; `cursor.data` is keyed by **exact axis ID** with one entry per declared axis; each `points[]` entry carries `trace` (series name), `index`, `row`, its `x_axis`/`y_axis` bindings, and the series `color`. Under `xy.tooltip(mode="x"\|"y")` (§7.3) `points[]` holds one entry per series in the band and `row`/`trace`/`index` describe the first. |
 | `xy:leave` | `{view, active: false}` with `source: "leave"`. Dispatched by canvas pointer exit and by a document-level missed-leave backstop: browsers skip boundary events when the element under a stationary cursor changes (page scroll, hit-test churn), so while a pointer-owned readout is live, a `pointerover` whose target left the chart root runs the same exit path (`53_interaction.ts` `_pointerHoverExit`). Keyboard readouts are exempt — they survive mouse movement elsewhere and are dismissed by `Escape`. |
-| `xy:click` | `{x, y, view, row, trace, index}`; `row`/`trace`/`index` are `null` when the click hit no mark. |
+| `xy:click` | `{x, y, view, row, trace, index}`; `row`/`trace`/`index` are `null` when the click hit no mark. Keyboard activation (Enter/Space on a focused mark, §11) dispatches the same event with `screen` and `modifiers`. A mark `href` (§11) is followed after the event, whether or not `click` is on. |
 | `xy:brush` | `{range: {x0, x1, y0, y1}, view}` for box/axis-range drags, or `{polygon: [[x, y], …], view}` for lasso. |
 | `xy:select` | `{total, view}` — the resolved count after the kernel replies, or `total: 0` on clear. |
 | `xy:view_change` | `{ranges, source, axes, phase, interaction_id}` plus `x0`/`x1`/`y0`/`y1` aliases, coalesced to one dispatch per animation frame. Fields explained below. |
@@ -214,6 +214,9 @@ Kernel-side callbacks (`python/xy/channel.py`), wired through
 
 - `on_hover(row)` / `on_click(row)` — the picked row dict resolved by
   `fig.pick(trace, index, drill_seq)`. Not called when the pick misses.
+  The row carries the mark's identity when the mark declares one (§11):
+  `series` (the trace name), `key` (the row's `key=` value) and `fields`
+  (the `event_fields=` columns).
   A shared-axis band (§7.3) picks every row it lists but marks all except
   its primary row `silent`, so `on_hover` fires once per band, with the row
   `xy:hover` names as primary.
@@ -231,7 +234,10 @@ Kernel-side callbacks (`python/xy/channel.py`), wired through
 Reflex props (`python/reflex_xy/component.py`) are the live-mode
 mirror: `on_point_hover(row)`, `on_point_click(row)`,
 `on_select_end({total, x0, x1, y0, y1, polygon, cleared})`, and
-`on_view_change(msg)`. `on_view_change` is resolved in the browser and never
+`on_view_change(msg)`. Point envelopes lift the §11 identity to top-level
+`key`, `series` (each `None` when unset) and `fields` (`{}` when unset),
+mirrored field for field by `python/reflex_xy/events.py`.
+`on_view_change` is resolved in the browser and never
 reaches the kernel — `XYChart.jsx` intercepts the outgoing `view_change`
 message and invokes the handler directly, because the socket namespace
 registers no Python-side view callback. `on_hover(payload)` receives the
@@ -295,14 +301,15 @@ renderer reads anywhere in `js/src/`.
 | Wheel | Cursor-anchored zoom of `zoom_axes`, factor `1.0015 ** deltaY`; `preventDefault`. Polar instead scales only `r_max` about fixed `r_min`. The active drag tool never disables it — box-zoom and select tools are drag-only — except `none`, which releases the wheel to the page | `navigation`, `zoom`, and `wheel_zoom` |
 | Double click in `pan` or `zoom` mode | Reset `reset_axes` to home (animated); does **not** clear selection | `navigation` and `double_click_reset` |
 | Double click in `select` / `select-lasso` / `select-x` / `select-y` mode | Clear the active selection and, for lasso, its editable polygon; no-op when no selection exists | active selection |
-| Click without drag | Pick; a drag past threshold sets `_ignoreNextClick` and swallows the click | `click` |
+| Click without drag | Pick; a drag past threshold sets `_ignoreNextClick` and swallows the click. A hit mark with an `href` (§11) then opens it | `click`, or a mark `href` |
 | Pointer down on a lasso vertex handle | Drag that vertex; re-runs the selection on release | an existing lasso |
 | Double click a lasso vertex handle | Remove that vertex and re-run the selection; no-op at the three-vertex polygon minimum | an existing lasso with at least four vertices |
 | Hover an axis band (tick strip + 6 px plot-side gutter) | Resize cursor (`ew-resize` x, `ns-resize` y) when the axis can zoom; a pan-only axis shows a grab hand (`grabbing` while dragging) | axis navigable: `navigation` and (`pan` ∧ in `pan_axes`, or `zoom` ∧ in `zoom_axes`) |
 | Wheel over an axis band | Cursor-anchored zoom of **that axis only** | `navigation`, `zoom`, `wheel_zoom`, axis in `zoom_axes` |
 | Drag **along** an axis band | Pan that axis only (containment clamps as in §2.2) | `navigation`, and `pan` ∧ in `pan_axes` (or contained) |
 | Drag **across** an axis band | Marks a span along the axis, box-zooms to it on release (the one-axis `select-x`/`select-y` shape) | `navigation`, `zoom`, `box_zoom`, axis in `zoom_axes` |
-| `ArrowRight`/`ArrowDown`, `ArrowLeft`/`ArrowUp`, `Home`, `End` | Keyboard traversal of pickable points in data order | pickable points |
+| `ArrowRight`/`ArrowDown`, `ArrowLeft`/`ArrowUp`, `Home`, `End` | Keyboard traversal of pickable points, funnel stages and compact bars in data order (§11) | pickable points or bars |
+| `Enter` / `Space` on the focused mark | `xy:click` and the kernel `click` message, then the mark's `href` (§11) | `click`, or a mark `href` |
 | `Escape` | Dismiss the readout and invalidate the in-flight pick | — |
 
 A box gesture counts as moved past 3 px in either axis; a lasso needs at
@@ -633,6 +640,7 @@ Covered by `tests/test_tooltip_time_format.py`.
 
 Not configurable through any switch: tooltip rendering and the kernel `pick`
 round-trip on hover; keyboard point traversal and the live-region readout;
+following a mark `href` (§11 — the author opts in per mark, not per chart);
 lasso vertex editing on an existing lasso; selection overlay rendering;
 modebar presence (subject only to the fit check); and view clamping to axis
 bounds. Everything in the §2 and §2.1 tables is configurable; nothing else is.
@@ -765,3 +773,112 @@ starts all-visible. On a kernel-less standalone page, whole-trace and
 direct-tier category toggles are exact; a density-tier category toggle
 filters the sample overlays but the standalone worker's re-binned grid is
 not masked — kernel-connected sessions are exact.
+
+## 11. Mark identity, links, accessible names, and text columns
+
+A chart that replaces hand-built HTML bars must let each bar say *which
+thing* it is: to the app (click/hover events), to the browser (a link), to a
+screen reader (an accessible name), and to the tooltip (arbitrary text). The
+per-row options below live on `xy.scatter`, `xy.bar`, and `xy.column`; `key=`
+works on every mark. Implementation: `python/xy/_mark_rows.py` (validation and
+conversion), `components._apply_mark_row_metadata` (resolution against
+`data=`), `interaction._with_row_identity` (exact pick),
+`_payload._ship_row_text` (wire), `js/src/53_interaction.ts` (links,
+activation, traversal), `js/src/52_tooltip.ts` (text columns, footer, live
+region).
+
+### 11.1 Row values
+
+Every option takes a column name resolved from `data=` or a sequence with one
+value per row. A mark that emits several series (a grouped, stacked or
+normalized bar with matrix `y`) also accepts one sequence per series, so each
+segment can carry its own value; a 1-D value is shared by every series. Any
+other length is a build-time `ValueError`. Facet charts subset these
+options' columns per panel; raw per-row sequences are refused there, like
+every other per-row channel (`_FACET_CHANNEL_PROPS`).
+
+### 11.2 Event identity: `key`, `series`, `fields`
+
+The exact pick (`interaction.row_dict`) gains three optional fields, absent
+when the mark does not declare them so existing payloads keep their shape:
+
+- `key` — the author's `key=` value for the row, JSON-safe (NumPy scalars
+  unwrap, datetimes become ISO strings, missing values become `None`). Line,
+  area and error-band marks sort rows by x at ingest; keys are reordered the
+  same way so `key` always names the drawn row. Stacked segments share their
+  category's key.
+- `series` — the trace name, which tells a stacked segment's series apart.
+- `fields` — `{column: value}` for each column named by `event_fields=`.
+
+`key`/`event_fields` never cross the wire: the kernel holds them and attaches
+them to the `pick` reply, so they reach `on_click`/`on_hover`, the Reflex
+envelopes, and `Selection.rows()` projections, but not kernel-less
+standalone HTML. Bars record `shipped_sel` like scatter, so a pick after a
+dropped NaN segment (§19) still resolves to the right canonical row and key.
+
+### 11.3 Links: `href=`, `href_target=`
+
+A mark with an `href` is a link. A pointer click on it, or Enter/Space while
+keyboard traversal has focused it, opens the URL after the `xy:click`
+event and kernel `click` message (when `click` is on). Links work with the
+`click` switch off and without a kernel — standalone HTML included — because
+the URLs ship on the trace. `href_target="_blank"` (default) calls
+`window.open(url, "_blank", "noopener,noreferrer")`; `"_self"` navigates the
+page, and Ctrl/Cmd forces a new tab as on an ordinary link. Hovering a linked
+mark sets `data-xy-link` on the canvas, which the defeatable canvas stylesheet
+maps to `cursor: pointer`. `None` (or an empty string) leaves a row unlinked.
+
+Only `http`, `https`, `mailto`, `tel` and scheme-less (relative, `#`, `?`)
+URLs are accepted. Python refuses any other explicit scheme at build, after
+removing the whitespace/control characters browsers ignore inside a scheme
+(`"java\tscript:"` is `javascript:`); the client re-runs the same check
+before navigating, so an edited HTML export cannot smuggle one through.
+
+### 11.4 Accessible names and keyboard activation: `aria_label=`
+
+Keyboard traversal (§5) walks compact bars as well as points and funnel
+stages, in series-then-category order; a legend-hidden bar series leaves the
+walk, as a hidden funnel does (bars are geometry, not samples — the §10
+point-series exception does not apply). The live region announces
+`"Bar N of total. <name>"` where `<name>` is the row's `aria_label` when set,
+else the tooltip text, and appends `". Link"` when the mark has an `href`.
+Enter/Space on the focused mark activates it exactly like a click.
+
+### 11.5 Tooltip text columns and footer
+
+`xy.tooltip(fields=…)` (and `{…}` placeholders in `title=`/`footer=`) may
+name any column of a mark's `data=`, not only the columns bound to
+x/y/color/size. For each mark, every named column that the mark does not bind
+to a channel and that its `data=` contains ships as text on that mark's
+traces (`row_text`). Strings ship verbatim; numbers are formatted in Python
+with the field's `format=` number spec (the same grammar, `_svg._fmt_number_spec`)
+or plain text, so the readout is identical with or without a kernel. The
+client copies them onto the local row and the exact reply keeps them; every
+value is inserted with `textContent`, never parsed as markup.
+
+`xy.tooltip(footer=…)` adds one last line, with the same `{field}` template
+as `title`, in the new `tooltip_footer` DOM slot (muted by the defeatable
+default stylesheet). It also closes a shared-axis band tooltip (§7.3), resolved
+against the band's first row.
+
+### 11.6 Wire shape and tiers
+
+Direct-tier scatter, bar, column and rectangle traces carry, only when set:
+`href` and `aria_label` (string-or-null arrays, one per shipped mark),
+`href_target`, and `row_text` (`{column: [string|null, …]}`). They are short
+author strings, so they ride the JSON spec — never numbers (§29) — indexed by
+shipped mark (NaN rows dropped, §19). A density-tier scatter has no marks to
+carry them, so a scatter with any of them keeps direct draw up to the
+per-point-channel ceiling (`DIRECT_SOFT_CEILING`), like per-point style
+channels; beyond it the density grid drops them — recorded in dossier §28.
+The fields are additive and the protocol stays at 15: a cached client that
+ignores them draws the same scene and only forgoes links, names and the extra
+tooltip lines (wire-protocol §7).
+
+Regression coverage: `tests/test_mark_identity.py` (build contract, static
+renders, and headless-browser probes that click and hover vertical,
+horizontal, stacked and normalized bars through `channel.handle_message` —
+the dispatcher `reflex_xy` uses — plus links, keyboard activation and tooltip
+text without a kernel), `tests/reflex_socket_connection.cjs` (the
+`XYChart.jsx` envelope), and the bar card in `scripts/reflex_ws_smoke.py`
+(a running Reflex app).

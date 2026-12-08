@@ -27,6 +27,27 @@ and `y_kind`. Depending on the mark's channels, they can also contain
 `color_value`, `color_category`, or `size_value`. These are data dictionaries,
 not DOM event objects or formatted tooltip strings.
 
+Rows also identify the mark when it declares an identity: `series` is the
+series name (how a stacked segment is told apart), `key` is the row's `key=`
+value, and `fields` holds the columns named by the mark's `event_fields=`.
+Each is absent when the mark does not set it.
+
+~~~python
+import xy
+
+data = {"region": ["North", "East"], "accounts": [48, 41], "id": ["r-1", "r-2"]}
+
+
+def opened(row: dict) -> None:
+    print(row["key"], row["fields"]["region"])  # r-2 East
+
+
+chart = xy.bar_chart(
+    xy.bar("region", "accounts", data=data, key="id", event_fields=["region"]),
+    on_click=opened,
+)
+~~~
+
 ~~~python
 import xy
 
@@ -61,7 +82,7 @@ The client dispatches bubbling custom events from the chart root:
 | Event | Detail |
 | --- | --- |
 | `xy:hover` | Resident or exact `row`, `trace`, `index`, viewport, and optional `exact` flag |
-| `xy:click` | Data-space `x`/`y`, optional row hit, trace/index, and viewport |
+| `xy:click` | Data-space `x`/`y`, optional row hit, trace/index, and viewport; also dispatched by Enter/Space on a keyboard-focused mark |
 | `xy:select` | Selected `total`, viewport, and range or polygon when resolved locally |
 | `xy:view_change` | Per-axis `ranges`, `source`, changed `axes`, `phase`, `interaction_id` (with `x0`/`x1`/`y0`/`y1` aliases) |
 
@@ -74,6 +95,8 @@ The bundled `xy[reflex]` integration intentionally uses semantic component props
 `on_point_hover`, `on_point_click`, `on_select_end`, and `on_view_change`.
 Those are adapter props, not aliases accepted by core `Chart`. See the
 [Reflex integration](/docs/xy/integrations/reflex/) for state-backed payloads.
+Point events carry top-level `key`, `series`, and `fields` (see
+[Clickable dashboard charts](/docs/xy/guides/clickable-dashboard-charts/)).
 `on_select_end` includes `total`, `cleared`, and either box bounds or the
 data-space `polygon` used by a lasso selection.
 

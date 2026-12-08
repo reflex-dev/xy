@@ -299,14 +299,20 @@ const changedFromHome = (state, home) => {
   });
 };
 
+// Mirrors python/reflex_xy/events.py field for field. `key`, `series` and
+// `fields` are the mark's identity (interaction spec §11): the author's
+// `key=` value for the row, the series name, and the `event_fields=` columns.
 const pointEnvelope = (type, token, row, extra = {}) => {
-  const { trace, index, x, y, ...datum } = row;
+  const { trace, index, x, y, key, series, fields, ...datum } = row;
   return {
     version: 1,
     type,
     token,
     trace,
     canonical_row_id: index,
+    key: key === undefined ? null : key,
+    series: series === undefined ? null : series,
+    fields: fields && typeof fields === "object" ? fields : {},
     data: { x, y },
     datum,
     ...extra,

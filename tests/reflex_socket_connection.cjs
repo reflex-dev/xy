@@ -531,3 +531,82 @@ test("an unhydrated figure never creates a socket", () => {
   assert.equal(loaded.getSocket(), null);
   unmount();
 });
+
+test("on_point_click carries the clicked mark's key, series and event fields", async () => {
+  // A stacked bar segment click: the view sends `click`, the wrapper asks the
+  // kernel for the exact row with a tagged pick, and the reply becomes the
+  // envelope (python/reflex_xy/events.py PointClickEvent).
+  const http = createServer();
+  const server = new Server(http, { path: "/_event", transports: ["websocket"] });
+  server.of("/_event");
+  const messages = [];
+  server.of("/_xy").on("connection", (socket) => {
+    socket.on("sub", (request) => {
+      socket.emit("payload", {
+        ...request, version: 1, spec: { traces: [] },
+        buffers: [Buffer.from(new Float32Array([1]).buffer)],
+      });
+    });
+    socket.on("msg", (envelope) => {
+      messages.push(envelope.m);
+      if (envelope.m.type === "pick") {
+        socket.emit("msg", {
+          fig: envelope.fig,
+          mid: envelope.mid,
+          message: {
+            type: "pick_result",
+            seq: envelope.m.seq,
+            row: {
+              trace: envelope.m.trace, index: envelope.m.index, x: 0.4, y: 1,
+              x_kind: "float", y_kind: "float",
+              series: "Won", key: "team-b", fields: { owner: "Bo", deal_id: 7 },
+            },
+          },
+        });
+      }
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const loaded = loadWrapper(`${origin}/_event`, () => "session-token", "0.11.1");
+  const app = io(`${origin}/_event`, {
+    path: "/_event", transports: ["websocket"], protocols: ["test"],
+    autoUnref: false, autoConnect: false, query: { token: "session-token" }, reconnection: false,
+  });
+  const clicks = [];
+  const mounts = [];
+  try {
+    mounts.push(loaded.mount("bars", {
+      figure: { token: "bar-figure" },
+      onPointClick: (event) => clicks.push(event),
+    }));
+    app.connect();
+    await until(() => loaded.renders.length === 1 && app.connected, "chart payload");
+    const view = loaded.renders[0];
+    assert.equal(view.spec.interaction.click, true, "on_point_click turns the click switch on");
+    view.comm.send({
+      type: "click", trace: 2, index: 1,
+      screen: { x: 120, y: 48 },
+      modifiers: { shift: false, alt: false, ctrl: false, meta: true },
+    });
+    await until(() => clicks.length === 1, "point click dispatched");
+    assert.deepEqual(messages.map((m) => m.type), ["click", "pick"]);
+    const [event] = clicks;
+    assert.equal(event.type, "point_click");
+    assert.equal(event.trace, 2);
+    assert.equal(event.canonical_row_id, 1);
+    assert.equal(event.key, "team-b");
+    assert.equal(event.series, "Won");
+    assert.deepEqual(event.fields, { owner: "Bo", deal_id: 7 });
+    assert.deepEqual(event.data, { x: 0.4, y: 1 });
+    assert.deepEqual(event.datum, { x_kind: "float", y_kind: "float" },
+      "identity fields are lifted out of the channel datum");
+    assert.deepEqual(event.screen, { x: 120, y: 48 });
+    assert.equal(event.modifiers.meta, true);
+  } finally {
+    mounts.forEach((cleanup) => cleanup());
+    loaded.getSocket()?.disconnect();
+    app.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

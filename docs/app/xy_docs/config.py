@@ -127,6 +127,10 @@ DOCS_SECTIONS = (
                 "/guides/dashboards-and-linked-views/",
             ),
             (
+                "Clickable Dashboard Charts",
+                "/guides/clickable-dashboard-charts/",
+            ),
+            (
                 "Serving, CSP, and Offline Use",
                 "/guides/serving-csp-and-offline-use/",
             ),

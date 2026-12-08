@@ -337,7 +337,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
         for key, value in t.tooltip_rows[idx].items():
             if key not in out:
                 out[key] = _json_scalar(value)
-        return out
+        return _with_row_identity(t, idx, out)
     out = {
         "trace": t.id,
         "index": idx,
@@ -356,6 +356,26 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
     sc = t.size_ch
     if sc and sc.mode == "continuous" and sc.values is not None:
         out["size_value"] = _json_scalar(float(sc.values[idx]))
+    return _with_row_identity(t, idx, out)
+
+
+def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:
+    """Attach the mark's identity to an exact row (interaction spec §11).
+
+    `series` names the trace (a stacked segment's series), `key` is the
+    author's `key=` value for this row, and `fields` holds the columns named
+    by `event_fields=`. All three are JSON-safe and absent when unset, so a
+    mark without them keeps its established pick shape.
+    """
+    if t.name is not None and "series" not in out:
+        out["series"] = t.name
+    if t.row_keys is not None and idx < len(t.row_keys) and "key" not in out:
+        out["key"] = t.row_keys[idx]
+    if t.event_fields:
+        out["fields"] = {
+            name: values[idx] if idx < len(values) else None
+            for name, values in t.event_fields.items()
+        }
     return out
 
 
