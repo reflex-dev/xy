@@ -176,9 +176,17 @@ Object.assign(ChartView.prototype, {
     return [undefined, undefined];
   },
 
-  // `localIndex` addresses the shipped arrays. A kernel reply's `row.index` is
-  // canonical, so its caller passes the index the row was requested at.
-  _applySharedTooltipFields(row, localIndex = row.index) {
+  // Where `row` sits in the arrays this client holds. A row built here
+  // carries that as `index`; an exact row from the kernel carries the
+  // canonical index instead, which differs once NaN rows were dropped before
+  // shipping (§19), so the reply handler records the index it was asked at.
+  _shippedIndex(row) {
+    const at = this._shippedIndexOf && this._shippedIndexOf.get(row);
+    return at === undefined ? row.index : at;
+  },
+
+  _applySharedTooltipFields(row) {
+    const localIndex = this._shippedIndex(row);
     const sources = this.spec.tooltip && this.spec.tooltip.sources;
     if (!sources || typeof sources !== "object" || row.x === undefined) return;
     for (const [field, entries] of Object.entries(sources)) {
@@ -611,7 +619,8 @@ Object.assign(ChartView.prototype, {
     if (!column || column.length < 2) return null;
     const meta = channel === "x" ? cpu.xMeta || g.xMeta : cpu.yMeta || g.yMeta;
     const at = (i) => this._decodeValue(column, meta, i);
-    const idx = context.row && Number.isInteger(context.row.index) ? context.row.index : -1;
+    const shipped = context.row ? this._shippedIndex(context.row) : -1;
+    const idx = Number.isInteger(shipped) ? shipped : -1;
     if (idx >= 0 && idx < column.length) {
       // The nearest DISTINCT neighbour on each side: a repeated timestamp is
       // a zero gap, and falling back to the column mean for it printed two
@@ -1090,7 +1099,9 @@ Object.assign(ChartView.prototype, {
       if (kind === undefined) delete msg.row[`${channel}_kind`];
     }
     const local = rows[slot];
-    this._applySharedTooltipFields(msg.row, target.index);
+    if (!this._shippedIndexOf) this._shippedIndexOf = new WeakMap();
+    this._shippedIndexOf.set(msg.row, target.index);
+    this._applySharedTooltipFields(msg.row);
     if (local && local.trace === msg.row.trace) {
       for (const [key, value] of Object.entries(local)) {
         if (msg.row[key] === undefined) msg.row[key] = value;

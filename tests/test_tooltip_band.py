@@ -11,6 +11,7 @@ fail) without Chromium, like the repo's others.
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import sys
 import tempfile
@@ -865,6 +866,46 @@ def test_browser_band_reply_names_the_canonical_row() -> None:
     assert payload["rows"] == ["pv7.25", "uv4.5"], payload
     # One exact hover for the band, naming the primary series' canonical row.
     assert payload["exact"] == [[0, 2, 7.25, 2]], payload
+
+
+def test_browser_band_exact_row_keeps_its_time_precision() -> None:
+    """The exact row's canonical index must not be read as a shipped one. The
+    default time format measures the hovered point's gap to its neighbours in
+    the shipped column; at the canonical index it measured another point's
+    hour-wide gaps and the exact title dropped the seconds it had shown."""
+    nan = float("nan")
+    start = dt.datetime(2026, 1, 1)
+    seconds = (0, 600, 2400, 2401, 6000, 9600, 13200, 16800)
+    times = [start + dt.timedelta(seconds=s) for s in seconds]
+    chart = xy.scatter_chart(
+        # Two rows dropped ahead of the pair one second apart.
+        xy.scatter(times, [nan, nan, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0], name="pv"),
+        xy.scatter(times, [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], name="uv"),
+        xy.tooltip(mode="x"),
+        xy.interaction_config(hover=True),
+        width=640,
+        height=360,
+    )
+    payload = _run_edge(
+        chart,
+        """
+  const xAt = (i) => g0._cpu.x[i] / (g0._cpu.xMeta.scale || 1) + g0._cpu.xMeta.offset;
+  const [bx] = proj(xAt(0), 7);
+  hover(bx, 8);
+  const before = state().title;
+  const local = view._bandRows[0];
+  const picks = sent.filter((m) => m.type === "pick");
+  // pv shipped its rows from canonical row 2 on.
+  view._onKernelMsg({
+    type: "pick_result", seq: picks[0].seq,
+    row: { trace: 0, index: picks[0].index + 2, x: xAt(picks[0].index), y: 7, x_kind: local.x_kind },
+  });
+  done({ pick: [picks[0].trace, picks[0].index < 2], kind: local.x_kind, before, after: state().title });
+""",
+        "band exact time precision",
+    )
+    assert payload["pick"] == [0, True], payload
+    assert payload["before"] == payload["after"], payload
 
 
 def test_browser_band_skips_rows_panned_off_the_plot() -> None:
