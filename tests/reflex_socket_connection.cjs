@@ -27,9 +27,11 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
   const renders = [];
   const windows = {};
   class ChartView {
-    constructor(el, spec, buffers) {
+    constructor(el, spec, buffers, comm) {
+      this.el = el;
       this.spec = spec;
       this.buffers = buffers;
+      this.comm = comm;
       renders.push(this);
     }
     destroy() { this.destroyed = true; }
@@ -39,12 +41,19 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
   // null, object refs nulled) before passive effect cleanups run.
   let attachedRefs = [];
   function jsx(tag, props, ...children) {
+    const listeners = new Map();
     const el = {
       id: props.id,
       clientWidth: 400,
       replaceChildren() {},
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type, callback) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(callback);
+      },
+      removeEventListener(type, callback) { listeners.get(type)?.delete(callback); },
+      dispatchEvent(event) {
+        for (const callback of [...(listeners.get(event.type) || [])]) callback(event);
+      },
     };
     if (typeof props.ref === "function") props.ref(el);
     else if (props.ref) props.ref.current = el;
@@ -400,6 +409,87 @@ test("a chart never reopens a transport the app closed while it opened", async (
     assert.equal(connections, 1, "the chart did not reopen the transport");
   } finally {
     mounts.forEach((cleanup) => cleanup());
+    loaded.getSocket()?.disconnect();
+    app.disconnect();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("on_point_hover is the view's exact hover, not a pick reply", async () => {
+  // A shared-axis band picks every series it lists and the namespace answers
+  // each one, as the view needs every exact row. The view then re-dispatches
+  // `xy:hover` once, `exact`, with the band's primary row (interaction spec
+  // 7.3); that event is the hover, and the three replies are not.
+  const http = createServer();
+  const server = new Server(http, { path: "/_event", transports: ["websocket"] });
+  server.of("/_event");
+  const rows = [
+    { trace: 0, index: 1, x: 1, y: 5, series: "Booked" },
+    { trace: 1, index: 1, x: 1, y: 2, series: "Held" },
+    { trace: 2, index: 1, x: 1, y: 1, series: "Qualified held" },
+  ];
+  server.of("/_xy").on("connection", (socket) => {
+    socket.on("sub", (request) => socket.emit("payload", {
+      ...request, version: 1, spec: { traces: [], interaction: { click: true } },
+      buffers: [Buffer.from(new Float32Array([1]).buffer)],
+    }));
+    socket.on("msg", ({ fig, mid, v, m }) => {
+      if (m.type !== "pick") return;
+      socket.emit("msg", {
+        fig, mid, version: v,
+        message: { type: "pick_result", seq: m.seq, row: rows[m.trace] },
+      });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const loaded = loadWrapper(`${origin}/_event`);
+  const app = io(`${origin}/_event`, {
+    path: "/_event", transports: ["websocket"], protocols: ["test"],
+    query: { token: "session-token" }, reconnection: false, autoConnect: false,
+  });
+  const hovered = [];
+  const replies = [];
+  let cleanup;
+  try {
+    cleanup = loaded.mount("band", {
+      figure: { token: "figure-token" },
+      onPointHover: (event) => hovered.push(event),
+    });
+    app.connect();
+    await until(() => loaded.renders.length === 1, "chart rendered");
+    const view = loaded.renders[0];
+    // The view only dispatches `xy:hover` when the spec asks for it.
+    assert.deepEqual(view.spec.interaction, { click: true, hover: true });
+    view.comm.onMessage((message) => replies.push(message));
+    const hover = (detail) => view.el.dispatchEvent({ type: "xy:hover", detail });
+    // What the view does for one band: the instant local readout, one pick
+    // per series, then the exact re-dispatch once every reply has landed.
+    hover({ row: { ...rows[0], y: 4.999 }, trace: 0, index: 1 });
+    rows.forEach((row, i) => view.comm.send({
+      type: "pick", seq: i + 1, trace: row.trace, index: row.index,
+      ...(i > 0 ? { silent: true } : {}),
+    }));
+    await until(() => replies.length === 3, "every pick answered");
+    // Past the hover throttle: a reply taken for a hover would have landed.
+    await delay(300);
+    assert.deepEqual(replies.map((m) => m.row.series), ["Booked", "Held", "Qualified held"]);
+    assert.deepEqual(hovered, []);
+    hover({ row: rows[0], trace: 0, index: 1, exact: true });
+    await until(() => hovered.length === 1, "exact hover dispatched");
+    await delay(300);
+    assert.deepEqual(hovered, [{
+      version: 1, type: "point_hover", token: "figure-token",
+      trace: 0, canonical_row_id: 1, data: { x: 1, y: 5 }, datum: { series: "Booked" },
+    }]);
+    // Unmounting stops listening.
+    cleanup();
+    cleanup = null;
+    hover({ row: rows[1], trace: 1, index: 1, exact: true });
+    await delay(300);
+    assert.equal(hovered.length, 1);
+  } finally {
+    cleanup?.();
     loaded.getSocket()?.disconnect();
     app.disconnect();
     await new Promise((resolve) => server.close(resolve));

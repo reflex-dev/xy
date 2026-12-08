@@ -296,6 +296,24 @@ written for one hovered row, or the chart is polar. Every other chart defaults t
 An explicit `mode` always wins, so `xy.tooltip(mode="nearest")` returns a line
 chart to the single-point tooltip.
 
+In a Reflex app, `reflex_xy.chart(...)` composed from only line and area marks
+is a line chart and uses `mode="x"` the same way:
+`reflex_xy.chart(reflex_xy.line("day", "booked"), reflex_xy.line("day", "held"),
+data=State.week)` lists both series at the hovered day. Add any other mark and
+it is a mixed chart, which defaults to `mode="nearest"`; pass
+`reflex_xy.tooltip(mode="x")` to share the tooltip there too. `xy.chart(...)`
+outside Reflex is the neutral chart and always defaults to `mode="nearest"`.
+
+A shared tooltip changes what the Reflex hover handlers receive.
+`on_point_hover` receives a point envelope, which describes one row (`trace`,
+`canonical_row_id`, `data`, `datum`), so under a shared tooltip that row is the
+band's primary row, never one call per series. Like every `on_point_hover` it
+is throttled to one call per 120 ms, latest wins: a pointer sweeping across
+bands reports the one it rests on and can skip the ones it crossed. The
+`on_hover` prop of a Reflex chart carries the whole band: its payload's `points`
+has one entry per series at the hovered x. That prop is not the core `on_hover`
+callback above, which still receives a single exact row.
+
 ~~~python demo exec
 import reflex_xy
 import xy

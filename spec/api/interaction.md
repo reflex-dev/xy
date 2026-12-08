@@ -412,6 +412,15 @@ wins. The resolution happens at build (`_default_tooltip_mode`,
 `components.py`), so a line chart with no tooltip child still ships
 `tooltip: {"mode": "x"}`.
 
+The kind is the factory's, never inferred from the marks: `xy.chart(...)` is
+the neutral kind and stays on `"nearest"` whatever it holds, keeping its
+default payload identical to the engine figure's. The Reflex composed form is
+the one place a kind is inferred, because it has no other way to name one:
+`reflex_xy.chart(*nodes, data=…)` is the only data-bound form that takes
+several marks and always compiles as `"chart"`. Holding only `line` and `area`
+marks, it is built as a `line_chart` and takes this default
+(`reflex_xy/plan.py::_chart`; reflex-integration.md, **Factories**).
+
 `mode="x"` (and `mode="y"`) trades the nearest-point hit target for Recharts'
 axis tooltip and Plotly's `hovermode="x unified"`: only the pointer's
 coordinate along the band axis picks the data, the perpendicular coordinate
@@ -492,8 +501,28 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   per series in band order; `row`/`trace`/`index` describe the first. One
   `pick` goes to the kernel per series; each exact reply replaces its own row
   and re-renders, and the last one re-dispatches `xy:hover` with
-  `exact: true`. Every pick but the first carries `silent: true`, so the
-  kernel's `on_hover` runs once per band, for that first row.
+  `exact: true`. A reply is matched to its row by `seq` and series, never by
+  row index: the pick carries the shipped index and the reply the canonical
+  one, which differ once NaN rows were dropped (§19). Comparing them
+  discarded every reply on such a series, so its band never turned exact
+  (`tests/test_tooltip_band.py::test_browser_band_reply_names_the_canonical_row`).
+  The exact row keeps the shipped index it was requested at for lookups into
+  its own series' client arrays (a tooltip field that series supplies, the
+  default time precision). A field another series supplies is still read at
+  that series' nearest sample. The row's `index` stays canonical for events
+  (`test_browser_band_exact_row_keeps_its_time_precision`).
+  Every pick but the first carries `silent: true`, so the
+  kernel's `on_hover` runs once per band, for that first row. The Reflex
+  wrapper raises `on_point_hover` from the `exact: true` re-dispatch in every
+  mode, with a point envelope (reflex-integration.md, hover events) built
+  from its `row`: the single hovered row in nearest mode, and here one row
+  per band, the primary one. It
+  used to raise it from every `pick_result` frame, which under a band left
+  the handler with whichever series answered last
+  (`tests/reflex_socket_connection.cjs`). Its throttle
+  (reflex-integration.md, hover events) is not per band: it fires at most
+  once per 120 ms, the latest band replacing any pending row, so a band the
+  pointer crosses inside that window is skipped.
 - `xy.tooltip(show=False, mode="x")` keeps the hover contract — `xy:hover`
   with `points[]`, the kernel picks, the active dots — and drops only the
   tooltip element and the cursor line, as nearest mode drops only the
