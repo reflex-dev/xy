@@ -678,6 +678,18 @@ refs (plan probe), unknown column names against a typed data var
 (schema channel), and the wrong var or a raw string in `data=` (typed
 prop, R1).
 
+**The composed form's kind.** A flat factory is the kind it names. The
+composed form has one kind, `"chart"`, for every mix of marks, where a core
+author picks the kind by the factory they call. A composed chart holding only
+`line` and `area` marks is therefore *built* as a `line_chart`
+(`plan.py::_chart`, used by the compile-time probe and by every bind), so
+`reflex_xy.chart(reflex_xy.line("day", "booked"), reflex_xy.line("day",
+"held"), data=…)` gets the shared-x tooltip `xy.line_chart` has (interaction
+spec §7.3) instead of one that needs the pointer within 12 px of a point. Any
+other mark — a bar under the line, a scatter, a step — leaves it the neutral
+kind. The plan itself keeps `kind: "chart"`: the digest and the messages that
+name the factory do not move, and an authored `xy.tooltip(mode=…)` still wins.
+
 **Static tier symmetry.** `data=` given a concrete mapping (not a Var)
 binds immediately and routes to the §3.4 payload-asset path — same
 validation, same spec-aware bind errors, works under `reflex export`,

@@ -314,6 +314,50 @@ def test_bind_produces_fresh_figures_per_call():
     assert large.traces[0].n_points == 3
 
 
+def test_composed_line_chart_takes_the_shared_x_tooltip():
+    """`reflex_xy.chart(reflex_xy.line(...), data=...)` compiles to the neutral
+    "chart" kind, and is the only data-bound form that takes several marks.
+    Holding only line and area marks it is built as the line chart it is, so
+    it takes the shared-x tooltip `xy.line_chart` has rather than one that
+    needs the pointer on a point. Any other mark leaves it a mixed chart."""
+    columns = {"day": ["Mon", "Tue", "Wed"], "booked": [5.0, 5.0, 11.0], "held": [0.0, 2.0, 5.0]}
+    booked = xy.line("day", "booked", name="Booked")
+    held = xy.line("day", "held", name="Held")
+
+    def tooltip(*children, kind="chart", **chart_props):
+        return build_plan(kind, children, chart_props).bind(columns).figure().tooltip
+
+    assert tooltip(booked) == {"mode": "x"}
+    assert tooltip(booked, held) == {"mode": "x"}
+    assert tooltip(booked, xy.area("day", "held")) == {"mode": "x"}
+    assert tooltip(xy.area("day", "held")) == {"mode": "x"}
+    assert tooltip(booked, held, xy.legend(), xy.x_axis(label="Day")) == {"mode": "x"}
+    # Identical to the core line chart the same nodes make.
+    with_tooltip = (booked, held, xy.tooltip(format={"booked": ".0f"}))
+    assert tooltip(*with_tooltip)["mode"] == "x"
+    assert tooltip(*with_tooltip) == xy.line_chart(*with_tooltip, data=columns).figure().tooltip
+    # The exceptions a line chart has still apply.
+    assert "mode" not in tooltip(booked, xy.tooltip(mode="nearest"))
+    assert tooltip(booked, xy.tooltip(mode="y"))["mode"] == "y"
+    assert tooltip(xy.line("booked", "held"), coords="polar") is None
+    # A mark that is not a line or an area leaves the chart on nearest.
+    assert tooltip(booked, xy.bar("day", "held")) is None
+    assert tooltip(booked, xy.scatter("day", "held")) is None
+    assert tooltip(xy.bar("day", "booked")) is None
+    assert tooltip(xy.step("day", "booked")) is None
+    # A flat kind is the kind its factory names, whatever its marks.
+    assert tooltip(booked, kind="scatter_chart") is None
+    assert tooltip(xy.scatter("day", "booked"), kind="line_chart") == {"mode": "x"}
+
+
+def test_composed_line_chart_keeps_its_plan_kind_and_digest():
+    """The inferred kind is how the chart is built, not what the plan is: the
+    plan stays "chart", so its content address does not move."""
+    plan = build_plan("chart", (xy.line("x", "y"),), {})
+    assert plan.kind == "chart"
+    assert plan.digest == "db3034539f9b360428a4"
+
+
 def test_bind_error_names_both_sides():
     plan = scatter_plan()
     with pytest.raises(

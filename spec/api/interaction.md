@@ -412,6 +412,15 @@ wins. The resolution happens at build (`_default_tooltip_mode`,
 `components.py`), so a line chart with no tooltip child still ships
 `tooltip: {"mode": "x"}`.
 
+The kind is the factory's, never inferred from the marks: `xy.chart(...)` is
+the neutral kind and stays on `"nearest"` whatever it holds, keeping its
+default payload identical to the engine figure's. The Reflex composed form is
+the one place a kind is inferred, because it has no other way to name one:
+`reflex_xy.chart(*nodes, data=…)` is the only data-bound form that takes
+several marks and always compiles as `"chart"`. Holding only `line` and `area`
+marks, it is built as a `line_chart` and takes this default
+(`reflex_xy/plan.py::_chart`; reflex-integration.md, **Factories**).
+
 `mode="x"` (and `mode="y"`) trades the nearest-point hit target for Recharts'
 axis tooltip and Plotly's `hovermode="x unified"`: only the pointer's
 coordinate along the band axis picks the data, the perpendicular coordinate

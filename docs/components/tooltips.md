@@ -296,6 +296,14 @@ written for one hovered row, or the chart is polar. Every other chart defaults t
 An explicit `mode` always wins, so `xy.tooltip(mode="nearest")` returns a line
 chart to the single-point tooltip.
 
+In a Reflex app, `reflex_xy.chart(...)` composed from only line and area marks
+is a line chart and uses `mode="x"` the same way:
+`reflex_xy.chart(reflex_xy.line("day", "booked"), reflex_xy.line("day", "held"),
+data=State.week)` lists both series at the hovered day. Add any other mark and
+it is a mixed chart, which defaults to `mode="nearest"`; pass
+`reflex_xy.tooltip(mode="x")` to share the tooltip there too. `xy.chart(...)`
+outside Reflex is the neutral chart and always defaults to `mode="nearest"`.
+
 ~~~python demo exec
 import reflex_xy
 import xy
