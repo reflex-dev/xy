@@ -2842,12 +2842,17 @@ export class ChartView {
       if (!(rows > 0)) return;
       const shortStyle = record._cpuStyle && record._cpuStyle.length !== rows * 4;
       const shortRadius = record._cpuRadius && record._cpuRadius.length !== rows * 2;
-      if ((shortStyle || shortRadius) && !this._printState) return;
+      // A mirror can also be LONGER than the GPU rows: a category-filtered
+      // scatter keeps its full mirror while the buffer holds visible rows.
+      // Printing, and the restore after it, cannot wait for a rebuild.
+      const viaReadback = this._printState || record._printReadback;
+      if ((shortStyle || shortRadius) && !viaReadback) return;
       if (shortStyle || shortRadius) {
-        // Printing cannot wait for the next append to renormalize: the page
-        // would print streamed outlines at screen width. Read the GPU rows
-        // back (every row is still at `previous`), scale them, and write
-        // them in place so the store keeps any append capacity it has.
+        // Read the GPU rows back (every row is still at `previous`), scale
+        // them, and write them in place so the store keeps any append
+        // capacity it has. A shorter mirror is replaced by the complete
+        // readback; a longer (filtered) mirror is scaled in place and kept,
+        // since the rows it holds beyond the visible ones are not on the GPU.
         const gl = this.gl;
         const readback = (buf, comps) => {
           const out = new Float32Array(rows * comps);
@@ -2860,15 +2865,28 @@ export class ChartView {
           const style = readback(record.styleBuf, 4);
           for (let i = 2; i < style.length; i += 4) style[i] *= factor;
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, style);
-          record._cpuStyle = style;
+          const mirror = record._cpuStyle;
+          if (mirror && mirror.length > style.length) {
+            for (let i = 2; i < mirror.length; i += 4) mirror[i] *= factor;
+          } else {
+            record._cpuStyle = style;
+          }
         }
         if (record.radiusBuf && (shortRadius || record._cpuRadius)) {
           const radius = readback(record.radiusBuf, 2);
           for (let i = 0; i < radius.length; i++) radius[i] *= factor;
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, radius);
-          record._cpuRadius = radius;
+          const mirror = record._cpuRadius;
+          if (mirror && mirror.length > radius.length) {
+            for (let i = 0; i < mirror.length; i++) mirror[i] *= factor;
+          } else {
+            record._cpuRadius = radius;
+          }
         }
         record._styleDpr = dpr;
+        // The restore after printing must take this path too, or the screen
+        // would keep print-scale widths until the next rebuild.
+        record._printReadback = !!this._printState;
         return;
       }
       const factor = dpr / previous;
@@ -2885,6 +2903,7 @@ export class ChartView {
         this._reuploadBuffer(record.radiusBuf, radius);
       }
       record._styleDpr = dpr;
+      record._printReadback = false;
     };
     for (const g of this.gpuTraces || []) {
       rescale(g);
@@ -2900,6 +2919,10 @@ export class ChartView {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    // bufferData replaces the store at exactly this size; the append fast
+    // path (54_kernel.ts) trusts `_fcCapBytes` for tail writes, so a stale,
+    // larger capacity would write past the new store.
+    buffer._fcCapBytes = data.byteLength;
   }
 
   // Container size changed (fluid mode). Cheap on purpose: data GPU buffers
@@ -4010,7 +4033,8 @@ export class ChartView {
   _filterSegmentRows(g, hidden) {
     const gl = this.gl;
     const full = g._segmentFull || (g._segmentFull = {
-      ...g._segmentCpu, n: g.n, style: g._cpuStyle || null, styleDpr: g._styleDpr,
+      ...g._segmentCpu, n: g.n, style: g._cpuStyle ? g._cpuStyle.slice() : null,
+      styleDpr: g._styleDpr,
     });
     const codes = full.color;
     if (!gl || !codes || g.colorMode !== 2) return;
@@ -4051,7 +4075,9 @@ export class ChartView {
       const factor = this.dpr / (full.styleDpr || this.dpr);
       if (factor !== 1) for (let i = 2; i < full.style.length; i += 4) full.style[i] *= factor;
       full.styleDpr = this.dpr;
-      g._cpuStyle = gather(full.style, 4);
+      // Never alias the full copy: a later dpr rescale scales `_cpuStyle` in
+      // place, and the full copy tracks its own scale in `styleDpr`.
+      g._cpuStyle = vis ? gather(full.style, 4) : full.style.slice();
       g._styleDpr = this.dpr;
       reupload(g.styleBuf, g._cpuStyle);
     }

@@ -135,10 +135,10 @@ before placing it inside a stricter application policy.
 
 Printing a page that contains charts (the browser's Print, or Save as PDF)
 prints each chart as shown: marks, grid lines, title, and annotations. While
-the page prints, each chart redraws at up to four times its screen
-resolution so the marks stay sharp on paper (very large charts step down to
-two times or one time to stay within the browser's canvas limits), then
-returns to normal afterwards. The
+the page prints, each chart redraws with up to four device pixels per CSS
+pixel (4×) so the marks stay sharp on paper. Very large charts step down to 2×
+or 1× to stay within the browser's canvas limits, and a chart too large even
+for 1× prints at its on-screen resolution. Afterwards it returns to normal. The
 toolbar, tooltip, and crosshair are hidden in print, and a chart is kept on
 one page where possible. This works the same in notebooks, standalone HTML,
 and Reflex apps.

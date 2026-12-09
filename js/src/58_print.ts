@@ -85,7 +85,10 @@ Object.assign(ChartView.prototype, {
   // biggest canvas (the full-size chrome layer) stays under PRINT_MAX_PIXELS
   // and whose plot fits the GL viewport limit on both sides — a wide, short
   // chart can pass the pixel budget and still overflow MAX_VIEWPORT_DIMS,
-  // which the shared host refuses outright.
+  // which the shared host refuses outright. When no candidate fits (a plot
+  // wider than the limit even at 1×, shown at a screen DPR below 1), keep the
+  // current DPR: re-laying out at 1× would clear the canvas for a redraw the
+  // host then rejects, while the screen frame already fits.
   _printDprFor() {
     const w = Math.max(1, this.size?.w || 1);
     const h = Math.max(1, this.size?.h || 1);
@@ -96,7 +99,7 @@ Object.assign(ChartView.prototype, {
       if (dims) [maxW, maxH] = [Number(dims[0]), Number(dims[1])];
     } catch (_error) { /* no context: the pixel budget alone decides */ }
     return PRINT_DPRS.find((dpr) => w * h * dpr * dpr <= PRINT_MAX_PIXELS
-      && w * dpr <= maxW && h * dpr <= maxH) ?? 1;
+      && w * dpr <= maxW && h * dpr <= maxH) ?? this.dpr;
   },
 
   // One synchronous print frame. A frame can ask for another while it is
@@ -150,7 +153,9 @@ Object.assign(ChartView.prototype, {
       this.canvas.style.visibility = "";
     }
     if (this._destroyed || !this.gl || this._glLost) return;
-    const dpr = window.devicePixelRatio || state.dpr || 1;
+    // The chart's own window: a popup or iframe can differ from this one.
+    const win = this.root?.ownerDocument?.defaultView || window;
+    const dpr = win.devicePixelRatio || state.dpr || 1;
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = null;
     if (dpr !== this.dpr) {

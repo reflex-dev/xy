@@ -1101,8 +1101,11 @@ Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
 
 **Scatter dodge resolves against a nominal plot size** (chart-kind contract,
 "The scatter dodge contract"). The layout is computed once per payload build in
-pixels, from the figure's size minus the exporters' default gutters and title
-band, and ships as data-unit offsets. Measured axis rooms, colorbars, outside
+pixels and ships as data-unit offsets. The plot size is the figure's width and
+height (the exporters' 900 × 420 fallback for a fluid dimension) minus the
+authored `padding` when given, else the exporters' default gutters (compact
+ones below 520 px), and minus the title band. The stack order is deterministic:
+the earliest row sits on top for `dodge="y"` and at the left for `dodge="x"`. Measured axis rooms, colorbars, outside
 legends and a mount drawn at a different CSS size are not reflected, so touching
 spacing is approximate there — recorded here rather than silent. Dodge pins the
 direct tier; there is no aggregated dodge.

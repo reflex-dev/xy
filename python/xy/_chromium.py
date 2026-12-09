@@ -406,10 +406,16 @@ class ChromiumSession:
             raise
 
     def _navigate_and_settle(self, sid: str, page_path: "Path", timeout_s: float) -> None:
+        # One budget for all three waits, not a fresh timeout for each.
+        deadline = time.monotonic() + timeout_s
+
+        def remaining() -> float:
+            return max(0.001, deadline - time.monotonic())
+
         self._call(
-            "Page.navigate", {"url": page_path.as_uri()}, session_id=sid, timeout_s=timeout_s
+            "Page.navigate", {"url": page_path.as_uri()}, session_id=sid, timeout_s=remaining()
         )
-        self._wait_event("Page.loadEventFired", session_id=sid, timeout_s=timeout_s)
+        self._wait_event("Page.loadEventFired", session_id=sid, timeout_s=remaining())
         # First painted frame: the client draws via requestAnimationFrame
         # after the inline decode; two frames guarantee the paint landed.
         self._call(
@@ -421,7 +427,7 @@ class ChromiumSession:
                 "awaitPromise": True,
             },
             session_id=sid,
-            timeout_s=timeout_s,
+            timeout_s=remaining(),
         )
 
     def render_image(

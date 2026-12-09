@@ -591,7 +591,8 @@ def test_the_dpr_rescale_defers_to_the_append_rebuild_on_a_short_mirror() -> Non
     assert "const rows = Number(record.n);" in CHARTVIEW
     assert "record._cpuStyle && record._cpuStyle.length !== rows * 4;" in CHARTVIEW
     assert "record._cpuRadius && record._cpuRadius.length !== rows * 2;" in CHARTVIEW
-    assert "if ((shortStyle || shortRadius) && !this._printState) return;" in CHARTVIEW
+    assert "if ((shortStyle || shortRadius) && !viaReadback) return;" in CHARTVIEW
+    assert "const viaReadback = this._printState || record._printReadback;" in CHARTVIEW
     # The guard the fallback runs through must stay in place.
     kernel = (ROOT / "js/src/54_kernel.ts").read_text(encoding="utf-8")
     assert "if (g.styleBuf && g._styleDpr !== this.dpr) return false;" in kernel
@@ -690,3 +691,19 @@ def test_horizontal_bars_are_refused_under_polar() -> None:
     cartesian = xy.bar_chart(xy.bar(["a", "b"], [1.0, 2.0], orientation="horizontal"))
     cart_spec, _ = cartesian.figure().build_payload_split()
     assert cart_spec["traces"][0]["bar"]["orientation"] == "horizontal"
+
+
+def test_print_dpr_falls_back_to_the_screen_dpr_when_nothing_fits() -> None:
+    """A plot wider than MAX_VIEWPORT_DIMS even at 1x, shown below DPR 1, must
+    keep its screen DPR: forcing 1x clears the canvas for a redraw the GL host
+    rejects."""
+    source = (ROOT / "js/src/58_print.ts").read_text(encoding="utf-8")
+    assert "&& w * dpr <= maxW && h * dpr <= maxH) ?? this.dpr;" in source
+
+
+def test_a_whole_buffer_reupload_records_its_new_capacity() -> None:
+    """`_reuploadBuffer` replaces the store at exactly the data's size (a dpr
+    rescale after printing can do this to a style buffer the append fast path
+    had grown). The append trusts `_fcCapBytes` for tail writes, so the
+    re-upload must record the new, smaller capacity."""
+    assert "buffer._fcCapBytes = data.byteLength;" in CHARTVIEW

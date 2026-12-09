@@ -25,6 +25,11 @@ from .channels import SizeChannel
 DEFAULT_SPREAD = 0.8
 
 
+# Fraction of a lane a full-band cluster (`dodge_spread=1`) gives up so its
+# outermost members never encode to exactly half a lane out.
+FULL_BAND_INSET = 1e-3
+
+
 def dodge_offsets(
     run: np.ndarray,
     lane: np.ndarray,
@@ -71,26 +76,34 @@ def dodge_offsets(
     radius = np.maximum(diameter[rows], 0.0) / 2.0
     run_px = run[rows] * run_px_per_unit
     lane_values = lane[rows]
-    # Stable: lane first, then run position, then input order.
-    order = np.lexsort((np.arange(len(rows)), run_px, lane_values))
+    left = run_px - radius
+    # Clusters are runs of overlapping discs. Sweep each lane by LEFT edge,
+    # not centre: a large marker that comes later in run order can still
+    # reach back over earlier ones. Stable: lane, left edge, input order.
+    order = np.lexsort((np.arange(len(rows)), left, lane_values))
     # A full-band cluster (spread=1) would put its outermost members exactly
     # half a lane from the centre, where category readouts round into the
-    # NEIGHBOURING lane. A sub-pixel inset keeps every member inside its own.
-    band_px = lane_px_per_unit * min(float(spread), 1.0 - 1e-6)
+    # NEIGHBOURING lane. An inset of 1/1000 lane keeps every member inside its
+    # own: sub-pixel for lanes under 1000 px, and above the f32 resolution of
+    # an offset-encoded lane column up to ~16k lanes (a 1e-6 inset was erased
+    # by the encoding, so standalone readouts still rounded over).
+    band_px = lane_px_per_unit * min(float(spread), 1.0 - FULL_BAND_INSET)
     start = 0
     while start < len(order):
         end = start + 1
         # The cluster's far run-axis edge so far: the furthest any member's
-        # disc reaches, which a large early marker can set for many rows.
+        # disc reaches, which a large marker can set for many rows.
         reach = run_px[order[start]] + radius[order[start]]
         while (
             end < len(order)
             and lane_values[order[end]] == lane_values[order[start]]
-            and run_px[order[end]] - radius[order[end]] < reach
+            and left[order[end]] < reach
         ):
             reach = max(reach, run_px[order[end]] + radius[order[end]])
             end += 1
         members = order[start:end]
+        # Within a cluster, stack in run order (ties keep input order).
+        members = members[np.lexsort((members, run_px[members]))]
         m = len(members)
         if m > 1:
             touching = radius[members[:-1]] + radius[members[1:]]

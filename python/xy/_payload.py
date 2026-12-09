@@ -1024,9 +1024,10 @@ class PayloadMixin(_Host):
                 continue
             if s.x_axis != t.x_axis or s.y_axis != t.y_axis:
                 continue
+            # No early exit on an all-zero layout: its points still claim
+            # their endpoints first (first-match rule), so a later dodged
+            # scatter cannot move an endpoint off them.
             offsets = self._dodge_layout(s, px_width)
-            if not np.any(offsets):
-                continue
             px, py = s.x.values, s.y.values
             valid = np.flatnonzero(np.isfinite(px) & np.isfinite(py))
             if not len(valid):

@@ -428,6 +428,8 @@ def test_link_anchor_keeps_a_centred_member_and_matches_original_coordinates():
 def test_huge_link_spans_encode_finitely():
     spec, blob = xy.links_chart(xy.links([0.0], [0.0], [1e40], [1.0])).figure().build_payload()
     cols = _payload_columns(spec, blob, _trace(spec, "links"))
+    # The link must be emitted (an empty column is vacuously finite).
+    assert len(cols["x0"]) == LINK_STEPS
     assert all(np.isfinite(v).all() for v in cols.values())
 
 
@@ -487,3 +489,77 @@ def test_undodged_scatter_props_are_unchanged():
     # Reflex plan digests hash a mark's props: dodge must ride only when set.
     assert "dodge" not in xy.scatter([0.0], [0.0]).props
     assert xy.scatter([0.0], ["a"], dodge="y").props["dodge"] == "y"
+
+
+def test_a_zero_offset_scatter_still_claims_its_link_endpoints_first():
+    # The first dodged scatter's lone point needs no offset, but it matches
+    # the endpoint first; a later scatter's coincident pair must not move it.
+    fig = xy.scatter_chart(
+        xy.scatter([0.0], ["a"], size=10, dodge="y"),
+        xy.scatter([0.0, 0.0], ["a", "a"], size=10, dodge="y"),
+        xy.links([5.0], ["a"], [0.0], ["a"]),
+        width=600,
+        height=200,
+    ).figure()
+    assert np.any(fig._dodge_layout(fig.traces[1], 600))
+    spec, blob = fig.build_payload()
+    cols = _payload_columns(spec, blob, _trace(spec, "links"))
+    assert cols["y1"][LINK_STEPS - 1] == pytest.approx(fig.traces[0].y.values[0], abs=1e-6)
+
+
+def test_dodge_clusters_a_later_large_marker_with_the_ones_it_reaches_back_over():
+    # Run positions 0, 4, 8 px; the last disc (r=10) reaches back to -2 px,
+    # covering both small ones (r=1). Sweeping by centre would end the first
+    # cluster at 4 px and leave the third overlapping the first.
+    out = _dodge.dodge_offsets(
+        np.array([0.0, 4.0, 8.0]),
+        np.zeros(3),
+        np.array([2.0, 2.0, 20.0]),
+        run_px_per_unit=1.0,
+        lane_px_per_unit=100.0,
+    )
+    lane_px = out * 100.0
+    # One cluster stacked in run order: touching gaps 1+1 and 1+10.
+    assert np.diff(lane_px) == pytest.approx([2.0, 11.0])
+    run_px = np.array([0.0, 4.0, 8.0])
+    radius = np.array([1.0, 1.0, 10.0])
+    for i in range(3):
+        for j in range(i + 1, 3):
+            gap = np.hypot(run_px[i] - run_px[j], lane_px[i] - lane_px[j])
+            assert gap >= radius[i] + radius[j] - 1e-9
+
+
+def test_full_band_dodge_stays_in_its_lane_after_f32_encoding():
+    # 65 lanes put the encoding offset at lane 32, so lane 48's half-lane edge
+    # sits where f32 resolves ~2e-6 lanes; a saturated full-band cluster there
+    # must still decode (scatter and link endpoints) inside lane 48.
+    lanes = [f"c{i}" for i in range(65)]
+    n = 11
+    fig = xy.scatter_chart(
+        # Lanes take first-appearance order: declare all 65 first.
+        xy.scatter([9.0] * 65, lanes, size=1),
+        xy.scatter(
+            [0.0] * n + [5.0, 5.0],
+            ["c48"] * n + ["c0", "c64"],
+            size=40,
+            dodge="y",
+            dodge_spread=1.0,
+        ),
+        xy.links([0.0, 0.0], ["c48", "c48"], [5.0, 5.0], ["c0", "c64"], curve="straight"),
+        width=600,
+        height=300,
+    ).figure()
+    spec, blob = fig.build_payload()
+    scatter = [t for t in spec["traces"] if t["kind"] == "scatter"][1]
+    ys = _column(blob, spec["columns"][scatter["y"]])
+    assert np.ptp(ys[:n]) > 0.9  # saturated: the cluster fills the band
+
+    # The client's category readout is `Math.round` (halves round up), not
+    # numpy's round-half-to-even.
+    def lane(values):
+        return np.floor(np.asarray(values) + 0.5)
+
+    assert np.all(lane(ys[:n]) == 48)
+    cols = _payload_columns(spec, blob, _trace(spec, "links"))
+    starts = cols["y0"][::LINK_STEPS]
+    assert np.all(lane(starts) == 48)

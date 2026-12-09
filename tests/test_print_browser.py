@@ -274,6 +274,7 @@ def test_link_category_toggle_hides_links_and_dashes_restart_per_link():
             [1.0, 2.0, 3.0],
             [1.0, 0.0, 1.0],
             color=["keep", "drop", "keep"],
+            width=[2.0, 3.0, 4.0],
             dash=[6, 3],
         ),
         xy.legend(),
@@ -310,7 +311,18 @@ def test_link_category_toggle_hides_links_and_dashes_restart_per_link():
   const filtered = g.n;
   view._legendOffCats.get(ti).clear();
   view._applyCategoryVisibility(ti);
-  return { steps, dashStarts, filtered, hit: hit && hit.index, restored: g.n };
+  const restored = g.n;
+  // A dpr change after a restore, then another hide/restore: the saved full
+  // copy must not share the live array, or the widths scale twice.
+  const width0 = g._cpuStyle[2];
+  view.dpr *= 2;
+  view._rescaleDprBakedBuffers();
+  view._legendOffCats.get(ti).add(drop);
+  view._applyCategoryVisibility(ti);
+  view._legendOffCats.get(ti).clear();
+  view._applyCategoryVisibility(ti);
+  const widthRatio = g._cpuStyle[2] / width0;
+  return { steps, dashStarts, filtered, hit: hit && hit.index, restored, widthRatio };
 })())""",
             deadline,
         )
@@ -319,3 +331,72 @@ def test_link_category_toggle_hides_links_and_dashes_restart_per_link():
     assert result["filtered"] == 2 * steps  # the "drop" link is gone
     assert result["hit"] == 2
     assert result["restored"] == 3 * steps
+    assert result["widthRatio"] == pytest.approx(2.0)
+
+
+def test_printing_a_category_filtered_scatter_keeps_its_full_style_mirror():
+    """A filtered scatter's `_cpuStyle` holds every row while the GPU buffer
+    holds the visible ones. Printing must scale that full mirror in place (not
+    replace it with the visible readback), and leaving print must bring the
+    GPU rows back to screen scale."""
+    chart = xy.scatter_chart(
+        xy.scatter(
+            [0.0, 1.0, 2.0, 3.0],
+            [0.0, 1.0, 0.0, 1.0],
+            color=["a", "b", "a", "b"],
+            stroke="#000",
+            stroke_width=[1.0, 2.0, 3.0, 4.0],
+            size=12,
+        ),
+        xy.legend(),
+        width=480,
+        height=300,
+    )
+    html = chart.to_html().replace(
+        'xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+        'window.__view = xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+        1,
+    )
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    with _browser() as s:
+        _target, sid, page = s._page_session(html, _remaining(deadline))
+        s._navigate_and_settle(sid, page, _remaining(deadline))
+        result = _evaluate(
+            s,
+            sid,
+            """JSON.stringify((() => {
+  const view = window.__view;
+  const ti = view.gpuTraces.findIndex((t) => t.trace.kind === "scatter");
+  const g = view.gpuTraces[ti];
+  const widths = (arr) => Array.from(arr).filter((_, i) => i % 4 === 2);
+  const gpu = () => {
+    const gl = view.gl;
+    const out = new Float32Array(g.n * 4);
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.styleBuf);
+    gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+    return widths(out);
+  };
+  const b = g.trace.color.categories.indexOf("b");
+  view._legendOffCats.set(ti, new Set([b]));
+  view._applyCategoryVisibility(ti);
+  const before = widths(g._cpuStyle);
+  const gpuBefore = gpu();
+  view._enterPrint();
+  const printDpr = view.dpr;
+  const gpuPrint = gpu();
+  view._leavePrint();
+  const gpuAfter = gpu();
+  view._legendOffCats.get(ti).clear();
+  view._applyCategoryVisibility(ti);
+  return { before, gpuBefore, printDpr, screenDpr: view.dpr, gpuPrint, gpuAfter,
+           after: widths(g._cpuStyle), restoredGpu: gpu() };
+})())""",
+            deadline,
+        )
+    assert result["printDpr"] > result["screenDpr"]
+    factor = result["printDpr"] / result["screenDpr"]
+    assert len(result["before"]) == 4  # the full mirror, not the 2 visible rows
+    assert result["gpuPrint"] == pytest.approx([w * factor for w in result["gpuBefore"]])
+    assert result["gpuAfter"] == pytest.approx(result["gpuBefore"])
+    assert result["after"] == pytest.approx(result["before"])
+    assert result["restoredGpu"] == pytest.approx(result["before"])

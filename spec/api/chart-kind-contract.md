@@ -242,19 +242,23 @@ Zooming moves the dodged markers with their data coordinates; it does not
 re-pack them.
 
 **The layout.** The lane axis must be categorical (else `ValueError`); the run
-axis is the other one, in transformed space. Per lane, rows are ordered by run
-position (ties keep input order). A marker joins the cluster in progress when
-its run-axis extent overlaps the extent of any marker already in it — not only
-its predecessor's: one large disc can reach past several small ones — using
+axis is the other one, in transformed space. Per lane, rows are swept by the
+left edge of their run-axis extent (ties keep input order), so a large disc
+later in run order still joins the small ones it reaches back over. A marker
+joins the cluster in progress when its run-axis extent overlaps the extent of
+any marker already in it — not only its predecessor's: one large disc can
+reach past several small ones — using
 drawn radii (`size / 2`; a continuous size channel maps linearly onto
 `size_range`, and a non-finite size takes the minimum diameter, as the
 renderers draw it). A cluster of *m* markers is stacked in run order with
 neighbours `r_j + r_{j+1}` pixels apart (just touching) when the whole stack
 fits in `dodge_spread` (default 0.8) of the band; otherwise every gap is
 `spread · band / (m − 1)`. The stack is centred on the lane, and a full-band
-cluster (`dodge_spread=1`) is inset by a sub-pixel so its outermost members
-never sit exactly half a lane out, where a category readout would round them
-into the neighbouring lane. The earliest
+cluster (`dodge_spread=1`) is inset by 1/1000 of a lane (sub-pixel below
+1000 px lanes, and wider than the f32 resolution of an offset-encoded lane
+column up to ~16k lanes) so its outermost members never sit, or decode to,
+exactly half a lane out, where a category readout would round them into the
+neighbouring lane. The earliest
 member lands first on screen — top for `dodge="y"`, left for `"x"` — on
 either axis orientation. Non-finite rows keep offset 0. The lane axis
 autorange widens by `spread / 2` at both ends (before the usual margin) so the

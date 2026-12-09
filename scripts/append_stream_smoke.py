@@ -223,13 +223,21 @@ def main() -> None:
         spec, blob = build_payload(2_000 + k * M, 1_000.0, 0.0, stroke_width=True)
         dpr_ticks.append({"spec": spec, "blob": base64.b64encode(blob).decode()})
 
+    # Phase D: print between two appends on a styled chart. Leaving print
+    # re-uploads the style store at its exact size; the next append must not
+    # trust the capacity the earlier append grew.
+    print_ticks = []
+    for k in range(3):
+        spec, blob = build_payload(1_500 + k * M, 750.0, 0.0, stroke_width=True)
+        print_ticks.append({"spec": spec, "blob": base64.b64encode(blob).decode()})
+
     # Expected steady-state tail bytes per tick: 6 f32 columns × M rows
     # (scatter x/y/color/size + line x/y); the decimated trace is unaffected.
     tail_bytes = 6 * M * 4
     full_bytes = 6 * (N0 + TICKS * M) * 4  # what a rebuild re-uploads at the end
 
     page = f"""<!doctype html><html><head><meta charset=utf-8><title>pending</title></head>
-<body><div id=chart></div><div id=fresh></div><div id=dpr></div>
+<body><div id=chart></div><div id=fresh></div><div id=dpr></div><div id=prn></div>
 <script>{standalone}</script>
 <script>
 const spec0={json.dumps(spec0)};
@@ -334,11 +342,34 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
   Object.defineProperty(window,"devicePixelRatio",{{value:dpr0,configurable:true}});
   vd.destroy();
 
+  // --- phase D: append, print, append: the store must keep every row ---
+  const printTicks={json.dumps(print_ticks)};
+  const vp=xy.renderStandalone(document.getElementById("prn"),
+    printTicks[0].spec,b64(printTicks[0].blob).buffer);
+  vp._sampleRebinDisabled=true;
+  vp._drawNow();
+  vp._onKernelMsg({{type:"append",affected:[0],spec:printTicks[1].spec}},[b64(printTicks[1].blob)]);
+  vp._enterPrint();
+  const printScaled=(vp.dpr!==dpr0)?1:0;
+  vp._leavePrint();
+  const gp=vp.gpuTraces[0];
+  vp._onKernelMsg({{type:"append",affected:[0],spec:printTicks[2].spec}},[b64(printTicks[2].blob)]);
+  vp._drawNow();
+  const gpp=vp.gpuTraces[0];
+  const pgl=vp.gl;
+  pgl.bindBuffer(pgl.ARRAY_BUFFER,gpp.styleBuf);
+  const storeBytes=pgl.getBufferParameter(pgl.ARRAY_BUFFER,pgl.BUFFER_SIZE);
+  const printAppendStoreOk=(storeBytes>=gpp.n*16)?1:0;
+  const printAppendGlError=pgl.getError();
+  const printAppendInPlace=(gpp===gp)?1:0;
+  vp.destroy();
+
   document.title="XY_OK "+JSON.stringify({{
     warmData:perTick[0].data,warmBytes:perTick[0].dataBytes,
     steadyData,steadySubBytes:Math.round(steadySub),
     inPlace,lit,mismatch,viewSendsHome,viewSendsZoomed,
     hasStyleBuf,dprSameKeeps,dprMoved,dprChangeRebuilds,
+    printScaled,printAppendStoreOk,printAppendGlError,printAppendInPlace,
   }});
 }}catch(e){{document.title="XY_ERROR "+(e.stack||e.message)}}}})();
 </script></body></html>"""
@@ -422,6 +453,19 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
             "an append after a dpr change extended GPU buffers in place; the "
             "appended stroke_width rows are scaled at the new dpr while the "
             "prefix holds the old one (visible width step inside one trace)"
+        )
+    if not stats["printScaled"]:
+        raise SystemExit("the print probe did not change dpr; probe is inert")
+    if not stats["printAppendInPlace"]:
+        raise SystemExit(
+            "the append after printing rebuilt the trace; the probe no longer "
+            "exercises the in-place tail path it guards"
+        )
+    if not stats["printAppendStoreOk"] or stats["printAppendGlError"]:
+        raise SystemExit(
+            "an append after printing wrote past the style store (stale "
+            f"_fcCapBytes): store_ok={stats['printAppendStoreOk']} "
+            f"gl_error={stats['printAppendGlError']}"
         )
     print("append stream smoke OK: tail-only uploads + pixel-identical + coalesced refines")
 
