@@ -849,12 +849,14 @@ point-series exception does not apply). The live region announces
 `"Bar N of total. <name>"` where `<name>` is the row's `aria_label` when set,
 else the tooltip text, and appends `". Link"` when the mark has an `href`.
 `xy.tooltip(show=False)` hides only the visual tooltip; the live region still
-announces. Enter/Space on the focused mark activates it exactly like a click:
-the `xy:click` detail carries the focused row's own data-space `x`/`y` on its
-own axes (as its tooltip reads them), exact even when the row lies outside
-the current view, and
-the kernel `click` message carries that point's `screen` and the key's
+announces. Enter/Space on the focused mark activates it exactly like a click.
+With the `click` interaction on, it dispatches `xy:click`, whose detail
+carries the focused row's own data-space `x`/`y` on its own axes (as its
+tooltip reads them), exact even when the row lies outside the current view,
+and sends the kernel `click` message with that point's `screen` and the key's
 `modifiers` (the Reflex wrapper prefers them over any earlier pointer click).
+With `click` off, a mark with an `href` only follows its link and emits no
+event, as a pointer click does.
 
 ### 11.5 Tooltip text columns and footer
 

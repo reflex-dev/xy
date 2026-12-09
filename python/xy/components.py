@@ -5023,16 +5023,20 @@ def _original_mark_positions(
         return None
     if arr.ndim != 1 or len(arr) != expected:
         return None
-    # Sort on exactly the values the geometry sorts: `_canonicalize` gives
-    # canonical f64 (datetime64 and Python datetime objects alike become
-    # millisecond floats, NaT becomes NaN and sorts last). Strings fail it
-    # and fall through to their category positions.
-    if arr.dtype.kind != "U" and arr.dtype.kind != "S":
+    # Decide category vs. value exactly as `_resolve_axis_values` does (an
+    # object array of numbers is categorical there), then sort on what the
+    # geometry sorts: category positions, or `_canonicalize`'s canonical f64
+    # (datetime64 and Python datetimes alike become millisecond floats, NaT
+    # becomes NaN and sorts last).
+    categorical = arr.dtype.kind not in "fiu" and (
+        Figure._is_category_like(arr) and not _is_datetime_like(arr)
+    )
+    if not categorical:
         try:
             values, _kind, _copies = _canonicalize(raw)
             return values
         except (TypeError, ValueError):
-            pass
+            return None
     axis_id = str(mark.props.get("x_axis", "x"))
     categories = fig._axis_categories.get(axis_id, [])
     lookup = {value: i for i, value in enumerate(categories)}

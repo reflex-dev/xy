@@ -1067,3 +1067,12 @@ def test_line_keys_follow_python_datetime_x() -> None:
     # Geometry sorts January 1 first; its key must come with it.
     assert list(fig.traces[0].y.values) == [1.0, 2.0]
     assert fig.traces[0].row_keys == ["a", "b"]
+
+
+def test_line_keys_follow_category_order_for_object_numbers() -> None:
+    # An object array of numbers is categorical on the axis (first-seen
+    # order, no sort), so the keys must stay in input order too.
+    x = np.array([2, 1], dtype=object)
+    fig = xy.line_chart(xy.line(x, [20.0, 10.0], key=["two", "one"])).figure()
+    assert list(fig.traces[0].y.values) == [20.0, 10.0]
+    assert fig.traces[0].row_keys == ["two", "one"]
