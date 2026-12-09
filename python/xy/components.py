@@ -47,6 +47,7 @@ import numpy as np
 from . import _mark_rows, _validate, channels, export, plugins, styles
 from ._figure import Figure, Selection, structural_probe
 from ._typing import ArrayLike, ColorLike, Scalar, TableLike
+from .columns import _canonicalize
 from .dom import CHART_DOM_SLOTS, validate_dom_slots
 
 # Shared validators (single source of truth in `_validate`); these aliases keep
@@ -614,7 +615,7 @@ _ROW_PROP_DEFAULTS: dict[str, Any] = {
     "label_color": None,
     "label_size": 11.0,
     "href": None,
-    "href_target": "_blank",
+    "href_target": _mark_rows.DEFAULT_HREF_TARGET,
     "aria_label": None,
     "event_fields": None,
 }
@@ -664,7 +665,7 @@ def scatter(
     x_axis: str = "x",
     y_axis: str = "y",
     href: Union[str, ArrayLike, None] = None,
-    href_target: Literal["_blank", "_self"] = "_blank",
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
     aria_label: Union[str, ArrayLike, None] = None,
     event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
@@ -2001,7 +2002,7 @@ def bar(
     label_color: Optional[str] = None,
     label_size: float = 11.0,
     href: Union[str, ArrayLike, None] = None,
-    href_target: Literal["_blank", "_self"] = "_blank",
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
     aria_label: Union[str, ArrayLike, None] = None,
     event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
@@ -2138,7 +2139,7 @@ def column(
     label_color: Optional[str] = None,
     label_size: float = 11.0,
     href: Union[str, ArrayLike, None] = None,
-    href_target: Literal["_blank", "_self"] = "_blank",
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
     aria_label: Union[str, ArrayLike, None] = None,
     event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
@@ -5022,19 +5023,16 @@ def _original_mark_positions(
         return None
     if arr.ndim != 1 or len(arr) != expected:
         return None
-    if np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.datetime64):
+    # Sort on exactly the values the geometry sorts: `_canonicalize` gives
+    # canonical f64 (datetime64 and Python datetime objects alike become
+    # millisecond floats, NaT becomes NaN and sorts last). Strings fail it
+    # and fall through to their category positions.
+    if arr.dtype.kind != "U" and arr.dtype.kind != "S":
         try:
-            if not np.issubdtype(arr.dtype, np.datetime64):
-                return arr.astype(np.float64)
-            # The geometry sorts canonical millisecond floats with NaT as
-            # NaN (last); sort the keys on the same values, or two instants
-            # inside one millisecond could pair keys with the wrong rows.
-            ms = arr.astype("datetime64[ms]")
-            positions = ms.astype(np.int64).astype(np.float64)
-            positions[np.isnat(ms)] = np.nan
-            return positions
+            values, _kind, _copies = _canonicalize(raw)
+            return values
         except (TypeError, ValueError):
-            return None
+            pass
     axis_id = str(mark.props.get("x_axis", "x"))
     categories = fig._axis_categories.get(axis_id, [])
     lookup = {value: i for i, value in enumerate(categories)}
@@ -5220,7 +5218,9 @@ def _apply_mark_row_metadata(
         return _resolve(data, value, context=f"{kind}.{prop}") if isinstance(value, str) else value
 
     if props.get("href") is not None:
-        target = _mark_rows.href_target(props.get("href_target", "_blank"), f"{kind} href_target")
+        target = _mark_rows.href_target(
+            props.get("href_target", _mark_rows.DEFAULT_HREF_TARGET), f"{kind} href_target"
+        )
         _mark_rows.attach_text_rows(traces, rows("href"), f"{kind} href", attr="hrefs", href=True)
         for trace in traces:
             trace.href_target = target

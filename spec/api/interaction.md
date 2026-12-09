@@ -850,7 +850,9 @@ point-series exception does not apply). The live region announces
 else the tooltip text, and appends `". Link"` when the mark has an `href`.
 `xy.tooltip(show=False)` hides only the visual tooltip; the live region still
 announces. Enter/Space on the focused mark activates it exactly like a click:
-the `xy:click` detail carries the data-space `x`/`y` of the focus point, and
+the `xy:click` detail carries the focused row's own data-space `x`/`y` on its
+own axes (as its tooltip reads them), exact even when the row lies outside
+the current view, and
 the kernel `click` message carries that point's `screen` and the key's
 `modifiers` (the Reflex wrapper prefers them over any earlier pointer click).
 

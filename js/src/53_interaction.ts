@@ -623,7 +623,14 @@ Object.assign(ChartView.prototype, {
       const clientX = this._lastHoverXY?.clientX ?? rect.left;
       const clientY = this._lastHoverXY?.clientY ?? rect.top;
       const screen = { x: clientX - rect.left, y: clientY - rect.top };
-      const [x, y] = this._dataFromCanvas(screen.x, screen.y);
+      // Keyboard focus keeps the exact data point traversal projected (its
+      // screen point is clamped to the canvas, so a row outside the view
+      // would read back wrong). Otherwise read the focus point through the
+      // mark's own axes, as the tooltip does, not the primary scale.
+      const focus = this._a11yFocusData;
+      const [x, y] = focus && focus.hit === hit
+        ? [focus.x, focus.y]
+        : this._dataFromCanvas(screen.x, screen.y, hit.g?.xAxis || "x", hit.g?.yAxis || "y");
       const modifiers = {
         shift: e.shiftKey === true,
         alt: e.altKey === true,
@@ -720,6 +727,7 @@ Object.assign(ChartView.prototype, {
     this._hoverTarget = hit;
     this._lastHoverXY = { clientX, clientY };
     this._a11yKeyboardReadout = { flat, total };
+    this._a11yFocusData = { hit, x: xValue, y: yValue };
     this._showTooltip(hit, clientX, clientY);
     this._drawKeepPick();
   },

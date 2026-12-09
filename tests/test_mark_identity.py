@@ -950,3 +950,120 @@ def test_browser_keyboard_walks_full_rectangle_bars(tmp_path: Path) -> None:
     # Enter fires a click with data-space coordinates and follows the link.
     assert out["clicks"] == [[1, True, True]]
     assert out["opened"] == ["/b"]
+
+
+_SECONDARY_AXIS_CLICK_PROBE = r"""
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const v = window.__fcProbeView;
+    for (let i = 0; i < 200 && !(v.gpuTraces[1] && v.gpuTraces[1]._cpu); i++) await sleep(25);
+    v._drawNow();
+    const clicks = [];
+    document.addEventListener("xy:click", (e) => clicks.push([e.detail.trace, e.detail.y]));
+    v.canvas.focus();
+    const key = (k) => v.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    key("End");  // the last walkable row: the y2 bar
+    key("Enter");
+    document.body.setAttribute("data-xy-y2", JSON.stringify({ clicks }));
+  } catch (e) {
+    document.body.setAttribute("data-xy-y2-error", String(e.stack || e));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_keyboard_click_reports_the_marks_own_axis(tmp_path: Path) -> None:
+    chromium = _chromium_or_skip("no chromium available for the secondary axis probe")
+    chart = xy.chart(
+        xy.scatter([0.0, 1.0], [0.0, 1.0]),
+        xy.bar(["a"], [500.0], y_axis="y2"),
+        xy.y_axis(domain=(0.0, 1.0)),
+        xy.y_axis(id="y2", domain=(0.0, 1000.0), side="right"),
+        xy.interaction_config(click=True),
+        width=480,
+        height=300,
+    )
+    out = run_browser_probe(
+        chromium,
+        probe_document(chart, _SECONDARY_AXIS_CLICK_PROBE),
+        tmp_path / "y2.html",
+        "data-xy-y2",
+        label="secondary axis keyboard click",
+    )
+    [(trace, y)] = out["clicks"]
+    assert trace == 1
+    # The bar's tip on y2 (500), not that screen point read on y (0.5).
+    assert y == pytest.approx(500.0, rel=0.02)
+
+
+def test_malformed_per_series_labels_are_rejected_for_any_sequence_type() -> None:
+    from collections import deque
+
+    with pytest.raises(ValueError, match="one per series"):
+        xy.bar_chart(
+            xy.bar(
+                ["p", "q"],
+                [[1.0, 2.0], [3.0, 4.0]],
+                series=["s", "t"],
+                labels=[deque(["A", "B"]), deque(["C"])],
+            )
+        ).figure()
+
+
+_OFFSCREEN_CLICK_PROBE = r"""
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const v = window.__fcProbeView;
+    for (let i = 0; i < 200 && !(v.gpuTraces[0] && v.gpuTraces[0]._cpu); i++) await sleep(25);
+    v._drawNow();
+    const clicks = [];
+    document.addEventListener("xy:click", (e) => clicks.push([e.detail.index, e.detail.x, e.detail.y]));
+    v.canvas.focus();
+    const key = (k) => v.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    key("End");  // the row at x=10, outside the 0-5 view
+    key("Enter");
+    document.body.setAttribute("data-xy-off", JSON.stringify({ clicks }));
+  } catch (e) {
+    document.body.setAttribute("data-xy-off-error", String(e.stack || e));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_keyboard_click_keeps_an_offscreen_rows_coordinates(tmp_path: Path) -> None:
+    chromium = _chromium_or_skip("no chromium available for the offscreen click probe")
+    chart = xy.scatter_chart(
+        xy.scatter([1.0, 2.0, 10.0], [1.0, 2.0, 3.0]),
+        xy.x_axis(domain=(0.0, 5.0)),
+        xy.y_axis(domain=(0.0, 5.0)),
+        xy.interaction_config(click=True),
+        width=480,
+        height=300,
+    )
+    out = run_browser_probe(
+        chromium,
+        probe_document(chart, _OFFSCREEN_CLICK_PROBE),
+        tmp_path / "offscreen.html",
+        "data-xy-off",
+        label="offscreen keyboard click",
+    )
+    # The focused row's own data point, not the clamped canvas edge (x=5).
+    [(index, x, y)] = out["clicks"]
+    assert index == 2
+    assert (x, y) == (pytest.approx(10.0), pytest.approx(3.0))
+
+
+def test_line_keys_follow_python_datetime_x() -> None:
+    import datetime as dt
+
+    x = [dt.datetime(2026, 1, 2), dt.datetime(2026, 1, 1)]
+    fig = xy.line_chart(xy.line(x, [2.0, 1.0], key=["b", "a"])).figure()
+    # Geometry sorts January 1 first; its key must come with it.
+    assert list(fig.traces[0].y.values) == [1.0, 2.0]
+    assert fig.traces[0].row_keys == ["a", "b"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ._mark_rows import DEFAULT_HREF_TARGET
 from .channels import ColorChannel, SizeChannel, StyleChannel
 from .columns import Column
 from .config import DIRECT_SOFT_CEILING, SCATTER_DENSITY_THRESHOLD
@@ -78,7 +79,7 @@ class Trace:
     event_fields: Optional[dict[str, list[Any]]] = None
     row_text: Optional[dict[str, list[Optional[str]]]] = None
     hrefs: Optional[list[Optional[str]]] = None
-    href_target: str = "_blank"
+    href_target: str = DEFAULT_HREF_TARGET
     aria_labels: Optional[list[Optional[str]]] = None
     # Direct, final-unit instance attributes (alpha override, opacity, widths,
     # symbols, corner radii).  Constants stay in ``style`` and cost no buffer.

@@ -33,7 +33,8 @@ if TYPE_CHECKING:
 # `javascript:`, `data:`, `vbscript:`, `file:` — is refused at build time, and
 # the client re-checks before navigating (an HTML export can be edited).
 SAFE_HREF_SCHEMES = frozenset({"http", "https", "mailto", "tel"})
-HREF_TARGETS = ("_blank", "_self")
+DEFAULT_HREF_TARGET = "_blank"
+HREF_TARGETS = (DEFAULT_HREF_TARGET, "_self")
 BAR_LABEL_POSITIONS = ("auto", "inside", "outside", "center")
 
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
@@ -168,9 +169,10 @@ def per_series_rows(raw: Any, n_series: int, n_items: int, label: str) -> list[l
         )
     ):
         return [_row_list(row) for row in rows]
+    # Any length-bearing, non-string row is a sequence (the matrix test
+    # above uses the same rule); one that failed the matrix shape is malformed.
     if n_series > 1 and any(
-        not isinstance(row, (str, bytes)) and isinstance(row, (list, tuple, np.ndarray))
-        for row in rows
+        not isinstance(row, (str, bytes)) and hasattr(row, "__len__") for row in rows
     ):
         raise ValueError(
             f"{label} must be one value per row, or {n_series} sequences of "
