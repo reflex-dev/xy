@@ -366,17 +366,15 @@ def _pad_row_metadata(t: "Trace", rows: int) -> None:
     get none: `None` per row, which every consumer already reads as "unset".
     Without the padding a rebuilt payload indexed past the metadata lists.
     """
+    # Every list is owned by its trace (`_mark_rows` builds one per trace), so
+    # extending in place costs O(appended rows), not a copy of the history.
     pad: list[Any] = [None] * rows
-    if t.row_keys is not None:
-        t.row_keys = [*t.row_keys, *pad]
-    if t.hrefs is not None:
-        t.hrefs = [*t.hrefs, *pad]
-    if t.aria_labels is not None:
-        t.aria_labels = [*t.aria_labels, *pad]
-    if t.row_text:
-        t.row_text = {name: [*values, *pad] for name, values in t.row_text.items()}
-    if t.event_fields:
-        t.event_fields = {name: [*values, *pad] for name, values in t.event_fields.items()}
+    for values in (t.row_keys, t.hrefs, t.aria_labels):
+        if values is not None:
+            values.extend(pad)
+    for table in (t.row_text, t.event_fields):
+        for values in (table or {}).values():
+            values.extend(pad)
 
 
 def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:

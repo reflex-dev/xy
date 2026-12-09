@@ -168,6 +168,14 @@ def per_series_rows(raw: Any, n_series: int, n_items: int, label: str) -> list[l
         )
     ):
         return [_row_list(row) for row in rows]
+    if n_series > 1 and any(
+        not isinstance(row, (str, bytes)) and isinstance(row, (list, tuple, np.ndarray))
+        for row in rows
+    ):
+        raise ValueError(
+            f"{label} must be one value per row, or {n_series} sequences of "
+            f"{n_items} values (one per series)"
+        )
     if len(rows) != n_items:
         shape = f"{n_items} rows" if n_series == 1 else f"{n_items} rows or {n_series} series"
         raise ValueError(f"{label} has {len(rows)} values but the mark has {shape}")
@@ -206,7 +214,8 @@ def attach_row_keys(traces: list[Trace], raw: Any, order: Optional[np.ndarray]) 
         values = [values[int(i)] for i in order]
     for trace in traces:
         if trace.n_points == len(values):
-            trace.row_keys = values
+            # Each trace owns its list: `append` extends it in place.
+            trace.row_keys = list(values)
 
 
 def attach_event_fields(traces: list[Trace], columns: dict[str, Any], label: str) -> None:
@@ -336,6 +345,12 @@ def add_bar_labels(
         value_axis = trace.x_axis if horizontal else trace.y_axis
         reversed_axis = bool(fig.axis_options.get(value_axis, {}).get("reverse"))
         pos, base, tip = bar_geometry(trace)
+        assert trace.x0 is not None and trace.x1 is not None
+        assert trace.y0 is not None and trace.y1 is not None
+        # A zero-width bar draws nothing, so it gets no label either.
+        band = (
+            trace.y1.values - trace.y0.values if horizontal else trace.x1.values - trace.x0.values
+        )
         fill = trace.style.get("color")
         inside_color = color if color is not None else contrast_text_color(fill)
         for i, text in enumerate(labels):
@@ -343,6 +358,8 @@ def add_bar_labels(
                 continue
             lo, hi, p = float(base[i]), float(tip[i]), float(pos[i])
             if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(p)) or lo == hi:
+                continue
+            if not band[i] or not math.isfinite(float(band[i])):
                 continue
             # Shares come from drawn geometry (tip - base), so 2/20 of a
             # normalized stack reads 0.0999…; a 1e-9 tolerance keeps a segment

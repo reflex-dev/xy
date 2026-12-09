@@ -82,7 +82,7 @@ The client dispatches bubbling custom events from the chart root:
 | Event | Detail |
 | --- | --- |
 | `xy:hover` | Resident or exact `row`, `trace`, `index`, viewport, and optional `exact` flag |
-| `xy:click` | Data-space `x`/`y`, optional row hit, trace/index, and viewport; when click interaction is enabled, also dispatched by Enter/Space on a keyboard-focused mark |
+| `xy:click` | Data-space `x`/`y`, optional row hit, trace/index, and viewport; when click interaction is enabled, also dispatched by Enter/Space on a keyboard-focused mark, with `x`/`y` at the focused mark |
 | `xy:select` | Selected `total`, viewport, and range or polygon when resolved locally |
 | `xy:view_change` | Per-axis `ranges`, `source`, changed `axes`, `phase`, `interaction_id` (with `x0`/`x1`/`y0`/`y1` aliases) |
 

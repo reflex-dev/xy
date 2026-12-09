@@ -503,9 +503,10 @@ Object.assign(ChartView.prototype, {
     return (this.gpuTraces || []).filter((g) => {
       const mark = markOf(g.trace.kind);
       const bar = this._a11yBarTrace(g);
+      const rows = (g._cpu && g._cpu.x && g._cpu.y) || (bar && g._cpuRect);
       return (mark.pointPick || mark.stageNav || bar) && g.tier !== "density" &&
-        (!(mark.stageNav || bar) || !g._legendHidden) && g._cpu &&
-        g._cpu.x && g._cpu.y && this._a11yGroupCount(g) > 0;
+        (!(mark.stageNav || bar) || !g._legendHidden) && rows &&
+        this._a11yGroupCount(g) > 0;
     });
   },
 
@@ -518,9 +519,29 @@ Object.assign(ChartView.prototype, {
     return g.trace || null;
   },
 
+  // Compact bars (`trace.bar`) and full-rectangle bars (unequal widths ship
+  // four edge columns, `g._cpuRect`) are both walkable bars.
   _a11yBarTrace(g) {
     const kind = g && g.trace && g.trace.kind;
-    return (kind === "bar" || kind === "column") && !!g.trace.bar;
+    return (kind === "bar" || kind === "column") && !!(g.trace.bar || g._cpuRect);
+  },
+
+  // Data-space focus point of one traversal row: the row's own x/y, or for a
+  // full-rectangle bar the middle of its value end — where a compact bar's
+  // x/y (band centre, tip) puts it.
+  _a11yFocusValue(g, row) {
+    const r = !(g._cpu && g._cpu.x && g._cpu.y) && g._cpuRect;
+    if (r) {
+      const at = (arr, meta) => this._decodeValue(arr, meta, row);
+      if (String(g.trace.style?.orientation || "vertical") === "horizontal") {
+        return [at(r.x1, r.x1Meta), (at(r.y0, r.y0Meta) + at(r.y1, r.y1Meta)) / 2];
+      }
+      return [(at(r.x0, r.x0Meta) + at(r.x1, r.x1Meta)) / 2, at(r.y1, r.y1Meta)];
+    }
+    return [
+      this._decodeValue(g._cpu.x, g._cpu.xMeta || g.xMeta, row),
+      this._decodeValue(g._cpu.y, g._cpu.yMeta || g.yMeta, row),
+    ];
   },
 
   // Per-mark identity shipped on the trace (interaction spec §11): the
@@ -573,6 +594,7 @@ Object.assign(ChartView.prototype, {
   // their complete accessibility universe regardless of paint-only filtering.
   _a11yGroupCount(g) {
     if (markOf(g.trace.kind).stageNav && g._visMap) return g._visMap.length;
+    if (!(g._cpu && g._cpu.x && g._cpu.y)) return g._cpuRect ? g.n : 0;
     return Math.min(g._cpu.x.length, g._cpu.y.length);
   },
 
@@ -601,6 +623,7 @@ Object.assign(ChartView.prototype, {
       const clientX = this._lastHoverXY?.clientX ?? rect.left;
       const clientY = this._lastHoverXY?.clientY ?? rect.top;
       const screen = { x: clientX - rect.left, y: clientY - rect.top };
+      const [x, y] = this._dataFromCanvas(screen.x, screen.y);
       const modifiers = {
         shift: e.shiftKey === true,
         alt: e.altKey === true,
@@ -608,6 +631,8 @@ Object.assign(ChartView.prototype, {
         meta: e.metaKey === true,
       };
       const detail = {
+        x,
+        y,
         row: this._localRow ? this._localRow(hit) : null,
         trace: hit.trace,
         index: hit.index,
@@ -674,8 +699,7 @@ Object.assign(ChartView.prototype, {
     const hit = { trace: g.trace.id, index: row, g };
     // Use the encoded numeric coordinates for positioning; _localRow may have
     // already converted categorical coordinates into display strings.
-    const xValue = this._decodeValue(g._cpu.x, g._cpu.xMeta || g.xMeta, row);
-    const yValue = this._decodeValue(g._cpu.y, g._cpu.yMeta || g.yMeta, row);
+    const [xValue, yValue] = this._a11yFocusValue(g, row);
     const [chartX, chartY] = this._projectDataPoint(
       g.xAxis || "x",
       g.yAxis || "y",

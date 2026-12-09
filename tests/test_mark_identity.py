@@ -12,6 +12,7 @@ keyboard activation in a kernel-less standalone page. Browser probes skip
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -380,12 +381,20 @@ _BRIDGE_PROBE = r"""
 """
 
 
+def _chromium_or_skip(reason: str) -> str:
+    """A chromium path; skip without one, unless CI requires the browser."""
+    chromium = find_chromium()
+    if not chromium:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail(f"XY_REQUIRE_BROWSER is set but {reason}")
+        pytest.skip(reason)
+    return chromium
+
+
 def _run_bridge(
     chart: xy.Chart, targets: list[dict[str, float]], tmp_path: Path
 ) -> tuple[dict, list, list]:
-    chromium = find_chromium()
-    if not chromium:
-        pytest.skip("no chromium available for the bar click probe")
+    chromium = _chromium_or_skip("no chromium available for the bar click probe")
     fig = chart.figure()
     fig.build_payload()
     clicked: list[dict[str, Any]] = []
@@ -577,9 +586,7 @@ def _link_chart(**extra: Any) -> xy.Chart:
 
 
 def test_browser_links_open_from_pointer_and_keyboard_without_a_kernel(tmp_path: Path) -> None:
-    chromium = find_chromium()
-    if not chromium:
-        pytest.skip("no chromium available for the link probe")
+    chromium = _chromium_or_skip("no chromium available for the link probe")
     probe = _LINK_PROBE.replace("DATA_WINS", json.dumps(DATA["wins"]))
     out = run_browser_probe(
         chromium,
@@ -605,9 +612,7 @@ def test_browser_links_open_from_pointer_and_keyboard_without_a_kernel(tmp_path:
 
 
 def test_browser_enter_fires_click_and_follows_the_link(tmp_path: Path) -> None:
-    chromium = find_chromium()
-    if not chromium:
-        pytest.skip("no chromium available for the activation probe")
+    chromium = _chromium_or_skip("no chromium available for the activation probe")
     probe = _LINK_PROBE.replace("DATA_WINS", json.dumps(DATA["wins"]))
     out = run_browser_probe(
         chromium,
@@ -650,9 +655,7 @@ _TOOLTIP_PROBE = r"""
 
 
 def test_browser_tooltip_shows_unbound_text_columns_and_a_footer(tmp_path: Path) -> None:
-    chromium = find_chromium()
-    if not chromium:
-        pytest.skip("no chromium available for the tooltip probe")
+    chromium = _chromium_or_skip("no chromium available for the tooltip probe")
     chart = xy.bar_chart(
         xy.bar("team", "wins", data=DATA),
         xy.tooltip(fields=["wins", "owner", "note"], footer="Click to open {team}"),
@@ -802,9 +805,7 @@ _HIDDEN_TIP_PROBE = r"""
 
 
 def test_browser_hidden_tooltip_still_announces_mark_names(tmp_path: Path) -> None:
-    chromium = find_chromium()
-    if not chromium:
-        pytest.skip("no chromium available for the hidden tooltip probe")
+    chromium = _chromium_or_skip("no chromium available for the hidden tooltip probe")
     out = run_browser_probe(
         chromium,
         probe_document(_link_chart(children=(xy.tooltip(show=False),)), _HIDDEN_TIP_PROBE),
@@ -827,3 +828,125 @@ def test_tooltip_text_skips_columns_another_layer_plots() -> None:
     # `dot_v` belongs to the scatter's hover, `bar_v` to the bar's; only the
     # column no layer plots rides along as text.
     assert [t.get("row_text") for t in traces] == [{"note": ["x", "y"]}, {"note": ["x", "y"]}]
+
+
+def test_identity_names_never_ship_as_tooltip_text() -> None:
+    # `series`, `key` and `fields` are what the exact pick attaches; shipping
+    # a same-named column would change the readout once the kernel replies.
+    data = {"c": ["a", "b"], "v": [1.0, 2.0], "series": ["s1", "s2"], "note": ["x", "y"]}
+    chart = xy.chart(
+        xy.bar(x="c", y="v", data=data, name="named"),
+        xy.tooltip(fields=["series", "key", "fields", "note"]),
+    )
+    assert _payload(chart)["traces"][0]["row_text"] == {"note": ["x", "y"]}
+
+
+def test_a_literal_color_or_contour_z_does_not_hide_another_layers_text() -> None:
+    data = {"c": ["a", "b"], "v": [1.0, 2.0], "red": ["warm", "cold"]}
+    chart = xy.chart(
+        xy.scatter(x="c", y="v", data=data),
+        xy.scatter(x="c", y="v", data=data, color="red"),
+        xy.tooltip(fields=["red"]),
+    )
+    texts = [t.get("row_text") for t in _payload(chart)["traces"]]
+    assert texts == [{"red": ["warm", "cold"]}, {"red": ["warm", "cold"]}]
+
+
+def test_malformed_per_series_labels_are_rejected() -> None:
+    with pytest.raises(ValueError, match="one per series"):
+        xy.bar_chart(
+            xy.bar(
+                ["p", "q"], [[1.0, 2.0], [3.0, 4.0]], series=["s", "t"], labels=[["A", "B"], ["C"]]
+            )
+        ).figure()
+
+
+def test_zero_width_bars_get_no_value_label() -> None:
+    chart = xy.bar_chart(xy.bar(["a", "b"], [5.0, 6.0], width=[0.0, 0.5], labels=True))
+    texts = [
+        a["text"] for a in _payload(chart).get("annotations", []) if a.get("owner") is not None
+    ]
+    assert texts == ["6"]
+
+
+def test_line_keys_follow_the_millisecond_sort_the_geometry_uses() -> None:
+    # Two instants inside one millisecond, in reverse nanosecond order: the
+    # geometry ties them (stable), so the keys must keep input order too.
+    x = np.array(
+        ["2024-01-01T00:00:00.000000900", "2024-01-01T00:00:00.000000100"], "datetime64[ns]"
+    )
+    fig = xy.line_chart(xy.line(x, [1.0, 2.0], key=["first", "second"])).figure()
+    assert fig.traces[0].row_keys == ["first", "second"]
+    assert list(fig.traces[0].y.values) == [1.0, 2.0]
+
+
+def test_append_extends_row_metadata_in_place() -> None:
+    chart = xy.scatter_chart(xy.scatter([0.0, 1.0], [0.0, 1.0], key=["a", "b"], href=["/a", "/b"]))
+    fig = chart.figure()
+    fig.build_payload()
+    trace = fig.traces[0]
+    keys, hrefs = trace.row_keys, trace.hrefs
+    fig.append(trace.id, [2.0], [2.0])
+    assert trace.row_keys is keys and keys == ["a", "b", None]
+    assert trace.hrefs is hrefs and hrefs == ["/a", "/b", None]
+
+
+_RECT_BAR_PROBE = r"""
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const v = window.__fcProbeView;
+    for (let i = 0; i < 200 && !(v.gpuTraces[0] && v.gpuTraces[0]._cpuRect); i++) await sleep(25);
+    v._drawNow();
+    const opened = [];
+    window.open = (...args) => { opened.push(args); return null; };
+    const clicks = [];
+    document.addEventListener("xy:click", (e) => clicks.push(
+      [e.detail.index, Number.isFinite(e.detail.x), Number.isFinite(e.detail.y)]));
+    v.canvas.focus();
+    const key = (k) => v.canvas.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    const out = { rect: !!v.gpuTraces[0]._cpuRect, compact: !!v.gpuTraces[0].trace.bar };
+    key("Home");
+    out.first = v.a11yLive.textContent;
+    key("ArrowRight");
+    out.second = v.a11yLive.textContent;
+    key("Enter");
+    out.clicks = clicks;
+    out.opened = opened.map((args) => args[0]);
+    document.body.setAttribute("data-xy-rect", JSON.stringify(out));
+  } catch (e) {
+    document.body.setAttribute("data-xy-rect-error", String(e.stack || e));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_keyboard_walks_full_rectangle_bars(tmp_path: Path) -> None:
+    chromium = _chromium_or_skip("no chromium available for the rectangle bar probe")
+    chart = xy.bar_chart(
+        xy.bar(
+            ["A", "B"],
+            [3.0, 5.0],
+            width=[0.4, 0.8],
+            href=["/a", "/b"],
+            aria_label=["Alpha bar", "Bravo bar"],
+        ),
+        xy.interaction_config(click=True),
+        width=480,
+        height=300,
+    )
+    out = run_browser_probe(
+        chromium,
+        probe_document(chart, _RECT_BAR_PROBE),
+        tmp_path / "rect.html",
+        "data-xy-rect",
+        label="rectangle bar keyboard walk",
+    )
+    # Unequal widths ship full rectangles, not compact bars.
+    assert out["rect"] and not out["compact"]
+    assert "Alpha bar" in out["first"] and "Bravo bar" in out["second"]
+    # Enter fires a click with data-space coordinates and follows the link.
+    assert out["clicks"] == [[1, True, True]]
+    assert out["opened"] == ["/b"]

@@ -663,9 +663,14 @@ export function XYChart(props) {
           // with a tagged seq the reply routing below consumes.
           clickSeq += 1;
           const seq = `click:${clickSeq}`;
-          clickInputs.set(seq, pendingClickInput || {
-            screen: m.screen || { x: null, y: null },
-            modifiers: m.modifiers || { shift: false, alt: false, ctrl: false, meta: false },
+          // The click message carries its own screen point and modifiers
+          // (pointer and keyboard alike); the captured DOM click is only a
+          // fallback, since a keyboard activation never produces one and a
+          // stale capture would pair this mark with another input's state.
+          clickInputs.set(seq, {
+            screen: m.screen || pendingClickInput?.screen || { x: null, y: null },
+            modifiers: m.modifiers || pendingClickInput?.modifiers
+              || { shift: false, alt: false, ctrl: false, meta: false },
           });
           pendingClickInput = null;
           emitMessage({

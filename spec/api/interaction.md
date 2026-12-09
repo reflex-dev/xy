@@ -840,27 +840,39 @@ before navigating, so an edited HTML export cannot smuggle one through.
 
 ### 11.4 Accessible names and keyboard activation: `aria_label=`
 
-Keyboard traversal (§5) walks compact bars as well as points and funnel
-stages, in series-then-category order; a legend-hidden bar series leaves the
+Keyboard traversal (§5) walks bars as well as points and funnel stages, in
+series-then-category order. Both bar payload forms are walked: compact bars
+(`trace.bar`) and full rectangles (unequal widths ship four edge columns);
+focus sits at the middle of the bar's value end either way; a legend-hidden bar series leaves the
 walk, as a hidden funnel does (bars are geometry, not samples — the §10
 point-series exception does not apply). The live region announces
 `"Bar N of total. <name>"` where `<name>` is the row's `aria_label` when set,
 else the tooltip text, and appends `". Link"` when the mark has an `href`.
 `xy.tooltip(show=False)` hides only the visual tooltip; the live region still
-announces. Enter/Space on the focused mark activates it exactly like a click.
+announces. Enter/Space on the focused mark activates it exactly like a click:
+the `xy:click` detail carries the data-space `x`/`y` of the focus point, and
+the kernel `click` message carries that point's `screen` and the key's
+`modifiers` (the Reflex wrapper prefers them over any earlier pointer click).
 
 ### 11.5 Tooltip text columns and footer
 
 `xy.tooltip(fields=…)` (and `{…}` placeholders in `title=`/`footer=`) may
 name any column of a scatter, bar or column mark's `data=`, not only the
 columns bound to x/y/color/size. Every named column that no mark of the
-chart binds to a channel ships as text on the traces of each such mark whose
+chart binds to a tooltip channel (x, y, a color or size column, a heatmap's
+`z`; a literal CSS color is not a column) ships as text on the traces of each such mark whose
 `data=` contains it (`row_text`). A column another layer plots is left out:
 that layer's own hover already reads it, and copying it onto every layer of a
 shared-data chart would change their readouts and format every row in Python. Line-like marks sort and decimate
 their rows, so per-row text could not stay aligned with what they draw; they
-keep channel-bound fields only. Columns named `trace` or `index` are never
-shipped: those keys identify the hovered row itself. Strings ship verbatim; numbers are formatted in Python
+keep channel-bound fields only. Columns named `trace`, `index`, `series`,
+`key` or `fields` are never shipped: the first two identify the hovered row,
+and the exact pick attaches the last three as mark identity, so text under
+those names would change once the kernel's row arrived. Tooltip text columns
+are optional lookups: a Reflex plan does not record them as required
+bindings, and a chart whose data lacks one simply omits it. Built-in row
+metadata (`href`, `aria_label`, `event_fields`, tooltip text, labels) applies
+to built-in marks only; a plugin mark's options stay the plugin's own. Strings ship verbatim; numbers are formatted in Python
 with the field's `format=` number spec (the same grammar, `_svg._fmt_number_spec`)
 or plain text, so the readout is identical with or without a kernel. The
 client copies them onto the local row and the exact reply keeps them; every

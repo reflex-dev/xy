@@ -297,7 +297,9 @@ class Tooltip(Component):
     # ``None`` means unset: the chart picks its kind's default (§7.3).
     mode: Optional[str] = None
     # A last, muted line under the fields; same ``{field}`` template as title.
-    footer: Optional[str] = None
+    # Left out of Reflex plan digests while unset (`plan_omit_none`), so plans
+    # written before it existed keep their content address.
+    footer: Optional[str] = field(default=None, metadata={"plan_omit_none": True})
 
 
 @dataclass
@@ -5022,11 +5024,15 @@ def _original_mark_positions(
         return None
     if np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.datetime64):
         try:
-            return (
-                arr.astype("datetime64[ns]").astype(np.int64)
-                if np.issubdtype(arr.dtype, np.datetime64)
-                else arr.astype(np.float64)
-            )
+            if not np.issubdtype(arr.dtype, np.datetime64):
+                return arr.astype(np.float64)
+            # The geometry sorts canonical millisecond floats with NaT as
+            # NaN (last); sort the keys on the same values, or two instants
+            # inside one millisecond could pair keys with the wrong rows.
+            ms = arr.astype("datetime64[ms]")
+            positions = ms.astype(np.int64).astype(np.float64)
+            positions[np.isnat(ms)] = np.nan
+            return positions
         except (TypeError, ValueError):
             return None
     axis_id = str(mark.props.get("x_axis", "x"))
@@ -5125,9 +5131,11 @@ _TOOLTIP_PLACEHOLDER = re.compile(r"\{([^}]+)\}")
 _TOOLTIP_RESERVED_FIELDS = frozenset(
     {"x", "y", "color", "size", "color_value", "color_category", "size_value", "name"}
 )
-# Row bookkeeping the client keys every hovered row by; a data column with one
-# of these names cannot be shipped as tooltip text without shadowing it.
-_TOOLTIP_ROW_KEYS = frozenset({"trace", "index"})
+# Row bookkeeping the client keys every hovered row by, and the mark identity
+# an exact pick attaches (`series`, `key`, `fields`, interaction spec §11); a
+# data column with one of these names cannot ship as tooltip text without
+# its readout changing once the kernel's row replaces the local one.
+_TOOLTIP_ROW_KEYS = frozenset({"trace", "index", "series", "key", "fields"})
 # Marks whose direct-tier emitters ship `row_text` (interaction spec §11.5).
 # Line-likes sort and decimate their rows, so text could not stay aligned.
 _ROW_TEXT_KINDS = frozenset({"scatter", "bar", "column"})
@@ -5153,19 +5161,34 @@ def _tooltip_text_columns(node: Optional[Tooltip]) -> tuple[list[str], dict[str,
 
 
 def _mark_bound_columns(mark: Mark) -> set[str]:
-    """Column names a mark binds to a channel (they already reach its tooltip)."""
+    """Column names whose values reach this mark's tooltip through a channel.
+
+    Mirrors `_merge_tooltip_sources`: a literal CSS color is not a column, and
+    only a heatmap's `z` is a tooltip source.
+    """
     bound = {value for value in (mark.x, mark.y) if isinstance(value, str)}
-    for prop in ("color", "size", "z"):
-        value = mark.props.get(prop)
-        if isinstance(value, str):
-            bound.add(value)
+    color = mark.props.get("color")
+    if isinstance(color, str) and not _looks_like_css(color):
+        bound.add(color)
+    if isinstance(mark.props.get("size"), str):
+        bound.add(mark.props["size"])
+    if mark.kind == "heatmap" and isinstance(mark.props.get("z"), str):
+        bound.add(mark.props["z"])
     return bound
 
 
-def _data_column(data: Any, name: str) -> Any:
-    """`data[name]`, or None when `data` has no such column."""
+def _data_column(data: Any, name: str, *, optional: bool = False) -> Any:
+    """`data[name]`, or None when `data` has no such column.
+
+    `optional=True` marks a lookup the chart can do without (tooltip text): a
+    table that tracks the columns a chart requires (the Reflex plan probe)
+    exposes `optional_column(name)`, so the lookup is not recorded as one.
+    """
     if data is None:
         return None
+    probe = getattr(data, "optional_column", None) if optional else None
+    if callable(probe):
+        return probe(name)
     try:
         return data[name]
     except (KeyError, TypeError, IndexError, ValueError):
@@ -5185,7 +5208,9 @@ def _apply_mark_row_metadata(
     spec/api/interaction.md §11. Runs once per mark, after the mark emitted
     its traces, so every value is checked against the rows actually drawn.
     """
-    if not traces:
+    # Plugin marks own their options: a plugin's `href="/details"` is its own
+    # setting, not a column of built-in row metadata.
+    if not traces or mark.kind not in _MARK_APPLIERS:
         return
     props = mark.props
     kind = mark.kind
@@ -5214,7 +5239,7 @@ def _apply_mark_row_metadata(
         for name in tooltip_columns:
             if name in _TOOLTIP_ROW_KEYS:
                 continue
-            raw = _data_column(data, name)
+            raw = _data_column(data, name, optional=True)
             if raw is None:
                 continue
             _mark_rows.attach_tooltip_text(traces, name, raw, tooltip_formats.get(name))
