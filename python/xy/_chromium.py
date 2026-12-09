@@ -26,6 +26,15 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 
+def _time_left(deadline: float) -> float:
+    """Seconds left before `deadline`; raises once it has passed, so a
+    staged operation cannot overrun its budget by starting another wait."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("chromium operation deadline expired")
+    return left
+
+
 class ChromiumError(RuntimeError):
     pass
 
@@ -410,7 +419,7 @@ class ChromiumSession:
         deadline = time.monotonic() + timeout_s
 
         def remaining() -> float:
-            return max(0.001, deadline - time.monotonic())
+            return _time_left(deadline)
 
         self._call(
             "Page.navigate", {"url": page_path.as_uri()}, session_id=sid, timeout_s=remaining()
@@ -450,7 +459,10 @@ class ChromiumSession:
         page backdrop so alpha-capable formats keep the page's transparency."""
         if format not in ("png", "jpeg", "webp"):
             raise ChromiumError(f"unsupported screenshot format {format!r}")
-        target_id, sid, page_path = self._page_session(html, timeout_s)
+        # One deadline across every stage, so the whole render honours
+        # `timeout_s` rather than each stage getting the full budget.
+        deadline = time.monotonic() + timeout_s
+        target_id, sid, page_path = self._page_session(html, _time_left(deadline))
         try:
             self._call(
                 "Emulation.setDeviceMetricsOverride",
@@ -461,16 +473,16 @@ class ChromiumSession:
                     "mobile": False,
                 },
                 session_id=sid,
-                timeout_s=timeout_s,
+                timeout_s=_time_left(deadline),
             )
             if transparent:
                 self._call(
                     "Emulation.setDefaultBackgroundColorOverride",
                     {"color": {"r": 0, "g": 0, "b": 0, "a": 0}},
                     session_id=sid,
-                    timeout_s=timeout_s,
+                    timeout_s=_time_left(deadline),
                 )
-            self._navigate_and_settle(sid, page_path, timeout_s)
+            self._navigate_and_settle(sid, page_path, _time_left(deadline))
             params: dict[str, Any] = {
                 "format": format,
                 "clip": {
@@ -484,7 +496,9 @@ class ChromiumSession:
             }
             if quality is not None and format in ("jpeg", "webp"):
                 params["quality"] = int(quality)
-            shot = self._call("Page.captureScreenshot", params, session_id=sid, timeout_s=timeout_s)
+            shot = self._call(
+                "Page.captureScreenshot", params, session_id=sid, timeout_s=_time_left(deadline)
+            )
             data = base64.b64decode(shot["data"])
             magics = {
                 "png": (b"\x89PNG\r\n\x1a\n",),
@@ -513,7 +527,10 @@ class ChromiumSession:
         96 px/in ↔ 72 pt/in mapping. `scale` deliberately does not apply:
         PDF is resolution-independent, so device-pixel-ratio has no meaning
         here (raster layers print at the page's natural DPR)."""
-        target_id, sid, page_path = self._page_session(html, timeout_s)
+        # One deadline across every stage, so the whole render honours
+        # `timeout_s` rather than each stage getting the full budget.
+        deadline = time.monotonic() + timeout_s
+        target_id, sid, page_path = self._page_session(html, _time_left(deadline))
         try:
             self._call(
                 "Emulation.setDeviceMetricsOverride",
@@ -524,9 +541,9 @@ class ChromiumSession:
                     "mobile": False,
                 },
                 session_id=sid,
-                timeout_s=timeout_s,
+                timeout_s=_time_left(deadline),
             )
-            self._navigate_and_settle(sid, page_path, timeout_s)
+            self._navigate_and_settle(sid, page_path, _time_left(deadline))
             printed = self._call(
                 "Page.printToPDF",
                 {
@@ -541,7 +558,7 @@ class ChromiumSession:
                     "preferCSSPageSize": False,
                 },
                 session_id=sid,
-                timeout_s=timeout_s,
+                timeout_s=_time_left(deadline),
             )
             data = base64.b64decode(printed["data"])
             if not data.startswith(b"%PDF-"):

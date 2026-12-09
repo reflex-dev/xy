@@ -560,6 +560,10 @@ def test_full_band_dodge_stays_in_its_lane_after_f32_encoding():
         return np.floor(np.asarray(values) + 0.5)
 
     assert np.all(lane(ys[:n]) == 48)
-    cols = _payload_columns(spec, blob, _trace(spec, "links"))
-    starts = cols["y0"][::LINK_STEPS]
+    links = _trace(spec, "links")
+    cols = _payload_columns(spec, blob, links)
+    # Straight links ship one segment per row; stride by what was emitted.
+    steps = links["link"]["steps"]
+    starts = cols["y0"][::steps]
+    assert len(starts) == 2
     assert np.all(lane(starts) == 48)

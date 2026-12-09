@@ -581,3 +581,13 @@ def test_page_session_cleans_target_and_file_after_setup_failure(
     assert calls[-1][0] == "Target.closeTarget"
     assert 0.0 < calls[-1][1] <= 5.0
     assert not page_path.exists()
+
+
+def test_time_left_raises_once_the_shared_deadline_has_passed() -> None:
+    import time as _time
+
+    from xy._chromium import _time_left
+
+    assert 0 < _time_left(_time.monotonic() + 5.0) <= 5.0
+    with pytest.raises(TimeoutError):
+        _time_left(_time.monotonic() - 0.001)

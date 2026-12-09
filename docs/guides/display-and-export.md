@@ -138,7 +138,10 @@ prints each chart as shown: marks, grid lines, title, and annotations. While
 the page prints, each chart redraws with up to four device pixels per CSS
 pixel (4×) so the marks stay sharp on paper. Very large charts step down to 2×
 or 1× to stay within the browser's canvas limits, and a chart too large even
-for 1× prints at its on-screen resolution. Afterwards it returns to normal. The
+for 1× prints at its on-screen resolution. On a dashboard with more charts
+than the browser keeps live, a chart that has been released to save resources
+prints its on-screen stand-in image instead of redrawing. Afterwards it returns
+to normal. The
 toolbar, tooltip, and crosshair are hidden in print, and a chart is kept on
 one page where possible. This works the same in notebooks, standalone HTML,
 and Reflex apps.

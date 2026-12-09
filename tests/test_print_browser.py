@@ -379,6 +379,7 @@ def test_printing_a_category_filtered_scatter_keeps_its_full_style_mirror():
   const b = g.trace.color.categories.indexOf("b");
   view._legendOffCats.set(ti, new Set([b]));
   view._applyCategoryVisibility(ti);
+  const filteredN = g.n;
   const before = widths(g._cpuStyle);
   const gpuBefore = gpu();
   view._enterPrint();
@@ -388,11 +389,12 @@ def test_printing_a_category_filtered_scatter_keeps_its_full_style_mirror():
   const gpuAfter = gpu();
   view._legendOffCats.get(ti).clear();
   view._applyCategoryVisibility(ti);
-  return { before, gpuBefore, printDpr, screenDpr: view.dpr, gpuPrint, gpuAfter,
+  return { filteredN, before, gpuBefore, printDpr, screenDpr: view.dpr, gpuPrint, gpuAfter,
            after: widths(g._cpuStyle), restoredGpu: gpu() };
 })())""",
             deadline,
         )
+    assert result["filteredN"] == 2  # the filter really dropped category "b"
     assert result["printDpr"] > result["screenDpr"]
     factor = result["printDpr"] / result["screenDpr"]
     assert len(result["before"]) == 4  # the full mirror, not the 2 visible rows

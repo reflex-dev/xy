@@ -102,10 +102,10 @@ def dodge_offsets(
             reach = max(reach, run_px[order[end]] + radius[order[end]])
             end += 1
         members = order[start:end]
-        # Within a cluster, stack in run order (ties keep input order).
-        members = members[np.lexsort((members, run_px[members]))]
         m = len(members)
         if m > 1:
+            # Within a cluster, stack in run order (ties keep input order).
+            members = members[np.lexsort((members, run_px[members]))]
             touching = radius[members[:-1]] + radius[members[1:]]
             if float(touching.sum()) <= band_px:
                 gaps = touching
