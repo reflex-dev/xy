@@ -1076,3 +1076,24 @@ def test_line_keys_follow_category_order_for_object_numbers() -> None:
     fig = xy.line_chart(xy.line(x, [20.0, 10.0], key=["two", "one"])).figure()
     assert list(fig.traces[0].y.values) == [20.0, 10.0]
     assert fig.traces[0].row_keys == ["two", "one"]
+
+
+def test_line_keys_use_normalized_labels_against_a_seeded_category_order() -> None:
+    # The bar seeds the axis order "2", "1"; the line's object values 1 and 2
+    # normalize to those labels, so geometry sorts the line to x=2, x=1 and
+    # the keys must move with it.
+    chart = xy.chart(
+        xy.bar(["2", "1"], [1.0, 1.0]),
+        xy.line(np.array([1, 2], dtype=object), [10.0, 20.0], key=["one", "two"]),
+    )
+    line = chart.figure().traces[1]
+    assert list(line.y.values) == [20.0, 10.0]
+    assert line.row_keys == ["two", "one"]
+
+
+def test_line_keys_follow_a_sort_over_repeated_object_categories() -> None:
+    # Labels "2", "1", "2" put rows 0 and 2 in lane 0 ahead of row 1.
+    x = np.array([2, 1, 2], dtype=object)
+    fig = xy.line_chart(xy.line(x, [20.0, 10.0, 21.0], key=["two-a", "one", "two-b"])).figure()
+    assert list(fig.traces[0].y.values) == [20.0, 21.0, 10.0]
+    assert fig.traces[0].row_keys == ["two-a", "two-b", "one"]

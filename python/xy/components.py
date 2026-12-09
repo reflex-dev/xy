@@ -5037,12 +5037,14 @@ def _original_mark_positions(
             return values
         except (TypeError, ValueError):
             return None
+    # Category positions exactly as the geometry computed them: the same
+    # label normalization (object values become their string labels) against
+    # a copy of the axis's committed order, so nothing is provisioned here.
     axis_id = str(mark.props.get("x_axis", "x"))
-    categories = fig._axis_categories.get(axis_id, [])
-    lookup = {value: i for i, value in enumerate(categories)}
     try:
-        return np.asarray([lookup[value] for value in arr], dtype=np.float64)
-    except (KeyError, TypeError):
+        labels = fig._category_axis_labels(arr, "x")
+        return fig._category_positions(labels, list(fig._axis_categories.get(axis_id, [])))
+    except (KeyError, TypeError, ValueError):
         return None
 
 
