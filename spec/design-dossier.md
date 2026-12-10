@@ -1099,6 +1099,19 @@ values. This explicitly handles FarhanAliRaza's observation that decimation,
 not missing canonical data, caused random-walk series to disappear from bands.
 Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
 
+**Scatter dodge resolves against a nominal plot size** (chart-kind contract,
+"The scatter dodge contract"). The layout is computed once per payload build in
+pixels and ships as data-unit offsets. The plot size is the figure's width and
+height (the exporters' 900 × 420 fallback for a fluid dimension) minus the
+authored `padding` when given, else the exporters' default gutters (compact
+ones below 520 px), and minus the title band, with a floor of 40 px on each
+axis. The stack order is deterministic: members stack in run-coordinate order
+(ties keep input order), so the member with the smallest run value sits on top
+for `dodge="y"` and at the left for `dodge="x"`. Measured axis rooms, colorbars, outside
+legends and a mount drawn at a different CSS size are not reflected, so touching
+spacing is approximate there — recorded here rather than silent. Dodge pins the
+direct tier; there is no aggregated dodge.
+
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"
 means uniform in the axis's scale coordinates, not in raw data. Concretely:

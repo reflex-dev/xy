@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 
-from . import _native, _validate, channels, interaction, kernels, lod
+from . import _dodge, _linkgeom, _native, _validate, channels, interaction, kernels, lod
 from ._trace import Trace
 from .columns import Column
 from .config import (
@@ -310,6 +310,9 @@ class PayloadMixin(_Host):
         return px_width
 
     def _payload_spec(self, pw: "_PayloadWriter", px_width: int) -> dict[str, Any]:
+        # Fresh per build: dodge offsets depend on ranges and sizes that may
+        # change between builds, but never during one.
+        self._dodge_build_cache: Optional[dict[int, np.ndarray]] = {}
         # `_range` is an O(traces x chunks) autorange scan and is invariant
         # while this build runs (emitters only touch shipped_sel/drill state),
         # so each axis pays for it once even when many traces share an axis.
@@ -437,6 +440,8 @@ class PayloadMixin(_Host):
                     # separately and can reconsider it after settled changes.
                     legend["auto_loc"] = "best"
             spec["legend"] = legend
+        # Outside a build the layout is recomputed on demand, never stale.
+        self._dodge_build_cache = None
         return spec
 
     @staticmethod
@@ -692,13 +697,109 @@ class PayloadMixin(_Host):
             if not bool(np.all(visible)):
                 sel = np.flatnonzero(visible) if sel is None else sel[visible]
                 xv, yv = xv[visible], yv[visible]
-        entry = self._base_entry(t, pw, xv, yv, "direct", dict(t.style))
+        if t.dodge is not None:
+            # Ship the dodged layout (scatter dodge contract): the offsets are
+            # resolved here, once, so every renderer draws the same column.
+            offsets = self._dodge_layout(t, px_width)
+            shifted = offsets if sel is None else offsets[sel]
+            if t.dodge["axis"] == "y":
+                yv = yv + shifted
+            else:
+                xv = xv + shifted
+            entry = self._base_entry(t, pw, xv, yv, "direct", dict(t.style))
+            entry["dodge"] = dict(t.dodge)
+        else:
+            entry = self._base_entry(t, pw, xv, yv, "direct", dict(t.style))
         if t.transition_keys is not None:
             self._transition_entry(entry, t, pw, sel)
         entry["color"], entry["size"] = self._ship_channels(t, sel, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, sel, pw)
         t.shipped_sel = sel  # pick/selection translation (§17)
         return entry
+
+    def _nominal_plot_size(self, px_width: int) -> tuple[float, float]:
+        """The plot rect a payload build lays out against, in CSS px.
+
+        Pixel-dependent layouts resolved at build time (the scatter dodge)
+        need one deterministic pixel scale before any renderer has measured
+        its gutters. Concrete figure sizes minus the authored padding (or the
+        exporters' default gutters) give it; a fluid dimension uses the
+        exporters' own fallback (900 x 420, `_svg.layout`), so a fluid chart
+        dodges exactly as its static export draws it.
+        """
+        del px_width  # the decimation width is a budget, not a layout
+        from ._svg import _title_room, _title_wrap_width  # noqa: PLC0415
+
+        width = self.width if isinstance(self.width, (int, float)) else 900
+        height = self.height if isinstance(self.height, (int, float)) else 420
+        # The same default gutters as `_svg.layout`, compact ones included.
+        compact = float(width) < 520
+        pad = self.padding
+        if isinstance(pad, (list, tuple)) and len(pad) == 4:
+            top, right, bottom, left = (float(v) for v in pad)
+        elif compact:
+            top, right, bottom, left = 6.0, 8.0, 36.0, 46.0
+        else:
+            top, right, bottom, left = 10.0, 14.0, 42.0, 62.0
+        # The title band is reserved before the plot, exactly as layout does.
+        # Measured axis rooms, colorbars and outside legends are not known
+        # until the spec exists; they stay the recorded approximation (§28).
+        chrome = {
+            "title": self.title,
+            "title_options": list(getattr(self, "title_options", None) or []),
+            "dom": {"styles": dict(getattr(self, "chrome_styles", None) or {})},
+        }
+        top += _title_room(chrome, compact, _title_wrap_width(width, left, right))
+        return max(40.0, float(width) - left - right), max(40.0, float(height) - top - bottom)
+
+    def _dodge_layout(self, t: Trace, px_width: int) -> np.ndarray:
+        """Canonical-row dodge offsets for a scatter trace, in lane data units.
+
+        Memoized for the duration of one payload build (`_dodge_build_cache`,
+        reset by `_payload_spec`): the scatter emitter and every links trace
+        anchored to it ask for the same layout.
+        """
+        cache = getattr(self, "_dodge_build_cache", None)
+        if cache is not None and t.id in cache:
+            return cache[t.id]
+        offsets = self._compute_dodge_layout(t, px_width)
+        if cache is not None:
+            cache[t.id] = offsets
+        return offsets
+
+    def _compute_dodge_layout(self, t: Trace, px_width: int) -> np.ndarray:
+        assert t.dodge is not None
+        lane_dim = t.dodge["axis"]
+        lane_axis = t.y_axis if lane_dim == "y" else t.x_axis
+        run_axis = t.x_axis if lane_dim == "y" else t.y_axis
+        if self._axis_kind(lane_axis) != "category":
+            raise ValueError(
+                f"scatter dodge={lane_dim!r} needs a categorical {lane_dim} axis; "
+                f"axis {lane_axis!r} is {self._axis_kind(lane_axis)}"
+            )
+        plot_w, plot_h = self._nominal_plot_size(px_width)
+        lane_px, run_px = (plot_h, plot_w) if lane_dim == "y" else (plot_w, plot_h)
+        lane_range = self._range(lane_axis)
+        run_lo, run_hi = (float(v) for v in self._axis_coord(run_axis, list(self._range(run_axis))))
+        lane_span = abs(float(lane_range[1]) - float(lane_range[0]))
+        run_span = abs(run_hi - run_lo)
+        if not (lane_span > 0 and run_span > 0):
+            return np.zeros(t.n_points)
+        ascending = float(lane_range[1]) > float(lane_range[0])
+        # Screen y grows downward, so an ascending y axis draws larger lanes
+        # higher; screen x grows rightward with an ascending x axis.
+        sign = (1.0 if ascending else -1.0) * (-1.0 if lane_dim == "y" else 1.0)
+        lane_col = t.y if lane_dim == "y" else t.x
+        run_col = t.x if lane_dim == "y" else t.y
+        return _dodge.dodge_offsets(
+            self._axis_coord(run_axis, run_col.values),
+            lane_col.values,
+            _dodge.size_diameters(t.size_ch, t.n_points),
+            run_px_per_unit=run_px / run_span,
+            lane_px_per_unit=lane_px / lane_span,
+            spread=float(t.dodge["spread"]),
+            lane_screen_sign=sign,
+        )
 
     def _emit_hexbin(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
@@ -891,6 +992,138 @@ class PayloadMixin(_Host):
             if len(np.unique(key_values, axis=0)) != len(key_values):
                 raise ValueError("errorbar role-qualified animation key collision")
         return self._transition_entry(entry, t, pw, source_sel, key_values)
+
+    def _axis_value(self, axis_id: str, coords: np.ndarray) -> np.ndarray:
+        """Inverse of `_axis_coord`: axis-transformed coordinates → data."""
+        scale = self._axis_scale(axis_id)
+        if scale == "log":
+            return np.power(10.0, coords)
+        if scale == "symlog":
+            constant = float(self.axis_options.get(axis_id, {}).get("constant") or 1.0)
+            return np.sign(coords) * constant * np.expm1(np.abs(coords))
+        return coords
+
+    def _link_dodge_anchors(
+        self, t: Trace, xs: list[np.ndarray], ys: list[np.ndarray], px_width: int
+    ) -> None:
+        """Move link endpoints that sit exactly on a dodged scatter point.
+
+        A link drawn to a point the dodge moved must still touch it, so every
+        endpoint whose (x, y) equals a dodged point of the same axes takes
+        that point's offset. The first matching canonical row wins — a centred
+        member whose offset is 0 included, so a later duplicate never claims
+        the endpoint. Every endpoint is matched against its ORIGINAL
+        coordinates once, across all dodged scatters, so a shift applied for
+        one scatter can never make it match another. Vectorized: a sorted-key
+        lookup per scatter, no per-endpoint Python loop. In place.
+        """
+        originals = [(xv.copy(), yv.copy()) for xv, yv in zip(xs, ys, strict=True)]
+        claimed = [np.zeros(len(xv), dtype=bool) for xv in xs]
+        for s in self.traces:
+            if s.kind != "scatter" or s.dodge is None or s.hidden:
+                continue
+            if s.x_axis != t.x_axis or s.y_axis != t.y_axis:
+                continue
+            # No early exit on an all-zero layout: its points still claim
+            # their endpoints first (first-match rule), so a later dodged
+            # scatter cannot move an endpoint off them.
+            offsets = self._dodge_layout(s, px_width)
+            px, py = s.x.values, s.y.values
+            valid = np.flatnonzero(np.isfinite(px) & np.isfinite(py))
+            if not len(valid):
+                continue
+            # Sort by (x, y, row) so the first canonical row of a duplicated
+            # point is the first entry of its run.
+            order = valid[np.lexsort((valid, py[valid], px[valid]))]
+            kx, ky = px[order], py[order]
+            first = np.ones(len(order), dtype=bool)
+            first[1:] = (kx[1:] != kx[:-1]) | (ky[1:] != ky[:-1])
+            kx, ky, rows = kx[first], ky[first], order[first]
+            lane_y = s.dodge["axis"] == "y"
+            pair = np.dtype([("x", np.float64), ("y", np.float64)])
+            keys = np.empty(len(kx), dtype=pair)
+            keys["x"], keys["y"] = kx, ky
+            for (ox, oy), xv, yv, taken in zip(originals, xs, ys, claimed, strict=True):
+                probe = np.empty(len(ox), dtype=pair)
+                probe["x"], probe["y"] = ox, oy
+                # Lexicographic (x, y) search: structured arrays compare
+                # field by field, matching the lexsort above.
+                at = np.minimum(np.searchsorted(keys, probe), len(keys) - 1)
+                hit = ~taken & (kx[at] == ox) & (ky[at] == oy)
+                if not hit.any():
+                    continue
+                shift = offsets[rows[at[hit]]]
+                if lane_y:
+                    yv[hit] = oy[hit] + shift
+                else:
+                    xv[hit] = ox[hit] + shift
+                taken |= hit
+
+    def _emit_links(
+        self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
+    ) -> dict[str, Any]:
+        """Ship curved links as flattened instanced segments (link geometry contract).
+
+        Each row's cubic is evaluated here, once, in axis-transformed space
+        and mapped back to data values, so the browser's segment program and
+        both static exporters consume one flattening: `_linkgeom.LINK_STEPS` segments
+        per link (one for a straight chord), row-major. `link.steps` lets every consumer regroup them
+        into rows (hover reports the row; exporters draw one path per row).
+        """
+        del xr, yr
+        if t.x0 is None or t.x1 is None or t.y0 is None or t.y1 is None:
+            raise ValueError("links trace missing endpoint columns")
+        x0v, x1v = t.x0.values.copy(), t.x1.values.copy()
+        y0v, y1v = t.y0.values.copy(), t.y1.values.copy()
+        self._link_dodge_anchors(t, [x0v, x1v], [y0v, y1v], px_width)
+        cx0, cx1 = self._axis_coord(t.x_axis, x0v), self._axis_coord(t.x_axis, x1v)
+        cy0, cy1 = self._axis_coord(t.y_axis, y0v), self._axis_coord(t.y_axis, y1v)
+        finite = np.isfinite(cx0) & np.isfinite(cx1) & np.isfinite(cy0) & np.isfinite(cy1)
+        rows = np.flatnonzero(finite)
+        sel = None if len(rows) == len(finite) else rows
+        curve = str(t.style.get("curve", "vertical"))
+        bend = float(t.style.get("bend", 0.5))
+        steps = 1 if curve == "straight" else _linkgeom.LINK_STEPS
+        px, py = _linkgeom.link_points(
+            cx0[rows], cy0[rows], cx1[rows], cy1[rows], curve=curve, bend=bend, steps=steps
+        )
+        # px/py are (rows, steps + 1) polylines; segment k joins k → k + 1.
+        sx0 = self._axis_value(t.x_axis, px[:, :-1].reshape(-1))
+        sx1 = self._axis_value(t.x_axis, px[:, 1:].reshape(-1))
+        sy0 = self._axis_value(t.y_axis, py[:, :-1].reshape(-1))
+        sy1 = self._axis_value(t.y_axis, py[:, 1:].reshape(-1))
+        source_sel = np.repeat(rows, steps)
+        style = self._default_styled(t)
+        entry = {
+            "id": t.id,
+            "kind": t.kind,
+            "name": t.name,
+            "style": style,
+            # Always direct: links are drawn one stroke per row (§28).
+            "tier": "direct",
+            "n_points": t.n_points,
+            "n_marks": int(len(sx0)),
+            "x_axis": t.x_axis,
+            "y_axis": t.y_axis,
+            # The flattened chords span the curve, not the endpoint columns:
+            # a bent link (or x0=0 -> x1=1e40) puts values outside either
+            # column's bounds, so each encodes against its own derived bounds
+            # (§19: finite f64 must never overflow to f32 inf).
+            "x0": pw.ship_values(sx0, kind=t.x0.kind, scale=self._axis_scale(t.x_axis)),
+            "x1": pw.ship_values(sx1, kind=t.x1.kind, scale=self._axis_scale(t.x_axis)),
+            "y0": pw.ship_values(sy0, kind=t.y0.kind, scale=self._axis_scale(t.y_axis)),
+            "y1": pw.ship_values(sy1, kind=t.y1.kind, scale=self._axis_scale(t.y_axis)),
+            "link": {"curve": curve, "bend": bend, "steps": steps, "rows": int(len(rows))},
+        }
+        if t.color_ch is not None:
+            entry["color"], _size = self._ship_channels(t, source_sel, pw.ship_scalar, pw.ship_u8)
+        self._ship_trace_styles(entry, t, source_sel, pw)
+        # Hover reports link rows, never flattened sub-segments; translate
+        # those through the dropped non-finite rows like any shipped index.
+        t.shipped_sel = sel
+        if t.animation is not None:
+            entry["animation"] = dict(t.animation)
+        return entry
 
     def _emit_ribbon(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int

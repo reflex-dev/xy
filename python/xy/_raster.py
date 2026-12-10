@@ -1097,6 +1097,8 @@ def render_raster(
             _emit_scatter(cmd, t, blob, cols, trace_sx, trace_sy, style, color, polar)
         elif kind == "hexbin":
             _emit_hexbin(cmd, t, blob, cols, trace_sx, trace_sy, style, color)
+        elif kind == "links":
+            _emit_links(cmd, t, blob, cols, trace_sx, trace_sy, style, color)
         elif kind in {"errorbar", "stem", "box_whisker", "box_median", "contour", "segments"}:
             _emit_segments(cmd, t, blob, cols, trace_sx, trace_sy, style, color, polar)
         elif kind in ("bar", "column") and t.get("bar"):
@@ -2342,6 +2344,69 @@ def _emit_scatter(
             )
 
 
+def _emit_links(
+    cmd: _Cmd,
+    t: dict[str, Any],
+    blob: bytes,
+    cols: list[dict[str, Any]],
+    sx: _Scale,
+    sy: _Scale,
+    style: dict[str, Any],
+    color: str,
+) -> None:
+    """One stroked polyline per link (link geometry contract).
+
+    The display list has no curve opcode, so each row's cubic is flattened —
+    from its *mapped* endpoints, the same order the SVG exporter uses — at
+    `RASTER_REFINE` times the payload's `link.steps` (no wire cost here). A
+    polyline per row (not loose segments) gives the stroke real joins."""
+    from ._linkgeom import RASTER_REFINE, link_points
+    from ._svg import _link_endpoints
+
+    x0, y0, x1, y1, first, steps = _link_endpoints(t, blob, cols)
+    n_segments = len(_column(blob, cols[t["x0"]]))
+
+    def read(index: int) -> np.ndarray:
+        return _column(blob, cols[index])
+
+    intrinsic = _trace_paint_rgba(t, "color", n_segments, color, read)
+    colors = np.rint(
+        _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)[first]
+        * 255.0
+    ).astype(np.uint8)
+    widths = _paint.style_values(t, "width", n_segments, read, float(style.get("width", 1.5)))[
+        first
+    ]
+    link = t.get("link") or {}
+    curve = str(link.get("curve", "vertical"))
+    xs, ys = link_points(
+        sx(x0),
+        sy(y0),
+        sx(x1),
+        sy(y1),
+        curve=curve,
+        bend=float(link.get("bend", 0.5)),
+        steps=steps if curve == "straight" else steps * RASTER_REFINE,
+    )
+    dash = style.get("dash")
+    dash_pattern = (
+        None
+        if not dash
+        else [float(value) for value in dash.split(",")]
+        if isinstance(dash, str)
+        else list(dash)
+    )
+    for i in range(len(x0)):
+        if not (np.all(np.isfinite(xs[i])) and np.all(np.isfinite(ys[i]))):
+            continue
+        cmd.stroke(
+            np.column_stack([xs[i], ys[i]]),
+            float(widths[i]),
+            tuple(int(v) for v in colors[i]),
+            dash=dash_pattern,
+        )
+
+
 def _emit_segments(
     cmd: _Cmd,
     t: dict[str, Any],
@@ -3174,7 +3239,7 @@ def _emit_grid(
 
 # Trace kinds whose legend entry is a short line sample (with dash) rather
 # than a marker glyph or a filled patch.
-_LEGEND_LINE_KINDS = frozenset({"line", "segments", "step", "stairs", "errorbar"})
+_LEGEND_LINE_KINDS = frozenset({"line", "segments", "links", "step", "stairs", "errorbar"})
 
 
 def _emit_legend(

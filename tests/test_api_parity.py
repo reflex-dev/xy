@@ -36,6 +36,7 @@ COMPOSITION_ONLY = {"data", "class_name", "key", "animation", "x_axis", "y_axis"
 # explicit so a future rename must update the guard deliberately).
 MARK_PAIRS = [
     ("scatter", "scatter"),
+    ("links", "links"),
     ("ribbon", "ribbon"),
     ("sankey", "sankey"),
     ("funnel", "funnel"),
@@ -83,6 +84,7 @@ SAMPLE_MARKS = {
     "stairs": lambda: xy.stairs(values=[1.0, 2.0], edges=[0.0, 1.0, 2.0]),
     "stem": lambda: xy.stem(x=[1.0, 2.0], y=[3.0, 4.0]),
     "segments": lambda: xy.segments(x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[1.0, 0.0]),
+    "links": lambda: xy.links(x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[1.0, 0.0]),
     "triangle_mesh": lambda: xy.triangle_mesh(
         x0=[0.0], y0=[0.0], x1=[1.0], y1=[0.0], x2=[0.5], y2=[1.0]
     ),

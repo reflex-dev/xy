@@ -623,6 +623,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
     stairs = _marks.stairs
     stem = _marks.stem
     segments = _marks.segments
+    links = _marks.links
     ribbon = _marks.ribbon
     sankey = _marks.sankey
     funnel = _marks.funnel
@@ -1442,7 +1443,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
     @staticmethod
     def _rect_edge_len(values: Any, label: str) -> int:
         if hasattr(values, "to_numpy"):
-            values = values.to_numpy()
+            try:
+                # PyArrow arrays with nulls refuse the default zero-copy view;
+                # only the length is needed, so a copy is fine here.
+                values = values.to_numpy(zero_copy_only=False)
+            except TypeError:
+                values = values.to_numpy()
         arr = np.asarray(values)
         if arr.ndim != 1:
             raise ValueError(f"{label} must be 1-D, got shape {arr.shape}")
@@ -1466,10 +1472,21 @@ class Figure(AnnotationsMixin, PayloadMixin):
         # Autorange is O(chunks) via zone maps (§22), not an O(n) rescan.
         lo = np.inf
         hi = -np.inf
+        dodge_pad = 0.0
         for t in self.traces:
             for col in self._range_columns(t, axis_id):
                 lo = min(lo, col.min)
                 hi = max(hi, col.max)
+            if t.dodge is not None and axis_id == (
+                t.y_axis if t.dodge["axis"] == "y" else t.x_axis
+            ):
+                dodge_pad = max(dodge_pad, float(t.dodge["spread"]) / 2.0)
+        if dodge_pad and np.isfinite(lo) and np.isfinite(hi):
+            # A dodged cluster may span `spread` of its lane's band (scatter
+            # dodge contract): pad every lane end alike so the outer lanes'
+            # stacks stay in view and the lanes stay evenly spaced.
+            lo -= dodge_pad
+            hi += dodge_pad
         if not np.isfinite(lo) or not np.isfinite(hi):
             lo, hi = 0.0, 1.0
         scale = self._axis_scale(axis_id)

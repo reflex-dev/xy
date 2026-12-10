@@ -20,6 +20,7 @@ components:
   - xy.stairs
   - xy.stem
   - xy.segments
+  - xy.links
   - xy.ribbon
   - xy.sankey
   - xy.funnel

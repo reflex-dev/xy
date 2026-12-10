@@ -663,6 +663,15 @@ function xyInitiallyVisible(el) {
   );
 }
 
+// Empty a 2D canvas by stepping its width away and back: two real resizes,
+// so the canvas starts a fresh recording rather than recording a whole-canvas
+// clear (see ChartView._clearSurface2d for why printing needs that).
+function freshSurface2d(surface) {
+  const w = surface.width;
+  surface.width = w + 1;
+  surface.width = w;
+}
+
 export class ChartView {
   constructor(el, spec, buffer, comm) {
     if (spec.protocol !== PROTOCOL) {
@@ -806,6 +815,8 @@ export class ChartView {
     }
     this._armVisibilityResizeWatch();
     this._armDprWatch();
+    // Browser printing re-renders at print resolution (58_print.ts).
+    this._registerPrint?.();
 
     this._initLinkedCharts();
 
@@ -2506,50 +2517,9 @@ export class ChartView {
         snap = this._ctxSnapshot = document.createElement("canvas");
         snap.dataset.xyCtxSnapshot = "";
       }
-      snap.width = this.canvas.width;
-      snap.height = this.canvas.height;
       snap.style.cssText = this.canvas.style.cssText;
       snap.style.pointerEvents = "none";
-      // Keep the governed-release snapshot on the direct readPixels path. The
-      // native fallback now requests buffer preservation for settled legend
-      // scoring, but readPixels here is synchronous by contract and also keeps
-      // recovery correct for an older/embedded browser that ignored that
-      // attribute. It prevents a released view from showing only the
-      // independently painted grid/chrome while scrolling a many-chart page.
-      const gl = this.gl;
-      const w = this.canvas.width;
-      const h = this.canvas.height;
-      gl.finish();
-      const pixels = new Uint8Array(w * h * 4);
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      const ctx = snap.getContext("2d");
-      const image = ctx.createImageData(w, h);
-      const data = image.data;
-      // Flip WebGL's bottom-up rows while converting its premultiplied colors
-      // to the straight-alpha channels expected by ImageData. Keeping both
-      // transforms in one pixel pass avoids scanning every snapshot twice.
-      for (let srcY = 0; srcY < h; srcY++) {
-        let src = srcY * w * 4;
-        const srcEnd = src + w * 4;
-        let dst = (h - 1 - srcY) * w * 4;
-        for (; src < srcEnd; src += 4, dst += 4) {
-          const alpha = pixels[src + 3];
-          let red = pixels[src];
-          let green = pixels[src + 1];
-          let blue = pixels[src + 2];
-          if (alpha > 0 && alpha < 255) {
-            const scale = 255 / alpha;
-            red = Math.min(255, Math.round(red * scale));
-            green = Math.min(255, Math.round(green * scale));
-            blue = Math.min(255, Math.round(blue * scale));
-          }
-          data[dst] = red;
-          data[dst + 1] = green;
-          data[dst + 2] = blue;
-          data[dst + 3] = alpha;
-        }
-      }
-      ctx.putImageData(image, 0, 0);
+      if (!this._copyGlFrameTo(snap)) throw new Error("snapshot copy failed");
       this.canvas.before(snap);
       // Chrome composites a lost-context canvas as an opaque broken-image
       // tile, which would sit on top of the stand-in. Events still reach the
@@ -2558,6 +2528,56 @@ export class ChartView {
     } catch (_err) {
       this._dropContextSnapshot(); // released view degrades to blank, as before
     }
+  }
+
+  // Copy the current native WebGL frame into a 2D canvas (resized to match).
+  // Synchronous by contract: call in the same task as the draw, because the
+  // default drawing buffer need not persist between frames. Shared by the
+  // governed-release stand-in and print (58_print.ts).
+  _copyGlFrameTo(snap) {
+    snap.width = this.canvas.width;
+    snap.height = this.canvas.height;
+    // Keep the governed-release snapshot on the direct readPixels path. The
+    // native fallback now requests buffer preservation for settled legend
+    // scoring, but readPixels here is synchronous by contract and also keeps
+    // recovery correct for an older/embedded browser that ignored that
+    // attribute. It prevents a released view from showing only the
+    // independently painted grid/chrome while scrolling a many-chart page.
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    gl.finish();
+    const pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const ctx = snap.getContext("2d");
+    const image = ctx.createImageData(w, h);
+    const data = image.data;
+    // Flip WebGL's bottom-up rows while converting its premultiplied colors
+    // to the straight-alpha channels expected by ImageData. Keeping both
+    // transforms in one pixel pass avoids scanning every snapshot twice.
+    for (let srcY = 0; srcY < h; srcY++) {
+      let src = srcY * w * 4;
+      const srcEnd = src + w * 4;
+      let dst = (h - 1 - srcY) * w * 4;
+      for (; src < srcEnd; src += 4, dst += 4) {
+        const alpha = pixels[src + 3];
+        let red = pixels[src];
+        let green = pixels[src + 1];
+        let blue = pixels[src + 2];
+        if (alpha > 0 && alpha < 255) {
+          const scale = 255 / alpha;
+          red = Math.min(255, Math.round(red * scale));
+          green = Math.min(255, Math.round(green * scale));
+          blue = Math.min(255, Math.round(blue * scale));
+        }
+        data[dst] = red;
+        data[dst + 1] = green;
+        data[dst + 2] = blue;
+        data[dst + 3] = alpha;
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    return true;
   }
 
   _dropContextSnapshot() {
@@ -2820,8 +2840,55 @@ export class ChartView {
       // fallback that case has always relied on.
       const rows = Number(record.n);
       if (!(rows > 0)) return;
-      if (record._cpuStyle && record._cpuStyle.length !== rows * 4) return;
-      if (record._cpuRadius && record._cpuRadius.length !== rows * 2) return;
+      const shortStyle = record._cpuStyle && record._cpuStyle.length !== rows * 4;
+      const shortRadius = record._cpuRadius && record._cpuRadius.length !== rows * 2;
+      // A mirror can also be LONGER than the GPU rows: a category-filtered
+      // scatter keeps its full mirror while the buffer holds visible rows.
+      // Printing, and the restore after it, cannot wait for a rebuild.
+      const viaReadback = this._printState || record._printReadback;
+      if ((shortStyle || shortRadius) && !viaReadback) return;
+      if (shortStyle || shortRadius) {
+        // Read the GPU rows back (every row is still at `previous`), scale
+        // them, and write them in place so the store keeps any append
+        // capacity it has. A shorter mirror is replaced by the complete
+        // readback; a longer (filtered) mirror is scaled in place and kept,
+        // since the rows it holds beyond the visible ones are not on the GPU.
+        const gl = this.gl;
+        const readback = (buf, comps) => {
+          const out = new Float32Array(rows * comps);
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+          return out;
+        };
+        const factor = dpr / previous;
+        if (record.styleBuf && (shortStyle || record._cpuStyle)) {
+          const style = readback(record.styleBuf, 4);
+          for (let i = 2; i < style.length; i += 4) style[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, style);
+          const mirror = record._cpuStyle;
+          if (mirror && mirror.length > style.length) {
+            for (let i = 2; i < mirror.length; i += 4) mirror[i] *= factor;
+          } else {
+            record._cpuStyle = style;
+          }
+        }
+        if (record.radiusBuf && (shortRadius || record._cpuRadius)) {
+          const radius = readback(record.radiusBuf, 2);
+          for (let i = 0; i < radius.length; i++) radius[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, radius);
+          const mirror = record._cpuRadius;
+          if (mirror && mirror.length > radius.length) {
+            for (let i = 0; i < mirror.length; i++) mirror[i] *= factor;
+          } else {
+            record._cpuRadius = radius;
+          }
+        }
+        record._styleDpr = dpr;
+        // The restore after printing must take this path too, or the screen
+        // would keep print-scale widths until the next rebuild.
+        record._printReadback = !!this._printState;
+        return;
+      }
       const factor = dpr / previous;
       // Widths ride component 2 of the canonical style row; the other three
       // components (opacity, artist alpha, symbol) are dpr-independent.
@@ -2836,6 +2903,7 @@ export class ChartView {
         this._reuploadBuffer(record.radiusBuf, radius);
       }
       record._styleDpr = dpr;
+      record._printReadback = false;
     };
     for (const g of this.gpuTraces || []) {
       rescale(g);
@@ -2851,6 +2919,10 @@ export class ChartView {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    // bufferData replaces the store at exactly this size; the append fast
+    // path (54_kernel.ts) trusts `_fcCapBytes` for tail writes, so a stale,
+    // larger capacity would write past the new store.
+    buffer._fcCapBytes = data.byteLength;
   }
 
   // Container size changed (fluid mode). Cheap on purpose: data GPU buffers
@@ -2862,8 +2934,9 @@ export class ChartView {
     const w = this.fluid && cssW ? Math.max(120, Math.round(cssW)) : this.size.w;
     const h = this.fluidH && cssH ? Math.max(120, Math.round(cssH)) : this.size.h;
     // Browser zoom changes devicePixelRatio with no container resize (R7);
-    // re-read it so backing stores stay crisp on a pure-DPR change too.
-    const dpr = window.devicePixelRatio || 1;
+    // re-read it so backing stores stay crisp on a pure-DPR change too —
+    // except while printing, which owns the resolution until afterprint.
+    const dpr = this._printState ? this.dpr : window.devicePixelRatio || 1;
     if (w === this.size.w && h === this.size.h && dpr === this.dpr) return;
     this.dpr = dpr;
     this.size.w = w;
@@ -2897,16 +2970,23 @@ export class ChartView {
     this.canvas.style.top = p.y + "px";
     this.canvas.style.width = p.w + "px";
     this.canvas.style.height = p.h + "px";
-    this.canvas.width = p.w * this.dpr;
-    this.canvas.height = p.h * this.dpr;
+    // A backing-store write clears the canvas even at an unchanged value, so
+    // write only on a real change: a re-layout that keeps every size (a theme
+    // refresh, the print media's scheme flip) must not blank the last frame
+    // before its repaint lands.
+    const sizeSurface = (surface, w, h) => {
+      w = Math.trunc(w);
+      h = Math.trunc(h);
+      if (surface.width !== w) surface.width = w;
+      if (surface.height !== h) surface.height = h;
+    };
+    sizeSurface(this.canvas, p.w * this.dpr, p.h * this.dpr);
     this.chrome.style.width = this.size.w + "px";
     this.chrome.style.height = this.size.h + "px";
-    this.chrome.width = this.size.w * this.dpr;
-    this.chrome.height = this.size.h * this.dpr;
+    sizeSurface(this.chrome, this.size.w * this.dpr, this.size.h * this.dpr);
     this.overlay.style.width = this.size.w + "px";
     this.overlay.style.height = this.size.h + "px";
-    this.overlay.width = this.size.w * this.dpr;
-    this.overlay.height = this.size.h * this.dpr;
+    sizeSurface(this.overlay, this.size.w * this.dpr, this.size.h * this.dpr);
     for (const lg of this._legends || []) {
       const anchor = lg.dataset.xyLegendAnchor ? JSON.parse(lg.dataset.xyLegendAnchor) : null;
       this._positionLegend(lg, lg.dataset.xyLegendLoc || "upper right", anchor);
@@ -3227,7 +3307,7 @@ export class ChartView {
             swatch: it.style && it.style.color,
             name: it.name,
             symbol: it.kind === "scatter" ? (it.style?.symbol || "circle") : null,
-            line: ["line", "segments", "step", "stairs", "errorbar"].includes(it.kind),
+            line: ["line", "segments", "links", "step", "stairs", "errorbar"].includes(it.kind),
             style: it.style || {},
           });
         }
@@ -3249,7 +3329,7 @@ export class ChartView {
           // a gradient would claim color == density. A named density trace
           // falls through to the plain marker swatch below, matching the
           // static SVG/raster exporters.
-          const line = ["line", "segments", "step", "stairs", "errorbar"].includes(t.kind);
+          const line = ["line", "segments", "links", "step", "stairs", "errorbar"].includes(t.kind);
           if (t.color && t.color.mode === "categorical") {
             t.color.categories.forEach((cat, i) =>
               items.push({ swatch: t.color.palette[i], name: cat, symbol: t.kind === "scatter" ? (style.symbol || "circle") : null, style, traces: [ti], cat: i }));
@@ -3293,7 +3373,7 @@ export class ChartView {
         swatch: it.style && it.style.color,
         name: it.name,
         symbol: it.kind === "scatter" ? (it.style?.symbol || "circle") : null,
-        line: ["line", "segments", "step", "stairs", "errorbar"].includes(it.kind),
+        line: ["line", "segments", "links", "step", "stairs", "errorbar"].includes(it.kind),
         style: it.style || {},
       }));
       if (mapped.length) this._legendBox(root, mapped, extra, `extra:${extraIndex}`);
@@ -3937,9 +4017,82 @@ export class ChartView {
       this._scheduleViewRequest(this.view, { delay: 0 });
     } else if (g._cpuFunnel) {
       this._filterFunnelStages(g, hidden);
+    } else if (g._segmentCpu) {
+      this._filterSegmentRows(g, hidden);
     } else {
       this._filterScatterRows(g, hidden);
     }
+  }
+
+  // Category filtering for the segment family (links, segments): drop the
+  // hidden categories' segments from the instance buffers and the CPU copies
+  // hover reads, exactly as `_filterScatterRows` does for points. Links are
+  // filtered whole (every chord of a row shares its row's code), so each
+  // surviving link keeps its `link.steps` consecutive chords. `_segmentRows`
+  // maps a drawn segment back to its shipped row for hover and readouts.
+  _filterSegmentRows(g, hidden) {
+    const gl = this.gl;
+    const full = g._segmentFull || (g._segmentFull = {
+      ...g._segmentCpu, n: g.n, style: g._cpuStyle ? g._cpuStyle.slice() : null,
+      styleDpr: g._styleDpr,
+    });
+    const codes = full.color;
+    if (!gl || !codes || g.colorMode !== 2) return;
+    const n = full.n;
+    const steps = g._linkSteps || 0;
+    let vis = null;
+    if (hidden && hidden.size) {
+      const idx = new Uint32Array(n);
+      let m = 0;
+      for (let i = 0; i < n; i++) if (!hidden.has(codes[i])) idx[m++] = i;
+      vis = idx.subarray(0, m);
+    }
+    const gather = (src, comps = 1) => {
+      if (!vis) return src;
+      const out = new (src.constructor)(vis.length * comps);
+      for (let j = 0; j < vis.length; j++) {
+        for (let c = 0; c < comps; c++) out[j * comps + c] = src[vis[j] * comps + c];
+      }
+      return out;
+    };
+    const reupload = (buf, data) => {
+      if (!buf || !data) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    };
+    const cpu = {
+      x0: gather(full.x0), x1: gather(full.x1), y0: gather(full.y0), y1: gather(full.y1),
+      color: codes,
+    };
+    reupload(g.x0Buf, cpu.x0);
+    reupload(g.x1Buf, cpu.x1);
+    reupload(g.y0Buf, cpu.y0);
+    reupload(g.y1Buf, cpu.y1);
+    reupload(g.cBuf, gather(codes));
+    if (full.style && g.styleBuf) {
+      // Widths in the full copy were baked at `styleDpr`; bring them to the
+      // current dpr before gathering so a print or zoom rescale is kept.
+      const factor = this.dpr / (full.styleDpr || this.dpr);
+      if (factor !== 1) for (let i = 2; i < full.style.length; i += 4) full.style[i] *= factor;
+      full.styleDpr = this.dpr;
+      // Never alias the full copy: a later dpr rescale scales `_cpuStyle` in
+      // place, and the full copy tracks its own scale in `styleDpr`.
+      g._cpuStyle = vis ? gather(full.style, 4) : full.style.slice();
+      g._styleDpr = this.dpr;
+      reupload(g.styleBuf, g._cpuStyle);
+    }
+    g._segmentCpu = cpu;
+    g.n = vis ? vis.length : n;
+    if (vis) {
+      const rows = new Int32Array(vis.length);
+      for (let j = 0; j < vis.length; j++) rows[j] = steps ? Math.floor(vis[j] / steps) : vis[j];
+      g._segmentRows = rows;
+    } else {
+      delete g._segmentRows;
+    }
+    g._segmentDashOffsets = null;
+    g._segmentDashDirections = null;
+    this._pickDirty = true;
   }
 
   // Hiding a funnel stage removes that segment and nothing else: the stage
@@ -4056,6 +4209,8 @@ export class ChartView {
         // _filterScatterRows is gated on CPU color codes a funnel does not
         // have — routing a rebuilt funnel there silently un-hid its stages.
         this._filterFunnelStages(g, cats);
+      } else if (g._segmentCpu) {
+        this._filterSegmentRows(g, cats);
       } else {
         this._filterScatterRows(g, cats);
       }
@@ -5705,14 +5860,32 @@ export class ChartView {
       g.lut = this._lut(t.color.colormap);
     } else if (t.color && t.color.mode === "categorical") {
       g.colorMode = 2;
-      g.cBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
+      const codes = this._columnView(buffer, this.spec.columns[t.color.buf]);
+      g.cBuf = this._upload(codes);
       g.lut = this._paletteLut(t.color.palette);
+      // Retained for legend category filtering (`_filterSegmentRows`).
+      g._segmentCpu.color = codes;
     } else if (t.color && t.color.mode === "direct_rgba") {
       g.colorMode = 3;
       g.rgbaBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
     }
     this._buildInstanceStyleChannels(g, t, buffer, "width");
     g._cpu = { x: x0, y: y1, xMeta: g.x0Meta, yMeta: g.y1Meta };
+    // Links ship each row's cubic flattened into `link.steps` consecutive
+    // segments (link geometry contract). Hover and readouts speak in link
+    // rows, so the row-level CPU copy holds each link's start point — the
+    // kernel's exact readout reports the same (x0, y0).
+    const steps = t.link && t.link.steps > 0 ? Math.floor(t.link.steps) : 0;
+    g._linkSteps = steps;
+    if (steps) {
+      const rows = Math.floor(g.n / steps);
+      const rx = new Float32Array(rows), ry = new Float32Array(rows);
+      for (let r = 0; r < rows; r++) {
+        rx[r] = x0[r * steps];
+        ry[r] = y0[r * steps];
+      }
+      g._cpu = { x: rx, y: ry, xMeta: g.x0Meta, yMeta: g.y0Meta };
+    }
   }
 
   // Flow bands (ribbon geometry contract). The six geometry columns reuse the
@@ -6951,6 +7124,17 @@ export class ChartView {
   draw(keepPick = false) {
     if (this._destroyed || this._glLost || !this.gl) return;
     this._updateZoomMenuLabel?.();
+    if (this._printState) {
+      // The print snapshot is taken before any animation frame runs, so a
+      // repaint requested while printing (the print media flips
+      // prefers-color-scheme, whose refreshTheme re-lays out — and so clears
+      // — every canvas) must land synchronously or the page prints blank.
+      if (this._raf) cancelAnimationFrame(this._raf);
+      this._raf = null;
+      this._rafKeepPick = keepPick;
+      this._printDraw();
+      return;
+    }
     if (this._raf) {
       this._rafKeepPick = this._rafKeepPick && keepPick;
       return;
@@ -7028,12 +7212,17 @@ export class ChartView {
     this._flushOutsideLegendSync();
     let rendered;
     if (this._glHost) {
+      // Printing: start the presented layer from a fresh recording and
+      // composite source-over — a recorded "copy" would clear the chrome
+      // painted beneath this canvas on paper (see _clearSurface2d).
+      if (this._printState) freshSurface2d(this.canvas);
       rendered = this._glHost.render(
         this,
         this._present2d,
         this.canvas.width,
         this.canvas.height,
         () => this._renderGlFrame(),
+        this._printState ? "source-over" : "copy",
       );
     } else {
       rendered = this._renderGlFrame();
@@ -7703,6 +7892,21 @@ export class ChartView {
       add(k0[i], i); add(k1[i], i);
     }
     const visited = new Uint8Array(n);
+    // A link is its own stroke (link geometry contract): its dash starts at
+    // its own start, as each row's SVG path and raster stroke do. Walking the
+    // shared-endpoint graph would carry one link's dash phase into the next.
+    const linkSteps = g.trace.kind === "links" ? Number(g.trace.link?.steps) : 0;
+    if (linkSteps > 0) {
+      for (let start = 0; start < n; start += linkSteps) {
+        let accumulated = 0;
+        for (let i = start; i < Math.min(n, start + linkSteps); i++) {
+          offsets[i] = accumulated;
+          directions[i] = 1;
+          visited[i] = 1;
+          accumulated += lengths[i];
+        }
+      }
+    }
     const walk = (start) => {
       let current = start, accumulated = 0;
       while (true) {
@@ -8534,12 +8738,30 @@ export class ChartView {
 
 
 
+  // Clear a whole 2D layer before repainting it. While printing, Chrome
+  // prints a canvas repainted since its last presented frame from its vector
+  // recording, and a recorded *whole-canvas* clear (a full clearRect, a
+  // same-size backing-store reset, or a "copy" composite) becomes a clear
+  // over everything painted beneath the canvas element: the full-size
+  // annotation layer erased the grid and the plot from the printout. A
+  // resize to a different size starts a fresh recording with no clear op, so
+  // printing clears by stepping the width away and back (this also resets
+  // context state; callers set their transform afterwards).
+  _clearSurface2d(surface, ctx) {
+    if (this._printState) {
+      freshSurface2d(surface);
+      return;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, surface.width, surface.height);
+  }
+
   _drawChrome() {
     const s = this.spec;
     const dpr = this.dpr;
     const ctx = this.chrome.getContext("2d");
+    this._clearSurface2d(this.chrome, ctx);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, this.size.w, this.size.h);
     const now = this._now();
     // Tick labels are DOM: `this.labels` is emptied and every label, baseline
     // and tick div is recreated. A view animation throttles that to 80 ms
@@ -8659,8 +8881,8 @@ export class ChartView {
     // Annotation shapes go on the overlay canvas, above the marks canvas —
     // exporter parity: SVG/raster emit annotation marks after the data.
     const octx = this.overlay.getContext("2d");
+    this._clearSurface2d(this.overlay, octx);
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    octx.clearRect(0, 0, this.size.w, this.size.h);
 
     // Axis baselines render in the labels overlay — *above* the marks canvas —
     // so a filled mark (bars, area) sits under a crisp, continuous baseline
@@ -9958,7 +10180,11 @@ export class ChartView {
         : 0;
       const dist = Math.hypot(cssX - (ax + t * vx), cssY - (ay + t * vy));
       if (dist <= maxPx && (!best || dist < best.dist)) {
-        best = { trace: g.trace.id, index: i, g, dist, synthetic: true };
+        // A link's flattened segments all answer for their row; a category
+        // filter maps drawn segments back to shipped rows (_segmentRows).
+        const index = g._segmentRows ? g._segmentRows[i]
+          : g._linkSteps ? Math.floor(i / g._linkSteps) : i;
+        best = { trace: g.trace.id, index, g, dist, synthetic: true };
       }
     }
     return best;
@@ -10327,7 +10553,10 @@ export class ChartView {
 
   destroy() {
     if (this._destroyed) return;
+    // Destroyed first: leaving print mid-teardown removes its snapshot but
+    // must not lay out or redraw the chart being torn down.
     this._destroyed = true;
+    this._unregisterPrint?.();
     if (this._dataAnim) {
       this._emitAnimationLifecycle?.("end", this._dataAnim.phase, { cancelled: true });
     }

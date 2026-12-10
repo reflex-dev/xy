@@ -32,7 +32,8 @@ The public surface: what callers can build, style, export, and interact with.
 - [`chart-roadmap.md`](api/chart-roadmap.md) — the staged chart-type coverage
   backlog, from core 2D through geographic, 3D, and volume visualization.
 - [`export.md`](api/export.md) — how a figure becomes bytes: one entry point
-  across five image formats, deterministic engine choice, browser-free default.
+  across five image formats, deterministic engine choice, browser-free default;
+  and how a page of live charts prints (§10).
 - [`interaction.md`](api/interaction.md) — the authority on which browser
   interactions exist, which are configurable, and every event payload.
 - [`styling.md`](api/styling.md) — the implementation contract for CSS-addressable

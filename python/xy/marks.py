@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import numpy as np
 
-from . import _validate, channels, columns, kernels, styles
+from . import _dodge, _validate, channels, columns, kernels, styles
 from ._trace import Trace
 from ._typing import ArrayLike, Scalar
 from .config import (
@@ -299,19 +299,38 @@ def _append_segment_trace(
     count: Optional[int] = None,
     dash: Optional[list[float]] = None,
     extra_style: Optional[dict[str, Any]] = None,
+    temporal: bool = False,
 ) -> None:
     """Append a compact instanced line-segment trace.
 
     Error bars, stems, box whiskers, and contour isolines all have the same
     transport shape. Keeping that shape here avoids one trace/object per
     segment while allowing the browser and static exporters to share one
-    renderer.
+    renderer. `temporal=True` keeps datetime endpoint columns as time columns
+    (so their axis formats as dates) instead of reading them as plain floats.
     """
     name = self._optional_text(name, f"{kind} name")
-    arrays = [
-        self._as_1d_float(v, f"{kind} {label}")
-        for label, v in (("x0", x0), ("x1", x1), ("y0", y0), ("y1", y1))
-    ]
+    labelled = (("x0", x0), ("x1", x1), ("y0", y0), ("y1", y1))
+    kinds = ["float"] * 4
+    copies = [0] * 4
+    if temporal:
+        canonical = []
+        for label, values in labelled:
+            try:
+                arr, col_kind, col_copies = columns._canonicalize(values)
+            except ValueError as exc:
+                raise ValueError(f"{kind} {label}: {exc}") from None
+            canonical.append(arr)
+            kinds[len(canonical) - 1] = col_kind
+            copies[len(canonical) - 1] = col_copies
+        arrays = canonical
+        for a, b, axis in ((0, 1, "x"), (2, 3, "y")):
+            if kinds[a] != kinds[b]:
+                raise ValueError(
+                    f"{kind} {axis}0 and {axis}1 must both be datetimes or both numbers"
+                )
+    else:
+        arrays = [self._as_1d_float(v, f"{kind} {label}") for label, v in labelled]
     if len({len(v) for v in arrays}) != 1:
         raise ValueError(f"{kind} segment columns must have equal length")
     n = len(arrays[0])
@@ -337,7 +356,14 @@ def _append_segment_trace(
     )
     checkpoint = self._checkpoint()
     try:
-        x0c, x1c, y0c, y1c = [self.store.ingest(v) for v in arrays]
+        # Temporal endpoints were canonicalized above; their copy counts ride
+        # into the store so `ingest_copies` reports what was actually paid.
+        x0c, x1c, y0c, y1c = [
+            self.store._ingest_canonical(v, k, c, defer_zone_maps=False)
+            if temporal
+            else self.store.ingest(v)
+            for v, k, c in zip(arrays, kinds, copies, strict=True)
+        ]
         self.traces.append(
             Trace(
                 id=len(self.traces),
@@ -423,6 +449,86 @@ def segments(
         dash=dash_spec,
         color_ch=None if color_ch.mode == "constant" else color_ch,
         extra_style=styles._opacity_channels(css),
+    )
+    return self
+
+
+LINK_CURVES = ("vertical", "horizontal", "straight")
+
+
+def links(
+    self: "Figure",
+    x0: ArrayLike,
+    y0: ArrayLike,
+    x1: ArrayLike,
+    y1: ArrayLike,
+    *,
+    name: Optional[str] = None,
+    color: Union[str, ArrayLike, None] = None,
+    colormap: channels.ColormapLike = channels.DEFAULT_COLORMAP,
+    domain: Optional[tuple[float, float]] = None,
+    width: Any = 1.5,
+    opacity: Any = 1.0,
+    dash: Union[str, Sequence[float], None] = None,
+    curve: str = "vertical",
+    bend: float = 0.5,
+    style: styles.StyleMapping | None = None,
+) -> "Figure":
+    """Add curved links: one cubic Bézier stroke per row, (x0, y0) → (x1, y1).
+
+    `curve="vertical"` leaves and arrives vertically — control points
+    ``(x0, y0 + bend·Δy)`` and ``(x1, y1 − bend·Δy)`` — the shape that joins
+    a point in one horizontal lane to a point in another. `"horizontal"`
+    is the transpose (leaves and arrives horizontally, d3's ``curveBumpX``
+    at ``bend=0.5``) and `"straight"` draws the chord. `bend` in [0, 1]
+    slides both control points from the endpoints (0, a straight chord) to
+    the far end's level (1). The cubic is evaluated in axis-transformed space
+    so every renderer draws the same curve on every axis type (link geometry
+    contract, spec/api/chart-kind-contract.md). Endpoints may be numbers,
+    datetimes, or category positions; an endpoint that sits exactly on a
+    dodged scatter point follows that point's dodge.
+    """
+    css = styles.compile_mark_style("links", style)
+    color = css.get("color", color)
+    width = css.get("width", width)
+    opacity = css.get("opacity", opacity)
+    dash = css.get("dash", dash)
+    if curve not in LINK_CURVES:
+        raise ValueError(f"links curve must be one of {', '.join(LINK_CURVES)}; got {curve!r}")
+    bend = self._finite_scalar(bend, "links bend")
+    if not 0.0 <= bend <= 1.0:
+        raise ValueError("links bend must be in [0, 1]")
+    if self.coords == "polar":
+        raise ValueError("links draw on cartesian axes only")
+    n = self._rect_edge_len(x0, "links x0")
+    color_ch = channels.resolve_color(
+        color,
+        n,
+        colormap=colormap,
+        default_constant=self.next_series_color,
+        palette=self.palette,
+    )
+    if domain is not None:
+        if color_ch.mode != "continuous":
+            raise ValueError("links domain requires a continuous numeric color array")
+        color_ch.domain = self._finite_increasing_pair(domain, "links domain")
+    constant = color_ch.constant if color_ch.mode == "constant" else None
+    dash_spec = _validate.dash(dash, "links dash")
+    self._append_segment_trace(
+        "links",
+        x0,
+        x1,
+        y0,
+        y1,
+        name=name,
+        color=constant,
+        opacity=opacity,
+        width=width,
+        role="links",
+        dash=dash_spec,
+        color_ch=None if color_ch.mode == "constant" else color_ch,
+        extra_style={"curve": curve, "bend": bend, **styles._opacity_channels(css)},
+        temporal=True,
     )
     return self
 
@@ -2199,6 +2305,8 @@ def scatter(
     symbol: Any = "circle",
     stroke: Any = None,
     stroke_width: Any = 0.0,
+    dodge: Optional[str] = None,
+    dodge_spread: float = _dodge.DEFAULT_SPREAD,
     _artist_alpha: Any = None,
     _marker_path: Optional[dict[str, Any]] = None,
     _marker_glyph: Optional[str] = None,
@@ -2218,6 +2326,13 @@ def scatter(
     target opacity at `zoom_emphasis` times the initial view scale. The client
     interpolates both in logarithmic zoom space and clamps at the target.
     Defaults keep marker styling fixed at every zoom level.
+
+    `dodge="y"` (or `"x"`) spreads markers that overlap along x (or y) on
+    the same category lane across that lane's band, symmetric about its
+    centre and in run order, sized by each marker's drawn diameter. The
+    layout is resolved once per payload build, in data units (scatter dodge
+    contract, spec/api/chart-kind-contract.md); `dodge_spread` caps the
+    fraction of the band one cluster may span.
     """
     css = styles.compile_mark_style("scatter", style)
     color = css.get("color", color)
@@ -2235,6 +2350,17 @@ def scatter(
     if zoom_emphasis <= 1.0:
         raise ValueError("scatter zoom_emphasis must be > 1")
     density = self._optional_bool(density, "scatter density")
+    if dodge is not None and dodge not in ("x", "y"):
+        raise ValueError(f"scatter dodge must be 'x', 'y', or None; got {dodge!r}")
+    if dodge is not None and density:
+        raise ValueError("scatter dodge needs direct points; it cannot combine with density=True")
+    dodge_spread = self._nonnegative_scalar(dodge_spread, "scatter dodge_spread")
+    if not 0.0 < dodge_spread <= 1.0:
+        raise ValueError("scatter dodge_spread must be in (0, 1]")
+    if dodge is not None:
+        # A dodged layout places individual markers; it means nothing for an
+        # aggregated surface, so dodge pins the direct tier.
+        density = False
     checkpoint = self._checkpoint()
     try:
         xc, yc = self._ingest_xy(x, y, "scatter")
@@ -2335,6 +2461,7 @@ def scatter(
             size_ch=size_ch,
             style_channels=style_channels,
             force_density=density,
+            dodge=None if dodge is None else {"axis": dodge, "spread": dodge_spread},
         )
 
         # The color channel survives aggregation as the density surface's
@@ -2375,8 +2502,11 @@ def scatter(
         elif density is False and n > DIRECT_SOFT_CEILING:
             # §28: opting out of aggregation above the ceiling is allowed but
             # never silent — fill-rate and the ~1 GB allocation cliff are real (§5 F3).
+            # Dodge pins the direct tier itself, so name what the caller
+            # actually passed rather than a density=False they never wrote.
+            cause = "dodge=" + repr(dodge) if dodge is not None else "density=False"
             warnings.warn(
-                f"density=False with {n:,} points forces direct draw above the "
+                f"{cause} with {n:,} points forces direct draw above the "
                 f"ceiling ({DIRECT_SOFT_CEILING:,}); expect fill-rate-bound frames "
                 "and possible buffer-allocation failure.",
                 RuntimeWarning,

@@ -165,6 +165,9 @@ export const MARK_KINDS = {
   box_median: SEGMENT_MARK,
   contour: SEGMENT_MARK,
   segments: SEGMENT_MARK,
+  // Curved links ride the segment program: the kernel flattens each row's
+  // cubic into `link.steps` segments (link geometry contract).
+  links: SEGMENT_MARK,
   triangle_mesh: MESH_MARK,
   ribbon: {
     build: (view, g, t, buffer) => view._buildRibbonMark(g, t, buffer),

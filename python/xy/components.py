@@ -44,7 +44,7 @@ from typing import Any, Literal, Optional, TypeAlias, Union
 
 import numpy as np
 
-from . import _validate, channels, export, plugins, styles
+from . import _dodge, _validate, channels, export, plugins, styles
 from ._figure import Figure, Selection, structural_probe
 from ._typing import ArrayLike, ColorLike, Scalar, TableLike
 from .dom import CHART_DOM_SLOTS, validate_dom_slots
@@ -116,6 +116,8 @@ __all__ = [
     "legend",
     "line",
     "line_chart",
+    "links",
+    "links_chart",
     "mark",
     "marker",
     "modebar",
@@ -619,6 +621,8 @@ def scatter(
     symbol: Any = "circle",
     stroke: Any = None,
     stroke_width: Any = 0.0,
+    dodge: Optional[str] = None,
+    dodge_spread: float = _dodge.DEFAULT_SPREAD,
     _artist_alpha: Any = None,
     _marker_path: Optional[dict[str, Any]] = None,
     _marker_glyph: Optional[str] = None,
@@ -652,6 +656,10 @@ def scatter(
         symbol: Marker symbol name.
         stroke: Optional marker outline color.
         stroke_width: Marker outline width in pixels.
+        dodge: ``"y"`` or ``"x"`` spreads markers that overlap along the other
+            axis across their category band on this (categorical) axis,
+            size-aware and deterministic; ``None`` (default) draws them in place.
+        dodge_spread: Fraction of the category band a dodged cluster may span.
         _artist_alpha: Internal Matplotlib alpha override, scalar or per marker.
         _marker_path: Internal authored marker-path payload for Matplotlib adapters.
         _marker_glyph: Internal single-glyph marker payload for Matplotlib adapters.
@@ -687,6 +695,15 @@ def scatter(
             "symbol": symbol,
             "stroke": stroke,
             "stroke_width": stroke_width,
+            # Dodge rides only when requested, so an undodged scatter keeps
+            # the exact props (and Reflex plan digest) it had before dodge.
+            # A spread means nothing without a dodge, so it travels with it.
+            **({"dodge": dodge} if dodge is not None else {}),
+            **(
+                {"dodge_spread": dodge_spread}
+                if dodge is not None and dodge_spread != _dodge.DEFAULT_SPREAD
+                else {}
+            ),
             "_artist_alpha": _artist_alpha,
             "_marker_path": _marker_path,
             "_marker_glyph": _marker_glyph,
@@ -1012,6 +1029,79 @@ def segments(
             "width": width,
             "opacity": opacity,
             "dash": dash,
+            "x_axis": x_axis,
+            "y_axis": y_axis,
+        },
+    )
+
+
+def links(
+    x0: Union[str, ArrayLike, None] = None,
+    y0: Union[str, ArrayLike, None] = None,
+    x1: Union[str, ArrayLike, None] = None,
+    y1: Union[str, ArrayLike, None] = None,
+    *,
+    data: TableLike = None,
+    name: Optional[str] = None,
+    color: Union[str, ColorLike, ArrayLike, None] = None,
+    colormap: channels.ColormapLike = channels.DEFAULT_COLORMAP,
+    domain: Optional[tuple[float, float]] = None,
+    width: Any = 1.5,
+    opacity: Any = 1.0,
+    dash: Union[str, Sequence[float], None] = None,
+    curve: str = "vertical",
+    bend: float = 0.5,
+    style: Optional[dict[str, StyleValue]] = None,
+    class_name: Optional[str] = None,
+    x_axis: str = "x",
+    y_axis: str = "y",
+) -> Mark:
+    """Curved links from (x0, y0) to (x1, y1), one cubic Bézier per row.
+
+    Args:
+        x0: Starting x coordinates (numbers, datetimes, categories) or a column name.
+        y0: Starting y coordinates or a column name.
+        x1: Ending x coordinates or a column name.
+        y1: Ending y coordinates or a column name.
+        data: Table used to resolve column-name inputs.
+        name: Series label used by legends and tooltips.
+        color: Constant color, values, or a column name.
+        colormap: Color ramp for continuous values — a built-in name, a CSS
+            ``linear-gradient(...)``, or a sequence of CSS colors (optionally
+            ``(position, color)`` pairs).
+        domain: Explicit minimum and maximum for continuous colors.
+        width: Stroke width in pixels: a scalar, values per link, or a
+            column name resolved from ``data``.
+        opacity: Stroke opacity from zero to one: a scalar, values per link,
+            or a column name resolved from ``data``.
+        dash: Optional line dash pattern.
+        curve: ``"vertical"`` (leave and arrive vertically — lane to lane),
+            ``"horizontal"`` (leave and arrive horizontally), or ``"straight"``.
+        bend: How far the control points reach toward the other end, 0 to 1.
+        style: Mark style overrides.
+        class_name: Adapter-only trace metadata; it does not style canvas geometry.
+        x_axis: Identifier of the x axis used by this mark.
+        y_axis: Identifier of the y axis used by this mark.
+    """
+    return Mark(
+        kind="links",
+        x=x0,
+        y=y0,
+        data=data,
+        name=name,
+        class_name=class_name,
+        style=_mark_style_dict(style, "links style"),
+        props={
+            "x1": x1,
+            "y1": y1,
+            "color": color,
+            "colormap": colormap,
+            "domain": domain,
+            "width": width,
+            "opacity": opacity,
+            "dash": dash,
+            "curve": curve,
+            "bend": bend,
             "x_axis": x_axis,
             "y_axis": y_axis,
         },
@@ -4949,7 +5039,7 @@ def _continuous_color_label(mark: Mark) -> Optional[str]:
     for legend rows. Attached to ``ColorChannel.label``; an encoding with
     neither a name nor a label renders no legend row at all.
     """
-    if mark.kind in {"scatter", "segments", "triangle_mesh"}:
+    if mark.kind in {"scatter", "segments", "links", "triangle_mesh"}:
         color = mark.props.get("color")
         if isinstance(color, str) and not _looks_like_css(color):
             return color
@@ -4971,7 +5061,7 @@ def _colorbar_source_title(mark: Mark) -> Optional[str]:
     Hexbin's implicit metric is named explicitly because it is derived rather
     than supplied by the caller.
     """
-    if mark.kind in {"scatter", "segments", "triangle_mesh"}:
+    if mark.kind in {"scatter", "segments", "links", "triangle_mesh"}:
         color = mark.props.get("color")
         if isinstance(color, str) and not _looks_like_css(color):
             return color
@@ -5884,6 +5974,8 @@ def _apply_scatter(fig: Figure, m: Mark, data: Any) -> None:
             symbol=m.props["symbol"],
             stroke=m.props["stroke"],
             stroke_width=m.props["stroke_width"],
+            dodge=m.props.get("dodge"),
+            dodge_spread=m.props.get("dodge_spread", _dodge.DEFAULT_SPREAD),
             _artist_alpha=m.props.get("_artist_alpha"),
             _marker_path=m.props.get("_marker_path"),
             _marker_glyph=m.props.get("_marker_glyph"),
@@ -5977,6 +6069,30 @@ def _apply_segments(fig: Figure, m: Mark, data: Any) -> None:
         width=m.props["width"],
         opacity=m.props["opacity"],
         dash=m.props["dash"],
+        style=m.style,
+    )
+
+
+def _apply_links(fig: Figure, m: Mark, data: Any) -> None:
+    color = m.props["color"]
+    fig.links(
+        _resolve_axis_values(fig, data, m.x, "x", f"{m.kind}.x0"),
+        _resolve_axis_values(fig, data, m.y, "y", f"{m.kind}.y0"),
+        _resolve_axis_values(fig, data, m.props["x1"], "x", f"{m.kind}.x1"),
+        _resolve_axis_values(fig, data, m.props["y1"], "y", f"{m.kind}.y1"),
+        name=m.name,
+        color=_resolve_color(data, color, context=f"{m.kind}.color"),
+        colormap=m.props["colormap"],
+        domain=m.props["domain"],
+        width=_resolve(data, m.props["width"], context=f"{m.kind}.width")
+        if isinstance(m.props["width"], str)
+        else m.props["width"],
+        opacity=_resolve(data, m.props["opacity"], context=f"{m.kind}.opacity")
+        if isinstance(m.props["opacity"], str)
+        else m.props["opacity"],
+        dash=m.props["dash"],
+        curve=m.props["curve"],
+        bend=m.props["bend"],
         style=m.style,
     )
 
@@ -6412,6 +6528,7 @@ _MARK_APPLIERS: dict[str, Callable[[Figure, Mark, Any], None]] = {
     "histogram": _apply_histogram,
     "scatter": _apply_scatter,
     "segments": _apply_segments,
+    "links": _apply_links,
     "line": _apply_line,
     "step": _apply_step,
     "stairs": _apply_stairs,
@@ -7160,6 +7277,11 @@ def stairs_chart(*children: Component, **props: Any) -> Chart:
 def stem_chart(*children: Component, **props: Any) -> Chart:
     """A stem chart composing `stem` marks."""
     return Chart("stem_chart", children, **props)
+
+
+def links_chart(*children: Component, **props: Any) -> Chart:
+    """A chart composing curved link marks (and any other marks)."""
+    return Chart("links_chart", children, **props)
 
 
 def segments_chart(*children: Component, **props: Any) -> Chart:

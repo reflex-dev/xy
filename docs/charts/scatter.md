@@ -134,6 +134,51 @@ def bubble_scatter_demo():
     return reflex_xy.chart(bubble_chart, height="320px")
 ~~~
 
+## Dodge Overlapping Markers
+
+On a categorical axis, markers close together in the same lane hide each
+other. Pass `dodge="y"` (lanes on the y axis) or `dodge="x"` (lanes on the x
+axis) to spread each cluster across its lane. Neighbors move apart just
+enough to stop overlapping, larger markers move further, and a crowded
+cluster is squeezed to stay within `dodge_spread` of the lane (80% by
+default). Each cluster is ordered along the other axis: with `dodge="y"` the
+earliest marker is at the top of its lane, with `dodge="x"` it is at the left.
+The layout depends only on the data and the chart size, so the browser, SVG,
+PDF, and PNG output agree.
+
+Dodging places individual markers, so a dodged scatter always draws direct
+points: `density=True` together with `dodge` is an error, and streaming
+`append` is not supported on a dodged trace (rebuild the chart with the new
+rows instead).
+
+~~~python demo exec
+import numpy as np
+import reflex_xy
+import xy
+
+dodge_rng = np.random.default_rng(7)
+release_day = np.sort(dodge_rng.choice(np.arange(0, 120), 24, replace=False))
+release_lane = dodge_rng.choice(["Web", "Mobile", "API"], 24)
+release_size = dodge_rng.uniform(1, 10, 24)
+release_dates = np.datetime64("2025-01-01") + release_day.astype("timedelta64[D]")
+
+dodged_scatter_chart = xy.scatter_chart(
+    xy.scatter(release_dates, release_lane, size=release_size, size_range=(10, 26),
+               dodge="y", color="#2563eb", opacity=0.8, name="Releases"),
+    xy.y_axis(label="team"),
+    title="Releases by team, dodged within each lane",
+)
+
+
+def dodged_scatter_demo():
+    return reflex_xy.chart(dodged_scatter_chart, height="300px")
+~~~
+
+Dodging is computed once when the chart is built. Zooming moves the markers
+with their data but does not repack them, and the hover readout still reports
+each marker's lane. A curve from [`xy.links`](/docs/xy/charts/links/) that
+ends exactly on a dodged marker moves with it.
+
 ## Scatter
 
 Use `scatter` for individual observations positioned by two variables. Optional
@@ -160,8 +205,9 @@ and size channels may be constants, matching arrays, or column names.
 ## Key Options
 
 Use `symbol`, `size`, `size_range`, `color`, `colormap`, `color_domain`,
-`opacity`, `stroke`, and `stroke_width`. Set `density` only when you need to
-override automatic tier selection.
+`opacity`, `stroke`, and `stroke_width`. Use `dodge` and `dodge_spread` to
+spread overlapping markers on a categorical lane. Set `density` only when you
+need to override automatic tier selection.
 
 ### Density Mode
 

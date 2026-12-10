@@ -929,6 +929,14 @@ the namespace registers no Python callbacks), `click` issues a tagged `pick`
 so `on_point_click` delivers the exact row, `selection` replies pair with
 the brush rect that produced them.
 
+Printing a Reflex page (the browser's Print / Save as PDF, which is how
+dashboards commonly make their PDFs) needs no adapter code: every
+`ChartView` the wrapper builds — live or static tier — registers with the
+client's print registry, so `beforeprint` redraws it at print resolution and
+`afterprint` restores it (spec/api/export.md §10). `tests/test_print_browser.py`
+prints a chart mounted exactly as the wrapper mounts it (the ESM
+`xy/static/index.js` it links, `renderStandalone`).
+
 Multiple mounts of one figure render and stream correctly (room fan-out,
 `mid`-addressed replies); concurrent *drilldown* from several views of the
 same figure shares kernel drill state — same known engine-level shape as
