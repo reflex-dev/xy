@@ -14,6 +14,32 @@ workflow materializes the pending fragments into a new section with
 
 <!-- towncrier release notes start -->
 
+## v0.0.11 (2026-12-08)
+
+### Breaking Changes
+
+- `reflex_xy.chart(...)` composed from only line and area marks now uses the
+  shared-x tooltip by default, as `xy.line_chart` does: hovering anywhere over the
+  plot lists every series at the nearest x. Previously it kept the nearest-point
+  tooltip, so a multi-line Reflex chart showed a tooltip only with the pointer on
+  a point. `on_point_hover` now fires once per band with the band's primary row,
+  and `on_hover`'s `points` lists every series in it. Pass
+  `reflex_xy.tooltip(mode="nearest")` to keep the previous behavior. A composed
+  chart holding any other mark, a polar one, one whose tooltip has a custom
+  `render`, and `xy.chart(...)` outside Reflex, are unchanged. ([#608](https://github.com/reflex-dev/xy/issues/608))
+
+### Bug Fixes
+
+- `reflex_xy`: under a shared-axis tooltip (`mode="x"` or `"y"`) with several
+  series, `on_point_hover` fires once per band with the band's primary row, as
+  `on_hover` does outside Reflex. Previously it received the row of whichever
+  series the server answered last. ([#608](https://github.com/reflex-dev/xy/issues/608))
+- A shared-axis tooltip (`mode="x"` or `"y"`) now turns exact on a scatter series
+  with missing (NaN) values. The chart discarded the server's reply for every row
+  of that series after a gap, so its tooltip row kept the approximate value, and
+  `xy:hover` reported `exact: true` with that approximate row or not at all. ([#608](https://github.com/reflex-dev/xy/issues/608))
+
+
 ## v0.0.10 (2026-12-06)
 
 ### Breaking Changes
