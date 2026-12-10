@@ -697,6 +697,7 @@ class PayloadMixin(_Host):
             self._transition_entry(entry, t, pw, sel)
         entry["color"], entry["size"] = self._ship_channels(t, sel, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, sel, pw)
+        self._ship_row_text(entry, t, sel)
         t.shipped_sel = sel  # pick/selection translation (§17)
         return entry
 
@@ -1107,6 +1108,10 @@ class PayloadMixin(_Host):
         if t.color_ch is not None:
             entry["color"], _size = self._ship_channels(t, sel_arg, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, sel_arg, pw)
+        self._ship_row_text(entry, t, sel_arg)
+        # Shipped rect → canonical row, so a pick (and its `key`) after a
+        # dropped NaN segment names the right row (§17).
+        t.shipped_sel = sel_arg
         return self._transition_entry(entry, t, pw, sel_arg)
 
     def _emit_bar_compact(
@@ -1182,7 +1187,32 @@ class PayloadMixin(_Host):
         if t.color_ch is not None:
             entry["color"], _size = self._ship_channels(t, sel_arg, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, sel_arg, pw)
+        self._ship_row_text(entry, t, sel_arg)
+        t.shipped_sel = sel_arg
         return self._transition_entry(entry, t, pw, sel_arg)
+
+    @staticmethod
+    def _ship_row_text(entry: dict[str, Any], t: Trace, sel) -> None:  # noqa: ANN001
+        """Attach per-mark text (tooltip columns, links, accessible names).
+
+        Interaction spec §11. These are short author strings, one per shipped
+        mark, so they ride the spec as JSON string arrays — no number ever
+        crosses the wire this way (§29). Only direct-tier emitters call this:
+        a density grid has no marks to attach them to (§28).
+        """
+
+        def shipped(values: list[Optional[str]]) -> list[Optional[str]]:
+            if sel is None:
+                return list(values)
+            return [values[int(i)] for i in sel]
+
+        if t.row_text:
+            entry["row_text"] = {name: shipped(values) for name, values in t.row_text.items()}
+        if t.hrefs is not None:
+            entry["href"] = shipped(t.hrefs)
+            entry["href_target"] = t.href_target
+        if t.aria_labels is not None:
+            entry["aria_label"] = shipped(t.aria_labels)
 
     def _ship_channels(
         self, t: Trace, sel, ship_scalar, ship_u8, *, quantize_continuous: bool = False

@@ -98,6 +98,15 @@ class _ProbeTable(Mapping):
     def __init__(self) -> None:
         self.seen: list[str] = []
 
+    def optional_column(self, key: str) -> None:
+        """An optional lookup (tooltip text): not a binding, so not recorded.
+
+        The real table supplies the column when it has one; the chart skips it
+        otherwise, so the plan must not make it required.
+        """
+        del key
+        return None
+
     def __getitem__(self, key: str) -> np.ndarray:
         if key not in self.seen:
             self.seen.append(key)
@@ -206,7 +215,12 @@ def _plain(value: Any, context: str) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         node: dict[str, Any] = {"~node": type(value).__name__}
         for field in dataclasses.fields(value):
-            node[field.name] = _plain(getattr(value, field.name), f"{context}.{field.name}")
+            item = getattr(value, field.name)
+            # A field added after plans shipped and left unset must not move
+            # the content address of every existing plan.
+            if item is None and field.metadata.get("plan_omit_none"):
+                continue
+            node[field.name] = _plain(item, f"{context}.{field.name}")
         return node
     if isinstance(value, Mapping):
         return {str(key): _plain(item, f"{context}.{key}") for key, item in value.items()}

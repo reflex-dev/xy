@@ -842,6 +842,11 @@ export function lodApplyDrill(view, g, upd, buffers) {
     d = g.drill = { trace: g.trace, xBuf: gl.createBuffer(), yBuf: gl.createBuffer() };
   }
   d.trace = { ...g.trace, style: upd.style || g.trace.style || {} };
+  // Per-mark text for the drilled subset (interaction spec §11.6), indexed
+  // like these points; the density entry itself carries none.
+  for (const key of ["href", "href_target", "aria_label", "row_text"]) {
+    if (upd[key] !== undefined) d.trace[key] = upd[key];
+  }
   d.xAxis = g.xAxis;
   d.yAxis = g.yAxis;
   const xs = view._asF32(buffers[upd.x.buf]);

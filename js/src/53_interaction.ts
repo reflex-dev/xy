@@ -2,6 +2,20 @@ import { XY_CHROME_CSS } from "./20_theme";
 import { ChartView } from "./50_chartview";
 import { markOf } from "./55_marks";
 
+// Link schemes a mark may open (interaction spec §11). Python refuses every
+// other explicit scheme at build; this re-check guards an edited HTML export.
+// Browsers ignore whitespace/control characters inside a scheme, so the test
+// runs on the stripped form ("java\tscript:" is still javascript:).
+const SAFE_HREF_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
+
+function isSafeHref(href) {
+  if (typeof href !== "string" || !href.trim()) return false;
+  // eslint-disable-next-line no-control-regex
+  const probe = href.trim().replace(/[\u0000-\u0020\u007f]/g, "");
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(probe);
+  return !scheme || SAFE_HREF_SCHEMES.has(scheme[1].toLowerCase());
+}
+
 // ChartView interaction: pointer/drag/wheel wiring, crosshair, box + lasso
 // selection, the modebar, and the animated view (pan/zoom) state machine.
 // Split out of 50_chartview.js; augments the prototype so `this.*` is
@@ -463,6 +477,7 @@ Object.assign(ChartView.prototype, {
     const hadHover = this._hoverId !== -1;
     this._hoverId = -1;
     this._hoverTarget = null;
+    this._syncLinkCursor(null);
     this._lastHoverXY = null;
     this._a11yKeyboardReadout = null;
     this._pickSeq = (this._pickSeq || 0) + 1;
@@ -482,12 +497,95 @@ Object.assign(ChartView.prototype, {
     // geometry; ordinary point-series navigation deliberately keeps the full
     // retained CPU rows even when the legend hides their paint, preserving
     // the pre-funnel accessibility path and stable "Point N of total" count.
+    // Bars walk in series then category order, like any other point series
+    // (interaction spec §11). They are geometry, not samples, so a
+    // legend-hidden bar series leaves the walk the way a hidden funnel does.
     return (this.gpuTraces || []).filter((g) => {
       const mark = markOf(g.trace.kind);
-      return (mark.pointPick || mark.stageNav) && g.tier !== "density" &&
-        (!mark.stageNav || !g._legendHidden) && g._cpu &&
-        g._cpu.x && g._cpu.y && this._a11yGroupCount(g) > 0;
+      const bar = this._a11yBarTrace(g);
+      const rows = (g._cpu && g._cpu.x && g._cpu.y) || (bar && g._cpuRect);
+      return (mark.pointPick || mark.stageNav || bar) && g.tier !== "density" &&
+        (!(mark.stageNav || bar) || !g._legendHidden) && rows &&
+        this._a11yGroupCount(g) > 0;
     });
+  },
+
+  // The spec entry whose per-mark arrays the hit's index addresses: the
+  // drilled subset's for a density trace's drilled point, else the trace's.
+  _markTrace(hit) {
+    const g = hit && hit.g;
+    if (!g) return null;
+    if (g.tier === "density") return g.drill ? g.drill.trace : null;
+    return g.trace || null;
+  },
+
+  // Compact bars (`trace.bar`) and full-rectangle bars (unequal widths ship
+  // four edge columns, `g._cpuRect`) are both walkable bars.
+  _a11yBarTrace(g) {
+    const kind = g && g.trace && g.trace.kind;
+    return (kind === "bar" || kind === "column") && !!(g.trace.bar || g._cpuRect);
+  },
+
+  // Data-space focus point of one traversal row: the row's own x/y, or for a
+  // full-rectangle bar the middle of its value end — where a compact bar's
+  // x/y (band centre, tip) puts it.
+  _a11yFocusValue(g, row) {
+    const r = !(g._cpu && g._cpu.x && g._cpu.y) && g._cpuRect;
+    if (r) {
+      const at = (arr, meta) => this._decodeValue(arr, meta, row);
+      if (String(g.trace.style?.orientation || "vertical") === "horizontal") {
+        return [at(r.x1, r.x1Meta), (at(r.y0, r.y0Meta) + at(r.y1, r.y1Meta)) / 2];
+      }
+      return [(at(r.x0, r.x0Meta) + at(r.x1, r.x1Meta)) / 2, at(r.y1, r.y1Meta)];
+    }
+    return [
+      this._decodeValue(g._cpu.x, g._cpu.xMeta || g.xMeta, row),
+      this._decodeValue(g._cpu.y, g._cpu.yMeta || g.yMeta, row),
+    ];
+  },
+
+  // Per-mark identity shipped on the trace (interaction spec §11): the
+  // author's accessible name and link for the hit row, or null.
+  _markAriaLabel(hit) {
+    const values = this._markTrace(hit)?.aria_label;
+    const value = Array.isArray(values) ? values[hit.index] : null;
+    return typeof value === "string" && value ? value : null;
+  },
+
+  _markHref(hit) {
+    const values = this._markTrace(hit)?.href;
+    const value = Array.isArray(values) ? values[hit.index] : null;
+    return typeof value === "string" && isSafeHref(value) ? value : null;
+  },
+
+  _hasMarkLinks() {
+    return (this.gpuTraces || []).some((g) => Array.isArray(g.trace && g.trace.href)
+      || Array.isArray(g.drill && g.drill.trace && g.drill.trace.href));
+  },
+
+  // Link cursor over a mark with an href: a data attribute keyed by the
+  // defeatable canvas stylesheet, never an inline cursor.
+  _syncLinkCursor(hit) {
+    if (!this.canvas) return;
+    if (this._markHref(hit)) this.canvas.dataset.xyLink = "";
+    else delete this.canvas.dataset.xyLink;
+  },
+
+  // Open a mark's link: a new tab with no opener and no referrer by default
+  // (`href_target="_blank"`), or this page for `"_self"`. Ctrl/Cmd forces a
+  // new tab, as it does on an ordinary link. Runs without a kernel, so links
+  // work in standalone HTML.
+  _followHref(hit, e) {
+    const href = this._markHref(hit);
+    if (!href) return false;
+    const target = this._markTrace(hit).href_target === "_self" && !(e && (e.ctrlKey || e.metaKey))
+      ? "_self" : "_blank";
+    if (target === "_self") {
+      window.location.assign(href);
+    } else {
+      window.open(href, "_blank", "noopener,noreferrer");
+    }
+    return true;
   },
 
   // stageNav walks what is DRAWN: a funnel category filter narrows the group
@@ -496,6 +594,7 @@ Object.assign(ChartView.prototype, {
   // their complete accessibility universe regardless of paint-only filtering.
   _a11yGroupCount(g) {
     if (markOf(g.trace.kind).stageNav && g._visMap) return g._visMap.length;
+    if (!(g._cpu && g._cpu.x && g._cpu.y)) return g._cpuRect ? g.n : 0;
     return Math.min(g._cpu.x.length, g._cpu.y.length);
   },
 
@@ -511,13 +610,27 @@ Object.assign(ChartView.prototype, {
       return;
     }
     if (activate) {
-      if (!this._interactionFlag("click") || !this._hoverTarget) return;
-      e.preventDefault();
       const hit = this._hoverTarget;
+      if (!hit) return;
+      const clickOn = this._interactionFlag("click");
+      if (!clickOn && !this._markHref(hit)) return;
+      e.preventDefault();
+      if (!clickOn) {
+        this._followHref(hit, e);
+        return;
+      }
       const rect = this.canvas.getBoundingClientRect();
       const clientX = this._lastHoverXY?.clientX ?? rect.left;
       const clientY = this._lastHoverXY?.clientY ?? rect.top;
       const screen = { x: clientX - rect.left, y: clientY - rect.top };
+      // Keyboard focus keeps the exact data point traversal projected (its
+      // screen point is clamped to the canvas, so a row outside the view
+      // would read back wrong). Otherwise read the focus point through the
+      // mark's own axes, as the tooltip does, not the primary scale.
+      const focus = this._a11yFocusData;
+      const [x, y] = focus && focus.hit === hit
+        ? [focus.x, focus.y]
+        : this._dataFromCanvas(screen.x, screen.y, hit.g?.xAxis || "x", hit.g?.yAxis || "y");
       const modifiers = {
         shift: e.shiftKey === true,
         alt: e.altKey === true,
@@ -525,6 +638,8 @@ Object.assign(ChartView.prototype, {
         meta: e.metaKey === true,
       };
       const detail = {
+        x,
+        y,
         row: this._localRow ? this._localRow(hit) : null,
         trace: hit.trace,
         index: hit.index,
@@ -541,6 +656,7 @@ Object.assign(ChartView.prototype, {
         }
         this.comm.send(msg);
       }
+      this._followHref(hit, e);
       return;
     }
     if (e.key === "Escape") {
@@ -549,6 +665,7 @@ Object.assign(ChartView.prototype, {
       this._hideTooltip();
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._a11yKeyboardReadout = null;
       // Invalidate an exact-value reply already in flight so dismissal cannot
@@ -589,8 +706,7 @@ Object.assign(ChartView.prototype, {
     const hit = { trace: g.trace.id, index: row, g };
     // Use the encoded numeric coordinates for positioning; _localRow may have
     // already converted categorical coordinates into display strings.
-    const xValue = this._decodeValue(g._cpu.x, g._cpu.xMeta || g.xMeta, row);
-    const yValue = this._decodeValue(g._cpu.y, g._cpu.yMeta || g.yMeta, row);
+    const [xValue, yValue] = this._a11yFocusValue(g, row);
     const [chartX, chartY] = this._projectDataPoint(
       g.xAxis || "x",
       g.yAxis || "y",
@@ -611,6 +727,7 @@ Object.assign(ChartView.prototype, {
     this._hoverTarget = hit;
     this._lastHoverXY = { clientX, clientY };
     this._a11yKeyboardReadout = { flat, total };
+    this._a11yFocusData = { hit, x: xValue, y: yValue };
     this._showTooltip(hit, clientX, clientY);
     this._drawKeepPick();
   },
@@ -647,12 +764,19 @@ Object.assign(ChartView.prototype, {
       this._ignoreNextClick = false;
       return;
     }
-    if (!this._interactionFlag("click")) return;
+    // A mark link works with the click event switch off: `href=` alone makes
+    // the mark a link (interaction spec §11).
+    const clickOn = this._interactionFlag("click");
+    if (!clickOn && !this._hasMarkLinks()) return;
     const rect = this.canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const [x, y] = this._dataFromCanvas(cssX, cssY);
     const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    if (!clickOn) {
+      if (hit) this._followHref(hit, e);
+      return;
+    }
     const detail = {
       x,
       y,
@@ -681,6 +805,7 @@ Object.assign(ChartView.prototype, {
       }
       this.comm.send(msg);
     }
+    if (hit) this._followHref(hit, e);
   },
 
   _updateBand(band, e) {

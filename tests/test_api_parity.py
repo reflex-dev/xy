@@ -29,8 +29,26 @@ from xy.components import _MARK_APPLIERS
 # Props the composition layer owns that intentionally never reach the engine:
 # `data`/`key` are resolved into arrays before or after the engine call, and
 # class/axis/animation hooks configure declarative trace metadata rather than
-# changing the shared mark geometry implementation.
-COMPOSITION_ONLY = {"data", "class_name", "key", "animation", "x_axis", "y_axis"}
+# changing the shared mark geometry implementation. The per-row identity and
+# value-label props (interaction spec §11) are resolved against `data=` and
+# the emitted traces by `Chart.figure()`, after the engine call.
+COMPOSITION_ONLY = {
+    "data",
+    "class_name",
+    "key",
+    "animation",
+    "x_axis",
+    "y_axis",
+    "labels",
+    "label_position",
+    "label_min_share",
+    "label_color",
+    "label_size",
+    "href",
+    "href_target",
+    "aria_label",
+    "event_fields",
+}
 
 # factory name -> Figure method name (same-named today; the pairing is
 # explicit so a future rename must update the guard deliberately).

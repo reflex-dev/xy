@@ -327,7 +327,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
             val = float(t.grid.values[idx])
             if np.isfinite(val):
                 out["color_value"] = val
-        return out
+        return _with_row_identity(t, idx, out)
     if t.tooltip_rows is not None and idx < len(t.tooltip_rows):
         # Semantic rows replace the coordinate projection outright: for these
         # marks the x/y slots hold internal placement coordinates (a ribbon's
@@ -337,7 +337,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
         for key, value in t.tooltip_rows[idx].items():
             if key not in out:
                 out[key] = _json_scalar(value)
-        return out
+        return _with_row_identity(t, idx, out)
     out = {
         "trace": t.id,
         "index": idx,
@@ -356,6 +356,44 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
     sc = t.size_ch
     if sc and sc.mode == "continuous" and sc.values is not None:
         out["size_value"] = _json_scalar(float(sc.values[idx]))
+    return _with_row_identity(t, idx, out)
+
+
+def _pad_row_metadata(t: "Trace", rows: int) -> None:
+    """Keep per-row identity/text aligned with appended rows (§11).
+
+    `append` carries no links, names, keys or text for its new rows, so they
+    get none: `None` per row, which every consumer already reads as "unset".
+    Without the padding a rebuilt payload indexed past the metadata lists.
+    """
+    # Every list is owned by its trace (`_mark_rows` builds one per trace), so
+    # extending in place costs O(appended rows), not a copy of the history.
+    pad: list[Any] = [None] * rows
+    for values in (t.row_keys, t.hrefs, t.aria_labels):
+        if values is not None:
+            values.extend(pad)
+    for table in (t.row_text, t.event_fields):
+        for values in (table or {}).values():
+            values.extend(pad)
+
+
+def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:
+    """Attach the mark's identity to an exact row (interaction spec §11).
+
+    `series` names the trace (a stacked segment's series), `key` is the
+    author's `key=` value for this row, and `fields` holds the columns named
+    by `event_fields=`. All three are JSON-safe and absent when unset, so a
+    mark without them keeps its established pick shape.
+    """
+    if t.name is not None and "series" not in out:
+        out["series"] = t.name
+    if t.row_keys is not None and idx < len(t.row_keys) and "key" not in out:
+        out["key"] = t.row_keys[idx]
+    if t.event_fields:
+        out["fields"] = {
+            name: values[idx] if idx < len(values) else None
+            for name, values in t.event_fields.items()
+        }
     return out
 
 
@@ -1313,6 +1351,9 @@ def _drill_points(
         trace_update["channels"] = channels.ship_style_channels(
             t.style_channels, sel, writer.add_f32, writer.add_u8
         )
+    # Links, accessible names and tooltip text follow the drilled subset
+    # (interaction spec §11.6): the points ARE marks again.
+    fig._ship_row_text(trace_update, t, sel)
     return ({"traces": [trace_update]}, buffers)
 
 
@@ -1511,6 +1552,7 @@ def append_data(
         if tail is not None:
             channel = t.style_channels[name]
             channel.values = np.concatenate((channel.values, tail), axis=0)
+    _pad_row_metadata(t, len(ax))
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:

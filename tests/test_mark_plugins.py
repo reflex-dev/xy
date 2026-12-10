@@ -234,3 +234,12 @@ def test_declared_columns_reach_calc_as_canonical_f64(hilo) -> None:
         xy.unregister_mark("dtypes")
 
     assert all(dtype == np.float64 for dtype in seen["dtypes"].values())
+
+
+def test_a_plugin_option_named_href_is_not_built_in_row_metadata(hilo) -> None:
+    # The plugin may give `href` its own meaning; the built-in link pass must
+    # not resolve "/details" as a column (spec/api/interaction.md §11).
+    fig = xy.chart(
+        xy.mark("hilo", t=[0.0, 1.0], low=[1.0, 2.0], high=[3.0, 4.0], href="/details")
+    ).figure()
+    assert all(t.hrefs is None for t in fig.traces)

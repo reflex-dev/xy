@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ._mark_rows import DEFAULT_HREF_TARGET
 from .channels import ColorChannel, SizeChannel, StyleChannel
 from .columns import Column
 from .config import DIRECT_SOFT_CEILING, SCATTER_DENSITY_THRESHOLD
@@ -68,6 +69,18 @@ class Trace:
     # source/target/value and a node as node/value instead of exposing the six
     # internal placement coordinates in hover tooltips.
     tooltip_rows: Optional[list[dict[str, Any]]] = None
+    # Per-row mark identity and row metadata (spec/api/interaction.md §11),
+    # all indexed by canonical row. `row_keys` and `event_fields` are kernel
+    # only: they ride the exact pick (`key`, `fields`) and never cross the
+    # wire. `row_text`, `hrefs` and `aria_labels` are small text readouts the
+    # client needs without a kernel (standalone HTML), shipped as JSON string
+    # arrays on direct-tier traces only (§28/§29: strings, never numbers).
+    row_keys: Optional[list[Any]] = None
+    event_fields: Optional[dict[str, list[Any]]] = None
+    row_text: Optional[dict[str, list[Optional[str]]]] = None
+    hrefs: Optional[list[Optional[str]]] = None
+    href_target: str = DEFAULT_HREF_TARGET
+    aria_labels: Optional[list[Optional[str]]] = None
     # Direct, final-unit instance attributes (alpha override, opacity, widths,
     # symbols, corner radii).  Constants stay in ``style`` and cost no buffer.
     style_channels: dict[str, StyleChannel] = field(default_factory=dict)
@@ -159,7 +172,14 @@ class Trace:
             return self.force_density
         # Per-point channels keep direct draw until the hard ceiling; plain
         # scatter aggregates earlier (its whole win is not drawing 10M dots).
-        threshold = (
-            DIRECT_SOFT_CEILING if self.has_per_item_channels() else SCATTER_DENSITY_THRESHOLD
+        # Links, accessible names and text columns are per-mark too: a density
+        # grid has no marks to carry them, so they keep direct draw as long
+        # as per-point style channels do.
+        per_item = (
+            self.has_per_item_channels()
+            or self.hrefs is not None
+            or self.aria_labels is not None
+            or bool(self.row_text)
         )
+        threshold = DIRECT_SOFT_CEILING if per_item else SCATTER_DENSITY_THRESHOLD
         return self.n_points > threshold

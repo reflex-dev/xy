@@ -4657,6 +4657,7 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
         _css(dom_style.get("--chart-annotation-text"), "")
         or _css(dom_style.get("--chart-text"), "")
         or "#667085",
+        scales=(x_scales, y_scales),
     )
     marks.extend(annotation_marks)
     labels.extend(annotation_labels)
@@ -4897,6 +4898,27 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
     )
 
 
+def annotation_scales(
+    ann: dict[str, Any],
+    sx: Callable[[float], float],
+    sy: Callable[[float], float],
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]",
+) -> tuple[Callable[[float], float], Callable[[float], float]]:
+    """The pixel scales a text annotation projects through.
+
+    A mark-owned label (bar value labels) names its mark's `x_axis`/`y_axis`
+    so it lands on the bar it describes when that bar uses a secondary axis;
+    every other annotation keeps the primary pair. Mirrors the browser's
+    `_dataPxPoint(x, y, ann.x_axis, ann.y_axis)` in js/src/51_annotations.ts.
+    """
+    if scales is None or ann.get("kind") != "text":
+        return sx, sy
+    x_scales, y_scales = scales
+    return x_scales.get(str(ann.get("x_axis", "x")), sx), y_scales.get(
+        str(ann.get("y_axis", "y")), sy
+    )
+
+
 def annotation_label_placement(
     ann: dict[str, Any],
     style: dict[str, Any],
@@ -5050,6 +5072,7 @@ def _annotation_svg(
     height: float,
     polar: "Optional[_PolarProjection]" = None,
     default_text: str = "#667085",
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]" = None,
 ) -> tuple[list[str], list[str], list[str]]:
     marks: list[str] = []
     unclipped_marks: list[str] = []
@@ -5172,8 +5195,9 @@ def _annotation_svg(
                 )
                 marks.append(f'{shape} fill="{fill}" fill-opacity="{_num(opacity)}"{stroke_attr}/>')
         if ann.get("text"):
+            ax_x, ax_y = annotation_scales(ann, sx, sy, scales)
             tx, ty, label_anchor, vertical_align = annotation_label_placement(
-                ann, style, sx, sy, plot, width, height, polar
+                ann, style, ax_x, ax_y, plot, width, height, polar
             )
             if not (np.isfinite(tx) and np.isfinite(ty)):
                 continue

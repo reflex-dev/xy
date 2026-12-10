@@ -44,9 +44,10 @@ from typing import Any, Literal, Optional, TypeAlias, Union
 
 import numpy as np
 
-from . import _validate, channels, export, plugins, styles
+from . import _mark_rows, _validate, channels, export, plugins, styles
 from ._figure import Figure, Selection, structural_probe
 from ._typing import ArrayLike, ColorLike, Scalar, TableLike
+from .columns import _canonicalize
 from .dom import CHART_DOM_SLOTS, validate_dom_slots
 
 # Shared validators (single source of truth in `_validate`); these aliases keep
@@ -296,6 +297,10 @@ class Tooltip(Component):
     labels: dict[str, str] = field(default_factory=dict)
     # ``None`` means unset: the chart picks its kind's default (§7.3).
     mode: Optional[str] = None
+    # A last, muted line under the fields; same ``{field}`` template as title.
+    # Left out of Reflex plan digests while unset (`plan_omit_none`), so plans
+    # written before it existed keep their content address.
+    footer: Optional[str] = field(default=None, metadata={"plan_omit_none": True})
 
 
 @dataclass
@@ -600,6 +605,36 @@ def animation(
 # ---------------------------------------------------------------------------
 
 
+# Defaults of the per-row identity/label props (interaction spec §11). A mark
+# records them only when set, so marks that do not use them keep their
+# established props — and with them every Reflex plan digest — unchanged.
+_ROW_PROP_DEFAULTS: dict[str, Any] = {
+    "labels": None,
+    "label_position": "auto",
+    "label_min_share": 0.0,
+    "label_color": None,
+    "label_size": 11.0,
+    "href": None,
+    "href_target": _mark_rows.DEFAULT_HREF_TARGET,
+    "aria_label": None,
+    "event_fields": None,
+}
+
+
+def _set_props(**props: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, value in props.items():
+        default = _ROW_PROP_DEFAULTS[name]
+        if value is default or (
+            isinstance(value, (str, int, float))
+            and not isinstance(value, bool)
+            and value == default
+        ):
+            continue
+        out[name] = value
+    return out
+
+
 def scatter(
     x: Union[str, ArrayLike, None] = None,
     y: Union[str, ArrayLike, None] = None,
@@ -629,6 +664,10 @@ def scatter(
     animation: Animation | bool | None = None,
     x_axis: str = "x",
     y_axis: str = "y",
+    href: Union[str, ArrayLike, None] = None,
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
+    aria_label: Union[str, ArrayLike, None] = None,
+    event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
     """A scatter series with optional color, size, and density encodings.
 
@@ -659,9 +698,22 @@ def scatter(
         style: Mark style overrides.
         class_name: Adapter-only trace metadata; it does not style canvas geometry.
         key: Stable row identities, or a column name resolved from ``data``.
+            Returned as ``key`` in click/hover payloads.
         animation: Per-mark animation override; ``False`` disables animation.
         x_axis: Identifier of the x axis used by this mark.
         y_axis: Identifier of the y axis used by this mark.
+        href: Per-mark link: a column name or one URL per row (``None``
+            for no link). Clicking the mark, or pressing Enter/Space on it
+            during keyboard navigation, opens the URL — also in standalone
+            HTML. Only http(s), mailto, tel and relative URLs are accepted.
+        href_target: ``"_blank"`` (default) opens a new tab with
+            ``rel=noreferrer``; ``"_self"`` navigates the current page.
+        aria_label: Per-mark accessible name (column name or one string per
+            row) announced by keyboard navigation instead of the tooltip text.
+        event_fields: Extra ``data=`` columns returned under ``fields`` in
+            click/hover payloads (``on_click``/``on_hover`` and the Reflex
+            ``on_point_click``/``on_point_hover``), e.g. an id for a
+            drill-down. Resolved kernel-side; nothing extra is shipped.
     """
     return Mark(
         kind="scatter",
@@ -693,6 +745,12 @@ def scatter(
             "_legend_trace_size": _legend_trace_size,
             "x_axis": x_axis,
             "y_axis": y_axis,
+            **_set_props(
+                href=href,
+                href_target=href_target,
+                aria_label=aria_label,
+                event_fields=event_fields,
+            ),
         },
     )
 
@@ -1938,6 +1996,15 @@ def bar(
     animation: Animation | bool | None = None,
     x_axis: str = "x",
     y_axis: str = "y",
+    labels: Union[bool, str, ArrayLike, None] = None,
+    label_position: Literal["auto", "inside", "outside", "center"] = "auto",
+    label_min_share: float = 0.0,
+    label_color: Optional[str] = None,
+    label_size: float = 11.0,
+    href: Union[str, ArrayLike, None] = None,
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
+    aria_label: Union[str, ArrayLike, None] = None,
+    event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
     """A bar series supporting grouped, stacked, and normalized modes.
 
@@ -1966,9 +2033,38 @@ def bar(
         style: Mark style overrides.
         class_name: Adapter-only trace metadata; it does not style canvas geometry.
         key: Stable row identities, or a column name resolved from ``data``.
+            Returned as ``key`` in click/hover payloads; a stacked bar's
+            segments share their category's key and differ by ``series``.
         animation: Per-mark animation override; ``False`` disables animation.
         x_axis: Identifier of the x axis used by this mark.
         y_axis: Identifier of the y axis used by this mark.
+        labels: Value labels drawn on each bar. ``True`` labels the drawn
+            value; a number format string (``".0%"``, ``",.0f"``, ``"$,.1f"``
+            — the tooltip ``format=`` grammar) formats it; any other string
+            names a ``data=`` column, and a sequence supplies the text (one
+            per bar, or one sequence per series). Rendered live and in
+            SVG/PNG exports.
+        label_position: ``"outside"`` (past the bar end), ``"inside"`` (inside
+            the end), ``"center"``, or ``"auto"`` — center for stacked and
+            normalized multi-series bars, outside otherwise.
+        label_min_share: Hide a label when its bar is less than this fraction
+            of its category's total across the mark's series (e.g. ``0.1``
+            labels only stacked segments of at least 10%).
+        label_color: Label color; inside labels default to a color that
+            contrasts with the bar fill.
+        label_size: Label font size in pixels.
+        href: Per-mark link: a column name or one URL per row (``None``
+            for no link). Clicking the mark, or pressing Enter/Space on it
+            during keyboard navigation, opens the URL — also in standalone
+            HTML. Only http(s), mailto, tel and relative URLs are accepted.
+        href_target: ``"_blank"`` (default) opens a new tab with
+            ``rel=noreferrer``; ``"_self"`` navigates the current page.
+        aria_label: Per-mark accessible name (column name or one string per
+            row) announced by keyboard navigation instead of the tooltip text.
+        event_fields: Extra ``data=`` columns returned under ``fields`` in
+            click/hover payloads (``on_click``/``on_hover`` and the Reflex
+            ``on_point_click``/``on_point_hover``), e.g. an id for a
+            drill-down. Resolved kernel-side; nothing extra is shipped.
     """
     return Mark(
         kind="bar",
@@ -1997,6 +2093,17 @@ def bar(
             "fill": fill,
             "x_axis": x_axis,
             "y_axis": y_axis,
+            **_set_props(
+                labels=labels,
+                label_position=label_position,
+                label_min_share=label_min_share,
+                label_color=label_color,
+                label_size=label_size,
+                href=href,
+                href_target=href_target,
+                aria_label=aria_label,
+                event_fields=event_fields,
+            ),
         },
     )
 
@@ -2026,6 +2133,15 @@ def column(
     animation: Animation | bool | None = None,
     x_axis: str = "x",
     y_axis: str = "y",
+    labels: Union[bool, str, ArrayLike, None] = None,
+    label_position: Literal["auto", "inside", "outside", "center"] = "auto",
+    label_min_share: float = 0.0,
+    label_color: Optional[str] = None,
+    label_size: float = 11.0,
+    href: Union[str, ArrayLike, None] = None,
+    href_target: Literal["_blank", "_self"] = _mark_rows.DEFAULT_HREF_TARGET,
+    aria_label: Union[str, ArrayLike, None] = None,
+    event_fields: Optional[Sequence[str]] = None,
 ) -> Mark:
     """Create a vertical column series using the shared bar renderer.
 
@@ -2053,9 +2169,38 @@ def column(
         style: Mark style overrides.
         class_name: Adapter-only trace metadata; it does not style canvas geometry.
         key: Stable row identities, or a column name resolved from ``data``.
+            Returned as ``key`` in click/hover payloads; a stacked bar's
+            segments share their category's key and differ by ``series``.
         animation: Per-mark animation override; ``False`` disables animation.
         x_axis: Identifier of the x axis used by this mark.
         y_axis: Identifier of the y axis used by this mark.
+        labels: Value labels drawn on each bar. ``True`` labels the drawn
+            value; a number format string (``".0%"``, ``",.0f"``, ``"$,.1f"``
+            — the tooltip ``format=`` grammar) formats it; any other string
+            names a ``data=`` column, and a sequence supplies the text (one
+            per bar, or one sequence per series). Rendered live and in
+            SVG/PNG exports.
+        label_position: ``"outside"`` (past the bar end), ``"inside"`` (inside
+            the end), ``"center"``, or ``"auto"`` — center for stacked and
+            normalized multi-series bars, outside otherwise.
+        label_min_share: Hide a label when its bar is less than this fraction
+            of its category's total across the mark's series (e.g. ``0.1``
+            labels only stacked segments of at least 10%).
+        label_color: Label color; inside labels default to a color that
+            contrasts with the bar fill.
+        label_size: Label font size in pixels.
+        href: Per-mark link: a column name or one URL per row (``None``
+            for no link). Clicking the mark, or pressing Enter/Space on it
+            during keyboard navigation, opens the URL — also in standalone
+            HTML. Only http(s), mailto, tel and relative URLs are accepted.
+        href_target: ``"_blank"`` (default) opens a new tab with
+            ``rel=noreferrer``; ``"_self"`` navigates the current page.
+        aria_label: Per-mark accessible name (column name or one string per
+            row) announced by keyboard navigation instead of the tooltip text.
+        event_fields: Extra ``data=`` columns returned under ``fields`` in
+            click/hover payloads (``on_click``/``on_hover`` and the Reflex
+            ``on_point_click``/``on_point_hover``), e.g. an id for a
+            drill-down. Resolved kernel-side; nothing extra is shipped.
     """
     return Mark(
         kind="column",
@@ -2083,6 +2228,17 @@ def column(
             "fill": fill,
             "x_axis": x_axis,
             "y_axis": y_axis,
+            **_set_props(
+                labels=labels,
+                label_position=label_position,
+                label_min_share=label_min_share,
+                label_color=label_color,
+                label_size=label_size,
+                href=href,
+                href_target=href_target,
+                aria_label=aria_label,
+                event_fields=event_fields,
+            ),
         },
     )
 
@@ -3196,6 +3352,7 @@ def tooltip(
     mode: Optional[str] = None,
     class_name: Optional[str] = None,
     style: Optional[dict[str, StyleValue]] = None,
+    footer: Optional[str] = None,
 ) -> Tooltip:
     """Configure chart tooltip chrome.
 
@@ -3203,8 +3360,12 @@ def tooltip(
         *children: Optional opaque replacement content.
         show: Whether to display tooltips.
         render: Opaque renderer supplied by an adapter.
-        fields: Data fields shown in each tooltip.
-        title: Optional tooltip title.
+        fields: Data fields shown in each tooltip. Any column of a mark's
+            ``data=`` may be named, not only the columns bound to x/y/color/
+            size: unbound columns ship as text for that mark's rows and are
+            inserted as text, never as HTML.
+        title: Optional tooltip title. ``{field}`` placeholders resolve the
+            same fields as ``fields``.
         format: Per-field value formats.
         labels: Display labels keyed by source field. Without ``fields``, they
             rename the matching default x/y/color/size rows. Formatting and
@@ -3221,6 +3382,9 @@ def tooltip(
             chart uses ``"nearest"``. An explicit mode always wins.
         class_name: DOM class name applied to the tooltip.
         style: Tooltip style overrides.
+        footer: Optional last line, styled by the ``tooltip_footer`` slot. Takes
+            the same ``{field}`` placeholders as ``title`` (e.g. a hint such as
+            ``"Click to open {name}"``).
     """
     show, render = _chrome_render_args(children, show, render, "tooltip")
     return Tooltip(
@@ -3233,6 +3397,7 @@ def tooltip(
         class_name=_optional_string(class_name, "tooltip class_name"),
         style=_style_dict(style, "tooltip style"),
         render=render,
+        footer=_optional_string(footer, "tooltip footer"),
     )
 
 
@@ -3982,6 +4147,12 @@ class Chart(Component):
         )
         tooltip_aliases: dict[str, str] = {}
         tooltip_sources: dict[str, list[dict[str, Any]]] = {}
+        tooltip_columns, tooltip_formats = _tooltip_text_columns(tooltips[-1] if tooltips else None)
+        if tooltip_columns:
+            # A column some layer plots already reaches the tooltip through
+            # that layer's own hover; only columns no mark plots ship as text.
+            plotted = set().union(*(_mark_bound_columns(m) for m in marks))
+            tooltip_columns = [name for name in tooltip_columns if name not in plotted]
         colorbar_candidates: list[dict[str, Any]] = []
         for m in marks:
             data = m.data if m.data is not None else self.data
@@ -4007,6 +4178,7 @@ class Chart(Component):
                 new_traces,
                 fig.animation_options,
             )
+            _apply_mark_row_metadata(fig, m, data, new_traces, tooltip_columns, tooltip_formats)
             if m.class_name is not None:
                 class_name = _optional_string(m.class_name, f"{m.kind} class_name")
                 for trace in new_traces:
@@ -4104,6 +4276,7 @@ class Chart(Component):
                 mode=_default_tooltip_mode(self.kind, node, self.coords),
                 class_name=node.class_name,
                 style=node.style,
+                footer=node.footer,
             )
             _apply_chrome_node(fig, "tooltip", node.class_name, node.style)
             fig.show_tooltip = node.show
@@ -4850,21 +5023,28 @@ def _original_mark_positions(
         return None
     if arr.ndim != 1 or len(arr) != expected:
         return None
-    if np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.datetime64):
+    # Decide category vs. value exactly as `_resolve_axis_values` does (an
+    # object array of numbers is categorical there), then sort on what the
+    # geometry sorts: category positions, or `_canonicalize`'s canonical f64
+    # (datetime64 and Python datetimes alike become millisecond floats, NaT
+    # becomes NaN and sorts last).
+    categorical = arr.dtype.kind not in "fiu" and (
+        Figure._is_category_like(arr) and not _is_datetime_like(arr)
+    )
+    if not categorical:
         try:
-            return (
-                arr.astype("datetime64[ns]").astype(np.int64)
-                if np.issubdtype(arr.dtype, np.datetime64)
-                else arr.astype(np.float64)
-            )
+            values, _kind, _copies = _canonicalize(raw)
+            return values
         except (TypeError, ValueError):
             return None
+    # Category positions exactly as the geometry computed them: the same
+    # label normalization (object values become their string labels) against
+    # a copy of the axis's committed order, so nothing is provisioned here.
     axis_id = str(mark.props.get("x_axis", "x"))
-    categories = fig._axis_categories.get(axis_id, [])
-    lookup = {value: i for i, value in enumerate(categories)}
     try:
-        return np.asarray([lookup[value] for value in arr], dtype=np.float64)
-    except (KeyError, TypeError):
+        labels = fig._category_axis_labels(arr, "x")
+        return fig._category_positions(labels, list(fig._axis_categories.get(axis_id, [])))
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -4920,10 +5100,19 @@ def _apply_mark_transition_metadata(
             )
         expected = int(traces[0].n_points)
         keys = _encode_transition_keys(raw, expected, f"{mark.kind} key")
-        if key_matching and mark.kind in {"line", "area", "error_band"}:
+        # Line-like marks sort their rows by x at ingest, so canonical row i is
+        # not input row i: reorder the identities the same way.
+        order: np.ndarray | None = None
+        # Polar line-likes keep the authored track order (marks.line skips the
+        # sort under polar), so their keys must not be permuted either.
+        if mark.kind in {"line", "area", "error_band"} and fig.coords != "polar":
             positions = _original_mark_positions(fig, mark, data, expected)
             if positions is not None:
-                keys = keys[np.argsort(positions, kind="stable")]
+                order = np.argsort(positions, kind="stable")
+        if key_matching and order is not None:
+            keys = keys[order]
+        # The author's own values ride exact picks as `key` (interaction §11).
+        _mark_rows.attach_row_keys(traces, raw, order)
     for trace in traces:
         # Ship the resolved policy, not the raw override: the client spreads
         # this over the chart-level spec, and a sparse dict there would silently
@@ -4939,6 +5128,207 @@ def _apply_mark_transition_metadata(
                 )
             if key_matching:
                 trace.transition_keys = keys
+
+
+_TOOLTIP_PLACEHOLDER = re.compile(r"\{([^}]+)\}")
+# Names a tooltip resolves without a data column: channels and the series name.
+_TOOLTIP_RESERVED_FIELDS = frozenset(
+    {"x", "y", "color", "size", "color_value", "color_category", "size_value", "name"}
+)
+# Row bookkeeping the client keys every hovered row by, and the mark identity
+# an exact pick attaches (`series`, `key`, `fields`, interaction spec §11); a
+# data column with one of these names cannot ship as tooltip text without
+# its readout changing once the kernel's row replaces the local one.
+_TOOLTIP_ROW_KEYS = frozenset({"trace", "index", "series", "key", "fields"})
+# Marks whose direct-tier emitters ship `row_text` (interaction spec §11.5).
+# Line-likes sort and decimate their rows, so text could not stay aligned.
+_ROW_TEXT_KINDS = frozenset({"scatter", "bar", "column"})
+
+
+def _tooltip_text_columns(node: Optional[Tooltip]) -> tuple[list[str], dict[str, str]]:
+    """Fields a tooltip names (``fields``, ``{…}`` in title/footer), in order."""
+    if node is None:
+        return [], {}
+    names: list[str] = []
+    for name in node.fields or []:
+        if isinstance(name, str):
+            names.append(name)
+    for template in (node.title, node.footer):
+        if isinstance(template, str):
+            names.extend(_TOOLTIP_PLACEHOLDER.findall(template))
+    seen: set[str] = set()
+    ordered = [
+        n for n in names if n not in _TOOLTIP_RESERVED_FIELDS and not (n in seen or seen.add(n))
+    ]
+    formats = {k: v for k, v in (node.format or {}).items() if isinstance(v, str)}
+    return ordered, formats
+
+
+def _mark_bound_columns(mark: Mark) -> set[str]:
+    """Column names whose values reach this mark's tooltip through a channel.
+
+    Mirrors `_merge_tooltip_sources`: a literal CSS color is not a column, and
+    only a heatmap's `z` is a tooltip source.
+    """
+    bound = {value for value in (mark.x, mark.y) if isinstance(value, str)}
+    color = mark.props.get("color")
+    if isinstance(color, str) and not _looks_like_css(color):
+        bound.add(color)
+    if isinstance(mark.props.get("size"), str):
+        bound.add(mark.props["size"])
+    if mark.kind == "heatmap" and isinstance(mark.props.get("z"), str):
+        bound.add(mark.props["z"])
+    return bound
+
+
+def _data_column(data: Any, name: str, *, optional: bool = False) -> Any:
+    """`data[name]`, or None when `data` has no such column.
+
+    `optional=True` marks a lookup the chart can do without (tooltip text): a
+    table that tracks the columns a chart requires (the Reflex plan probe)
+    exposes `optional_column(name)`, so the lookup is not recorded as one.
+    """
+    if data is None:
+        return None
+    probe = getattr(data, "optional_column", None) if optional else None
+    if callable(probe):
+        return probe(name)
+    try:
+        return data[name]
+    except (KeyError, TypeError, IndexError, ValueError):
+        return None
+
+
+def _apply_mark_row_metadata(
+    fig: Figure,
+    mark: Mark,
+    data: Any,
+    traces: list[Any],
+    tooltip_columns: list[str],
+    tooltip_formats: dict[str, str],
+) -> None:
+    """Links, accessible names, event fields, tooltip text and bar labels.
+
+    spec/api/interaction.md §11. Runs once per mark, after the mark emitted
+    its traces, so every value is checked against the rows actually drawn.
+    """
+    # Plugin marks own their options: a plugin's `href="/details"` is its own
+    # setting, not a column of built-in row metadata.
+    if not traces or mark.kind not in _MARK_APPLIERS:
+        return
+    props = mark.props
+    kind = mark.kind
+
+    def rows(prop: str) -> Any:
+        value = props.get(prop)
+        return _resolve(data, value, context=f"{kind}.{prop}") if isinstance(value, str) else value
+
+    if props.get("href") is not None:
+        target = _mark_rows.href_target(
+            props.get("href_target", _mark_rows.DEFAULT_HREF_TARGET), f"{kind} href_target"
+        )
+        _mark_rows.attach_text_rows(traces, rows("href"), f"{kind} href", attr="hrefs", href=True)
+        for trace in traces:
+            trace.href_target = target
+    if props.get("aria_label") is not None:
+        _mark_rows.attach_text_rows(
+            traces, rows("aria_label"), f"{kind} aria_label", attr="aria_labels"
+        )
+    event_fields = props.get("event_fields")
+    if event_fields is not None:
+        if isinstance(event_fields, str):
+            raise ValueError(f"{kind} event_fields must be a list of column names, not a string")
+        names = _string_list(list(event_fields), f"{kind} event_fields") or []
+        columns = {name: _resolve(data, name, context=f"{kind}.event_fields") for name in names}
+        _mark_rows.attach_event_fields(traces, columns, f"{kind} event_fields")
+    if tooltip_columns and kind in _ROW_TEXT_KINDS:
+        for name in tooltip_columns:
+            if name in _TOOLTIP_ROW_KEYS:
+                continue
+            raw = _data_column(data, name, optional=True)
+            if raw is None:
+                continue
+            _mark_rows.attach_tooltip_text(traces, name, raw, tooltip_formats.get(name))
+    labels = props.get("labels")
+    if kind in {"bar", "column"} and labels is not None and labels is not False:
+        _apply_bar_labels(fig, mark, data, traces)
+
+
+def _apply_bar_labels(fig: Figure, mark: Mark, data: Any, traces: list[Any]) -> None:
+    props = mark.props
+    kind = mark.kind
+    if fig.coords == "polar":
+        raise ValueError(
+            f"{kind} labels are not supported with coords='polar'; label wedges "
+            "with xy.text annotations instead"
+        )
+    mode = props.get("mode", "grouped")
+    position = _mark_rows.resolve_bar_label_position(
+        props.get("label_position", "auto"), mode, len(traces)
+    )
+    min_share = props.get("label_min_share", 0.0)
+    if (
+        isinstance(min_share, bool)
+        or not isinstance(min_share, (int, float))
+        or not 0.0 <= float(min_share) <= 1.0
+    ):
+        raise ValueError(f"{kind} label_min_share must be a number between 0 and 1")
+    size = props.get("label_size", 11.0)
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or not size > 0:
+        raise ValueError(f"{kind} label_size must be a positive number")
+    color = fig._optional_css_color(props.get("label_color"), f"{kind} label_color")
+    spec = props["labels"]
+    n_items = traces[0].n_points
+    number_format: Optional[str] = None
+    raw_texts: Optional[list[list[Any]]] = None
+    if spec is True:
+        number_format = ".0%" if mode == "normalized" else None
+    elif isinstance(spec, str):
+        # A number format wins over a column of the same name: checking the
+        # data first would make a Reflex plan probe record ".0%" as a
+        # required column and fail every later bind.
+        column = None if _mark_rows.is_number_spec(spec) else _data_column(data, spec)
+        if column is not None:
+            raw_texts = _mark_rows.per_series_rows(column, len(traces), n_items, f"{kind} labels")
+        elif _mark_rows.is_number_spec(spec):
+            number_format = spec
+        else:
+            raise ValueError(
+                f"{kind} labels {spec!r} is neither a column of data nor a number format "
+                "such as '.0%', ',.0f' or '$,.1f'"
+            )
+    elif isinstance(spec, (bool, int, float)):
+        raise ValueError(f"{kind} labels must be True, a format, a column name, or a sequence")
+    else:
+        raw_texts = _mark_rows.per_series_rows(spec, len(traces), n_items, f"{kind} labels")
+    texts: list[list[Optional[str]]] = []
+    if raw_texts is None:
+        for trace in traces:
+            _pos, base, tip = _mark_rows.bar_geometry(trace)
+            texts.append(
+                [
+                    _mark_rows.number_text(float(v), number_format) if np.isfinite(v) else None
+                    for v in tip - base
+                ]
+            )
+    else:
+        texts = [[_mark_rows.cell_text(v) for v in row] for row in raw_texts]
+    _mark_rows.add_bar_labels(
+        fig,
+        traces,
+        texts,
+        position=position,
+        min_share=float(min_share),
+        color=color,
+        size=float(size),
+    )
+    if position == "outside":
+        horizontal = props.get("orientation", "vertical") == "horizontal"
+        axis_id = traces[0].x_axis if horizontal else traces[0].y_axis
+        opts = fig.axis_options.setdefault(axis_id, {})
+        if opts.get("margin") is None and opts.get("domain") is None:
+            # Room for the labels past the longest bar (§28: recorded default).
+            opts["margin"] = _mark_rows.BAR_LABEL_OUTSIDE_MARGIN
 
 
 def _continuous_color_label(mark: Mark) -> Optional[str]:
@@ -5304,6 +5694,8 @@ def _tooltip_spec(
         spec["fields"] = list(node.fields)
     if node.title is not None:
         spec["title"] = node.title
+    if node.footer is not None:
+        spec["footer"] = node.footer
     if node.format:
         spec["format"] = dict(node.format)
     if node.labels:
@@ -5334,8 +5726,13 @@ def _add_tooltip_source(
 def _mark_xy_channels(mark: Mark) -> tuple[str, str]:
     """Tooltip channels for Mark.x/Mark.y. The stairs factory stores values in
     Mark.x and edges in Mark.y, but the rendered channels are swapped (edges
-    become x positions, values become y heights)."""
-    return ("y", "x") if mark.kind == "stairs" else ("x", "y")
+    become x positions, values become y heights). A horizontal bar is swapped
+    the same way: Mark.x holds the categories, drawn — and picked — on y."""
+    if mark.kind == "stairs":
+        return ("y", "x")
+    if mark.kind in {"bar", "column"} and mark.props.get("orientation") == "horizontal":
+        return ("y", "x")
+    return ("x", "y")
 
 
 def _merge_tooltip_sources(
@@ -5394,7 +5791,20 @@ def _strict_bool(value: Any, label: str) -> bool:
 
 # Mark props that carry per-row data channels (besides Mark.x/Mark.y); facet
 # splitting must not let a raw length-n array slip whole into every panel.
-_FACET_CHANNEL_PROPS = ("color", "size", "upper", "yerr", "xerr", "base", "z", "x", "group")
+_FACET_CHANNEL_PROPS = (
+    "color",
+    "size",
+    "upper",
+    "yerr",
+    "xerr",
+    "base",
+    "z",
+    "x",
+    "group",
+    "labels",
+    "href",
+    "aria_label",
+)
 
 
 def _facet_check_mark_channels(mark: Mark, n: int) -> None:
