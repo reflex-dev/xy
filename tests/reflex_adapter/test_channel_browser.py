@@ -481,7 +481,9 @@ def test_unmounted_charts_leave_the_view_registry(
     assert not unauthorized_state_access, unauthorized_state_access
 
 
-def test_point_hover_is_the_bands_primary_row(chart_app: AppHarness):
+def test_point_hover_is_the_bands_primary_row(
+    chart_app: AppHarness, unauthorized_state_access: list[str], session_mode: str
+):
     """One `on_point_hover` per band, with its primary row, not each series' pick reply.
 
     The band sends one pick per series and the kernel answers each over the
@@ -491,6 +493,8 @@ def test_point_hover_is_the_bands_primary_row(chart_app: AppHarness):
 
     Args:
         chart_app: The running harness.
+        unauthorized_state_access: What the backend logged as such.
+        session_mode: The session token mode the backend runs under.
     """
     assert chart_app.frontend_url is not None
     with sync_playwright() as playwright:
@@ -525,3 +529,4 @@ def test_point_hover_is_the_bands_primary_row(chart_app: AppHarness):
             "datum": {"y_kind": "float"},
         }
     ], hovered
+    assert not unauthorized_state_access, unauthorized_state_access
