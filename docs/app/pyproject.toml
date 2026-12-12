@@ -12,10 +12,10 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "pillow>=13.0.0",
-    "reflex @ git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea",
-    "reflex-components-internal @ git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#subdirectory=packages/reflex-components-internal",
-    "reflex-docgen @ git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#subdirectory=packages/reflex-docgen",
-    "reflex-site-shared @ git+https://github.com/benedikt-bartscher/reflex.git@d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#subdirectory=packages/reflex-site-shared",
+    "reflex @ git+https://github.com/benedikt-bartscher/reflex.git@521f5add44353016ba639ebb11e26b8548cb3e16",
+    "reflex-components-internal @ git+https://github.com/benedikt-bartscher/reflex.git@521f5add44353016ba639ebb11e26b8548cb3e16#subdirectory=packages/reflex-components-internal",
+    "reflex-docgen @ git+https://github.com/benedikt-bartscher/reflex.git@521f5add44353016ba639ebb11e26b8548cb3e16#subdirectory=packages/reflex-docgen",
+    "reflex-site-shared @ git+https://github.com/benedikt-bartscher/reflex.git@521f5add44353016ba639ebb11e26b8548cb3e16#subdirectory=packages/reflex-site-shared",
     "xy[reflex]",
 ]
 

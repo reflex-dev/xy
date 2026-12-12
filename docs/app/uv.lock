@@ -1072,8 +1072,8 @@ wheels = [
 
 [[package]]
 name = "reflex"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.12.1.dev167+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "click" },
     { name = "granian", extra = ["reload"] },
@@ -1103,8 +1103,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-base"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-base&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-base&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "packaging" },
     { name = "platformdirs" },
@@ -1115,8 +1115,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-build-sdk"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-build-sdk&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-build-sdk&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 
 [package.optional-dependencies]
 httpx2 = [
@@ -1125,8 +1125,8 @@ httpx2 = [
 
 [[package]]
 name = "reflex-components-code"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-code&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-code&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1136,8 +1136,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-core"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-core&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-core&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "python-multipart" },
     { name = "reflex-base" },
@@ -1149,8 +1149,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-dataeditor"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-dataeditor&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-dataeditor&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1158,32 +1158,32 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-gridjs"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-gridjs&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-gridjs&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
 ]
 
 [[package]]
 name = "reflex-components-internal"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-internal&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-internal&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex" },
 ]
 
 [[package]]
 name = "reflex-components-lucide"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-lucide&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-lucide&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
 ]
 
 [[package]]
 name = "reflex-components-markdown"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-markdown&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-markdown&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-code" },
@@ -1193,16 +1193,16 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-moment"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-moment&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-moment&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
 ]
 
 [[package]]
 name = "reflex-components-plotly"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-plotly&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-plotly&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1210,8 +1210,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-radix"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-radix&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-radix&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1220,8 +1220,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-react-player"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-react-player&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-react-player&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1229,8 +1229,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-recharts"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-recharts&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-recharts&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-core" },
@@ -1238,8 +1238,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-components-sonner"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-sonner&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-sonner&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "reflex-base" },
     { name = "reflex-components-lucide" },
@@ -1247,8 +1247,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-docgen"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-docgen&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-docgen&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "griffelib" },
     { name = "mistletoe" },
@@ -1259,8 +1259,8 @@ dependencies = [
 
 [[package]]
 name = "reflex-hosting-cli"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-hosting-cli&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-hosting-cli&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "click" },
     { name = "httpx2" },
@@ -1272,13 +1272,13 @@ dependencies = [
 
 [[package]]
 name = "reflex-integrations-docs"
-version = "0.0.1.dev4189+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Fintegrations-docs&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.1.dev4293+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Fintegrations-docs&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 
 [[package]]
 name = "reflex-site-shared"
-version = "0.0.4.dev942+d9cb00be"
-source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-site-shared&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea#d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" }
+version = "0.0.4.dev1046+521f5add"
+source = { git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-site-shared&rev=521f5add44353016ba639ebb11e26b8548cb3e16#521f5add44353016ba639ebb11e26b8548cb3e16" }
 dependencies = [
     { name = "email-validator" },
     { name = "httpx2" },
@@ -1603,7 +1603,7 @@ requires-dist = [
     { name = "anywidget", specifier = ">=0.9" },
     { name = "matplotlib", marker = "extra == 'matplotlib'", specifier = ">=3.11,<3.12" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "reflex", marker = "extra == 'reflex'", git = "https://github.com/benedikt-bartscher/reflex.git?rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" },
+    { name = "reflex", marker = "extra == 'reflex'", git = "https://github.com/benedikt-bartscher/reflex.git?rev=521f5add44353016ba639ebb11e26b8548cb3e16" },
 ]
 provides-extras = ["matplotlib", "reflex"]
 
@@ -1653,10 +1653,10 @@ dev = [
 requires-dist = [
     { name = "numpy" },
     { name = "pillow", specifier = ">=13.0.0" },
-    { name = "reflex", git = "https://github.com/benedikt-bartscher/reflex.git?rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" },
-    { name = "reflex-components-internal", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-internal&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" },
-    { name = "reflex-docgen", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-docgen&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" },
-    { name = "reflex-site-shared", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-site-shared&rev=d9cb00bea0627a6e7ed6e9dc48a755e0f718d9ea" },
+    { name = "reflex", git = "https://github.com/benedikt-bartscher/reflex.git?rev=521f5add44353016ba639ebb11e26b8548cb3e16" },
+    { name = "reflex-components-internal", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-components-internal&rev=521f5add44353016ba639ebb11e26b8548cb3e16" },
+    { name = "reflex-docgen", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-docgen&rev=521f5add44353016ba639ebb11e26b8548cb3e16" },
+    { name = "reflex-site-shared", git = "https://github.com/benedikt-bartscher/reflex.git?subdirectory=packages%2Freflex-site-shared&rev=521f5add44353016ba639ebb11e26b8548cb3e16" },
     { name = "xy", extras = ["reflex"], editable = "../../" },
 ]
 
