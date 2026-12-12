@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import reflex as rx
-from reflex_site_shared.components.blocks.demo import _reflex_build_action
 
 from xy_docs.code import doccode
 
@@ -21,9 +20,8 @@ _EXAMPLE_TAB_LIST_CLASS = "xy-example-tab-list relative doc-demo-tab-list ml-aut
 
 
 def _example_demo_header(*triggers: rx.Component) -> rx.Component:
-    """Place the Build action and compact pill tabs above the preview card."""
+    """Place the compact pill tabs above the preview card."""
     return rx.el.div(
-        _reflex_build_action(),
         rx.tabs.list(*triggers, class_name=_EXAMPLE_TAB_LIST_CLASS),
         class_name=(
             "docs-demo-header flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap"

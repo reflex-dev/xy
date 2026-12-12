@@ -51,9 +51,17 @@ config = rx.Config(
 )
 ~~~
 
-The plugin attaches XY's binary data plane to the Reflex app's existing
-Socket.IO server. It does not add another HTTP service or websocket endpoint to
-deploy.
+The plugin attaches XY's binary data plane to the Reflex app's existing event
+websocket as a Reflex channel (`/_xy`). It does not add another HTTP service or
+websocket endpoint to deploy.
+
+The plugin needs the app on Reflex's default `transport="websocket"`, the only
+transport that carries channels. On `transport="socketio"` or
+`transport="polling"`, Reflex does not serve the channel: it logs a warning at
+startup that names the fix, and every live chart (a `figure=` var or handle, or
+`data=` bound to a state var) stays empty. Fixed data, a Chart passed directly
+or concrete columns passed as `data=`, compiles to static assets and never
+opens the channel.
 
 ## Fixed Data
 

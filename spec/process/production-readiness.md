@@ -106,7 +106,7 @@ The runtime selection runs four independent blocking jobs:
 Runtime job and step mappings reject `continue-on-error` structurally, including
 quoted and escaped key spellings.
 Step conditions are structurally forbidden except the exact pyplot-selection
-condition on its focused gate and `always()` on regression-report upload.
+condition on its focused gate and `always()` on regression-report and browser-evidence uploads.
 These jobs never depend on one another. Python, browser and regression jobs each
 restore the same native/client artifacts and run in parallel once the wheel is
 ready. Python tests retain their real-browser coverage rather than deferring it
@@ -975,8 +975,11 @@ Before merging a release pull request:
   the documented native-core error. Wheel
   `METADATA` must keep `Name: xy`, `Requires-Python: >=3.11`,
   `anywidget>=0.9`, and `numpy>=1.24` as base requirements, plus
-  `matplotlib>=3.11,<3.12` and `reflex>=0.9.6` guarded by their respective
-  `matplotlib` and `reflex` extras. The wheel
+  `matplotlib>=3.11,<3.12` and the Reflex requirement guarded by their
+  respective `matplotlib` and `reflex` extras. The Reflex requirement is
+  `reflex>=<floor>` once Reflex releases channels; until then it is a direct
+  reference to one full commit of reflex-dev/reflex#6932, which no release can
+  upload (`spec/design/reflex-integration.md`, Status). The wheel
   must contain `reflex_xy` and `XYChart.jsx`, and `RECORD` must list every
   archive file exactly once with matching `sha256` and size fields. Wheels
   and the sdist remain distribution/build-input-only: docs, tests, benchmarks,
@@ -1061,3 +1064,8 @@ Keep pushing these in low-conflict increments:
   behavior when the native core is unavailable.
 - Move advisory type checking to a hard gate once the checker and codebase agree
   on the dynamic `ctypes` and callback surfaces.
+
+The Reflex channel browser test uses the pinned Python Playwright bindings
+and installs their Chromium revision separately from the Node browser cache.
+The Python lane exports `XY_BROWSER_EVIDENCE` and always uploads its screenshot
+evidence; regression reports remain in the independent regression lane.

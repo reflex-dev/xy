@@ -519,10 +519,10 @@ Wire: `tooltip.mode`, shipped only when not `"nearest"`.
   per band, the primary one. It
   used to raise it from every `pick_result` frame, which under a band left
   the handler with whichever series answered last
-  (`tests/reflex_socket_connection.cjs`). Its throttle
-  (reflex-integration.md, hover events) is not per band: it fires at most
-  once per 120 ms, the latest band replacing any pending row, so a band the
-  pointer crosses inside that window is skipped.
+  (`tests/reflex_adapter/test_channel_browser.py::test_point_hover_is_the_bands_primary_row`).
+  Its throttle (reflex-integration.md, hover events) is not per band: it
+  fires at most once per 120 ms, the latest band replacing any pending row,
+  so a band the pointer crosses inside that window is skipped.
 - `xy.tooltip(show=False, mode="x")` keeps the hover contract — `xy:hover`
   with `points[]`, the kernel picks, the active dots — and drops only the
   tooltip element and the cursor line, as nearest mode drops only the
