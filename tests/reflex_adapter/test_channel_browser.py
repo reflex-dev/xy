@@ -4,8 +4,9 @@ The rest of the adapter suite drives the data plane from Python. This one
 proves the things that only a browser can: the wrapper opens no connection of
 its own, the app's single websocket carries the chart's binary columns, the
 WebGL view paints from them, a state-backed chart loads under the client token
-Reflex mints for the tab's browser session, and React unmounting a chart drops
-its view from the `window.__xy_views` registry. It runs under both session
+Reflex mints for the tab's browser session, React unmounting a chart drops
+its view from the `window.__xy_views` registry, and `on_point_hover` gets one
+row per shared-tooltip band, its primary one. It runs under both session
 modes that bind client tokens to the browser session: `warn`, where no
 unauthorized state access may be logged, and the default `enforce`, where it
 would fail.
@@ -72,6 +73,20 @@ TESTS_DIR = Path(__file__).resolve().parents[1]
 # The keys of the `window.__xy_views` registry, sorted.
 VIEW_KEYS = "Array.from(window.__xy_views?.keys() ?? []).sort()"
 
+# Past the wrapper's 120 ms hover throttle, with room for the backend round trip
+# and the state delta that renders the handler's rows.
+SETTLE_MS = 1_000
+
+# Where Page B sits on the `band` chart, in viewport pixels, near the plot's top
+# edge: a shared-x band lists both series however far the pointer is from them.
+BAND_POINTER = """() => {
+  const view = window.__xy_views.get("band");
+  const g = view.gpuTraces[0];
+  const [x] = view._projectDataPoint(g.xAxis, g.yAxis, 1, 0);
+  const rect = view.canvas.getBoundingClientRect();
+  return [rect.left + x - view.plot.x, rect.top + 4];
+}"""
+
 
 def ChannelChartApp():
     """A Reflex app with live xy charts served over a channel.
@@ -79,6 +94,8 @@ def ChannelChartApp():
     `orbits` is fixed data (`inline`) and `state-chart` a `@reflex_xy.figure`
     var, whose token embeds the tab's client token. The `rx.cond` holds a named
     and an anonymous live mount and a static `src` mount for the unmount test.
+    `/band` is a two-series line chart, a shared-x band by default, whose
+    `on_point_hover` rows the page lists.
     """
     import numpy as np
     import reflex as rx
@@ -99,9 +116,19 @@ def ChannelChartApp():
         )
 
     token = reflex_xy.inline(orbits())
+    pages = ["Page A", "Page B", "Page C", "Page D"]
+    band = reflex_xy.inline(
+        xy.line_chart(
+            xy.line(pages, [2400.0, 1398.0, 9800.0, 3908.0], name="pv"),
+            xy.line(pages, [4000.0, 3000.0, 2000.0, 2780.0], name="uv"),
+            width="100%",
+            height=240,
+        )
+    )
 
     class ChartState(rx.State):
         shown: bool = True
+        hovered: list[dict] = []
 
         @reflex_xy.figure
         def ring(self) -> xy.Chart:
@@ -110,6 +137,10 @@ def ChannelChartApp():
         @rx.event
         def toggle(self):
             self.shown = not self.shown
+
+        @rx.event
+        def point_hovered(self, event: dict):
+            self.hovered.append(event)
 
     @rx.page("/")
     def index():
@@ -126,6 +157,15 @@ def ChannelChartApp():
             ),
             rx.button("toggle", id="toggle", on_click=ChartState.toggle),
             rx.text("ready", id="ready"),
+        )
+
+    @rx.page("/band")
+    def band_page():
+        return rx.box(
+            reflex_xy.chart(
+                figure=band, height="240px", id="band", on_point_hover=ChartState.point_hovered
+            ),
+            rx.text(ChartState.hovered.to_string(), id="hovered"),
         )
 
     app = rx.App()
@@ -439,3 +479,49 @@ def test_unmounted_charts_leave_the_view_registry(
     # The unmounts left the one app websocket open.
     assert socket_closed == [False], socket_closed
     assert not unauthorized_state_access, unauthorized_state_access
+
+
+def test_point_hover_is_the_bands_primary_row(chart_app: AppHarness):
+    """One `on_point_hover` per band, with its primary row, not each series' pick reply.
+
+    The band sends one pick per series and the kernel answers each over the
+    channel; the view then re-dispatches `xy:hover` once, `exact`, for the
+    band's primary row (interaction spec 7.3). A wrapper that raised the handler
+    from the pick replies would hand it whichever series answered last.
+
+    Args:
+        chart_app: The running harness.
+    """
+    assert chart_app.frontend_url is not None
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(args=list(CHROMIUM_ARGS))
+        except PlaywrightError as error:  # no browser binary installed
+            if REQUIRE_BROWSER:
+                raise
+            pytest.skip(f"chromium is not installed for playwright: {error}")
+        try:
+            page = browser.new_page(viewport={"width": 1024, "height": 768})
+            page.goto(chart_app.frontend_url.rstrip("/") + "/band")
+            wait_until_painted(page, "band")
+            x, y = page.evaluate(BAND_POINTER)
+            page.mouse.move(x, y)
+            page.wait_for_function(
+                "document.querySelector('#hovered').innerText !== '[]'", timeout=30_000
+            )
+            page.wait_for_timeout(SETTLE_MS)
+            hovered = json.loads(page.locator("#hovered").inner_text())
+        finally:
+            browser.close()
+
+    assert [{**event, "token": "<token>"} for event in hovered] == [
+        {
+            "version": 1,
+            "type": "point_hover",
+            "token": "<token>",
+            "trace": 0,
+            "canonical_row_id": 1,
+            "data": {"x": "Page B", "y": 1398},
+            "datum": {"y_kind": "float"},
+        }
+    ], hovered
