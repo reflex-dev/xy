@@ -227,6 +227,31 @@ def _plain(value: Any, context: str) -> Any:
     )
 
 
+#: The marks whose composed chart is a line chart (see ``_chart``).
+_LINE_CHART_MARKS = frozenset({"line", "area"})
+
+
+def _chart(
+    kind: str, children: tuple[Component, ...], data: Any, chart_props: dict[str, Any]
+) -> Chart:
+    """The core ``Chart`` a plan compiles, for the probe and for every bind.
+
+    The composed form has one kind, ``"chart"``, where a core author names the
+    kind with the factory they call (``xy.line_chart(...)``). It is also the
+    only data-bound form that takes several marks, so two lines over one state
+    var can be written no other way. One holding only line and area marks is
+    therefore built as the line chart it is, and takes that kind's defaults:
+    the shared-x tooltip (interaction spec §7.3) rather than one that needs
+    the pointer on a point. The plan keeps ``"chart"``, so its digest and its
+    messages do not move.
+    """
+    if kind == "chart":
+        marks = {child.kind for child in children if isinstance(child, Mark)}
+        if marks and marks <= _LINE_CHART_MARKS:
+            kind = "line_chart"
+    return Chart(kind, children, data=data, **chart_props)
+
+
 @dataclasses.dataclass(frozen=True)
 class ChartPlan:
     """One validated, data-free chart structure, addressed by content."""
@@ -240,7 +265,7 @@ class ChartPlan:
 
     def chart(self, data: Any) -> Chart:
         """A fresh ``Chart`` over ``data`` (X3: never reuse a compiled one)."""
-        return Chart(self.kind, self.children, data=data, **self.chart_props)
+        return _chart(self.kind, self.children, data, self.chart_props)
 
     def bind(self, columns: Mapping[str, Any], *, source: str = "the data var") -> Chart:
         """Bind real columns; missing bindings name both sides."""
@@ -286,7 +311,7 @@ def build_plan(
     # xy messages.
     probe = _ProbeTable()
     with structural_probe():
-        probe_figure = Chart(kind, children, data=probe, **chart_props).figure()
+        probe_figure = _chart(kind, children, probe, chart_props).figure()
     tailwind_classes = " ".join(probe_figure.dom_class_strings())
 
     plan = ChartPlan(

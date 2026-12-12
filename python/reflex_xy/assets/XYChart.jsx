@@ -337,11 +337,11 @@ export function XYChart(props) {
     onAnimationStart, onAnimationEnd,
   };
 
-  // The structured on_hover prop needs the client's hover event surface; the
-  // chart's spec may not have asked for it, so flip the switch locally
-  // (spec objects are per-mount copies — see fitSpecToElement).
+  // The hover props (on_hover, on_point_hover) need the client's hover event
+  // surface; the chart's spec may not have asked for it, so flip the switch
+  // locally (spec objects are per-mount copies — see fitSpecToElement).
   const withHoverFlag = (spec) =>
-    cbRef.current.onHover
+    cbRef.current.onHover || cbRef.current.onPointHover
       ? { ...spec, interaction: { ...spec.interaction, hover: true } }
       : spec;
 
@@ -896,9 +896,6 @@ export function XYChart(props) {
         }
         return; // synthetic pick — not for the view
       }
-      if (message.type === "pick_result" && message.row) {
-        if (cbRef.current.onPointHover) dispatchHover(message.row);
-      }
       if (message.type === "selection") {
         const selectionWasInvalidated = invalidatedSelectionSeqs.delete(message.seq);
         const selectionWasPending = pendingSelectionSeqs.delete(message.seq);
@@ -998,10 +995,22 @@ export function XYChart(props) {
     };
     const tracksClickInput = Boolean(cbRef.current.onPointClick);
     if (tracksClickInput) el.addEventListener("click", rememberClick, true);
+    // on_point_hover is the view's own resolved hover, not a wire reply: the
+    // view re-dispatches `xy:hover` with `exact` once the kernel's row has
+    // replaced the local one, and under a shared-axis band (interaction spec
+    // 7.3) does so once, for the band's primary row. A `pick_result` cannot
+    // stand in for that — a band has one per series, and only the view knows
+    // which replies are still current.
+    const exactHover = (event) => {
+      const d = event.detail;
+      if (d && d.exact === true && d.row && cbRef.current.onPointHover) dispatchHover(d.row);
+    };
+    el.addEventListener("xy:hover", exactHover);
 
     return () => {
       destroyed = true;
       if (tracksClickInput) el.removeEventListener("click", rememberClick, true);
+      el.removeEventListener("xy:hover", exactHover);
       resetEpoch();
       plane.off(EVENT_PAYLOAD, onPayload);
       plane.off(EVENT_MSG, onMsg);
