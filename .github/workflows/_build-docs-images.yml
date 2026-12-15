@@ -4,6 +4,15 @@
 # at /docs/xy, while the internal chart rewrites the baked localhost API URLs
 # to each environment's backend route at pod startup.
 
+# Push credentials come only from the `image-push` GitHub environment, which
+# should allow main and release tags only:
+#   - Harbor: secrets HARBOR_PUSH_USERNAME / HARBOR_PUSH_SECRET, a robot
+#     account used by this repo alone.
+#   - ACR: variables ACR_PUSH_CLIENT_ID + ACR_PUSH_TENANT_ID (OIDC, preferred),
+#     or else secrets ACR_USERNAME / ACR_PASSWORD (an ACR token scoped to this
+#     repo's own ACR repositories).
+# DEPOT_TOKEN still comes from repo scope.
+
 name: Build and Push Docs Images
 
 on:
@@ -31,9 +40,11 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    environment: image-push
     timeout-minutes: 60
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Validate inputs
         env:
@@ -112,11 +123,48 @@ jobs:
           HARBOR_USER: ${{ secrets.HARBOR_PUSH_USERNAME }}
           HARBOR_SECRET: ${{ secrets.HARBOR_PUSH_SECRET }}
 
-      - name: Log in to Azure Container Registry
+      - name: Log in to Azure Container Registry (token)
+        if: vars.ACR_PUSH_CLIENT_ID == ''
         run: echo "$ACR_PASSWORD" | docker login reflexdev.azurecr.io -u "$ACR_USERNAME" --password-stdin
         env:
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Sign in to Azure (OIDC)
+        if: vars.ACR_PUSH_CLIENT_ID != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.ACR_PUSH_CLIENT_ID }}
+          tenant-id: ${{ vars.ACR_PUSH_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Log in to Azure Container Registry (OIDC)
+        if: vars.ACR_PUSH_CLIENT_ID != ''
+        # Exchanges the Entra token for an ACR refresh token without an ARM
+        # lookup, so the identity needs only its repository-scoped ACR role.
+        # Protocol: https://azure.github.io/acr/AAD-OAuth.html
+        env:
+          REGISTRY: reflexdev.azurecr.io
+          TENANT_ID: ${{ vars.ACR_PUSH_TENANT_ID }}
+        run: |
+          set -euo pipefail
+          aad=$(az account get-access-token --tenant "$TENANT_ID" \
+            --resource https://containerregistry.azure.net \
+            --query accessToken --output tsv --only-show-errors)
+          echo "::add-mask::$aad"
+          refresh=$(printf '%s' "$aad" | curl --fail --silent --show-error --max-redirs 0 \
+            --request POST "https://${REGISTRY}/oauth2/exchange" \
+            --data-urlencode grant_type=access_token \
+            --data-urlencode "service=${REGISTRY}" \
+            --data-urlencode "tenant=${TENANT_ID}" \
+            --data-urlencode "access_token@-" | jq -r '.refresh_token // empty')
+          if [[ -z "$refresh" ]]; then
+            echo "::error::ACR token exchange returned no refresh token"
+            exit 1
+          fi
+          echo "::add-mask::$refresh"
+          printf '%s' "$refresh" | docker login "$REGISTRY" \
+            -u 00000000-0000-0000-0000-000000000000 --password-stdin
 
       - name: Set up Depot CLI
         uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
