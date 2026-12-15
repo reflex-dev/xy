@@ -15,6 +15,7 @@ from xy_docs.breadcrumb import xy_docs_breadcrumb
 from xy_docs.code import CODE_COPY_STYLE, code_copy_feedback_script
 from xy_docs.config import DOCS_CONFIG, DOCS_REDIRECTS
 from xy_docs.constants import LLMS_TXT_PATH, PUBLIC_DOCS_URL, SOCIAL_IMAGE_URL
+from xy_docs.cookie_consent import CookieBanner, consent_head
 from xy_docs.footer import xy_docs_footer
 from xy_docs.markdown import page_with_api_reference_toc, render_xy_markdown_page
 from xy_docs.navbar import xy_docs_navbar
@@ -49,7 +50,7 @@ def _llms_txt_directive() -> rx.Component:
 app = rx.App(
     style={**styles.BASE_STYLE, **_CHART_STYLE},
     stylesheets=["/docs-theme.css", "/docs-header-theme.css", "/docs-overlays-theme.css"],
-    app_wraps={},
+    app_wraps={(0, "CookieBanner"): lambda _: rx.fragment(CookieBanner.create())},
     theme=rx.theme(
         has_background=True,
         radius="large",
@@ -57,7 +58,7 @@ app = rx.App(
     ),
     head_components=[
         rx.el.script(announcement_visibility_script()),
-        *get_pixel_website_trackers(),
+        *consent_head(*get_pixel_website_trackers()),
         rx.el.style(CODE_COPY_STYLE),
         rx.el.meta(name="application-name", content="XY"),
         rx.el.meta(name="theme-color", content="#fdfcfc", media="(prefers-color-scheme: light)"),
