@@ -12,6 +12,7 @@ from reflex_site_shared.docs import DocsPage
 from reflex_site_shared.views.footer import dark_mode_toggle
 
 from xy_docs.constants import DOCS_CHANNEL, PUBLIC_XY_VERSION
+from xy_docs.cookie_consent import cookie_preferences
 
 REPOSITORY_URL = "https://github.com/reflex-dev/xy"
 
@@ -113,6 +114,7 @@ def xy_docs_footer(page: DocsPage) -> rx.Component:
     )
     controls = rx.box(
         rx.box(dark_mode_toggle(), class_name="[&>div]:!ml-0"),
+        cookie_preferences(),
         _footer_link("View XY on GitHub ↗", REPOSITORY_URL),
         class_name="flex w-full flex-row flex-wrap items-end justify-between gap-6",
     )
