@@ -137,7 +137,7 @@ def bubble_scatter_demo():
 ## Dodge Overlapping Markers
 
 On a categorical axis, markers close together in the same lane hide each
-other. Pass `dodge="y"` (lanes on the y axis) or `dodge="x"` (lanes on the x
+other. On Cartesian charts, pass `dodge="y"` (lanes on the y axis) or `dodge="x"` (lanes on the x
 axis) to spread each cluster across its lane. Neighbors move apart just
 enough to stop overlapping, larger markers move further, and a crowded
 cluster is squeezed to stay within `dodge_spread` of the lane (80% by

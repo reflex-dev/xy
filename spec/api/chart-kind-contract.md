@@ -218,7 +218,7 @@ lasso selection are absent rather than wrong.
 
 #### The scatter dodge contract
 
-`xy.scatter(..., dodge="y")` (or `"x"`) spreads markers that overlap on one
+Dodge requires Cartesian axes. `xy.scatter(..., dodge="y")` (or `"x"`) spreads markers that overlap on one
 category lane across that lane's band, so a cluster of events close in time
 stays readable. It is a placement of individual markers, so `dodge` pins the
 direct tier (`density=True` with `dodge` raises) and refuses streaming

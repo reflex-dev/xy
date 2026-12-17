@@ -2352,6 +2352,8 @@ def scatter(
     density = self._optional_bool(density, "scatter density")
     if dodge is not None and dodge not in ("x", "y"):
         raise ValueError(f"scatter dodge must be 'x', 'y', or None; got {dodge!r}")
+    if dodge is not None and self.coords == "polar":
+        raise ValueError("scatter dodge requires cartesian axes")
     if dodge is not None and density:
         raise ValueError("scatter dodge needs direct points; it cannot combine with density=True")
     dodge_spread = self._nonnegative_scalar(dodge_spread, "scatter dodge_spread")

@@ -402,3 +402,41 @@ def test_printing_a_category_filtered_scatter_keeps_its_full_style_mirror():
     assert result["gpuAfter"] == pytest.approx(result["gpuBefore"])
     assert result["after"] == pytest.approx(result["before"])
     assert result["restoredGpu"] == pytest.approx(result["before"])
+
+
+def test_native_print_refreshes_snapshot_after_theme_change():
+    html = (
+        _chart()
+        .to_html()
+        .replace("<head>", "<head><script>window.XY_SHARED_WEBGL=false</script>", 1)
+        .replace(
+            'xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+            'window.__view = xy.renderStandalone(document.getElementById("chart"), spec, buf);',
+            1,
+        )
+    )
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    with _browser() as s:
+        _target, sid, page = s._page_session(html, _remaining(deadline))
+        s._navigate_and_settle(sid, page, _remaining(deadline))
+        result = _evaluate(
+            s,
+            sid,
+            """JSON.stringify((() => {
+  const v = window.__view;
+  v._enterPrint();
+  const snapshot = () => document.querySelector('[data-xy-print-snapshot]');
+  const first = snapshot();
+  first.getContext('2d').clearRect(0, 0, first.width, first.height);
+  first.style.left = '-100px';
+  v.refreshTheme();
+  const snap = snapshot();
+  const pixels = snap.getContext('2d').getImageData(0, 0, snap.width, snap.height).data;
+  const aligned = snap.style.left === v.canvas.style.left && snap.width === v.canvas.width;
+  const visible = getComputedStyle(snap).visibility === 'visible';
+  v._leavePrint();
+  return { aligned, visible, painted: pixels.some(Boolean), removed: !snapshot() };
+})())""",
+            deadline,
+        )
+    assert all(result.values()), result

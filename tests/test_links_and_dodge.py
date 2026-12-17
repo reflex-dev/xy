@@ -467,6 +467,7 @@ def test_dodge_density_warning_names_dodge(monkeypatch):
             lambda: xy.scatter_chart(xy.scatter([0.0, 1.0], [0.0, 1.0], dodge="y")),
             "categorical y axis",
         ),
+        (lambda: xy.polar_chart(xy.scatter(["a", "a", "b"], [0, 0, 1], dodge="x")), "cartesian"),
         (lambda: xy.scatter_chart(xy.scatter([0.0], ["a"], dodge="z")), "dodge must be"),
         (lambda: xy.scatter_chart(xy.scatter([0.0], ["a"], dodge="y", density=True)), "density"),
         (

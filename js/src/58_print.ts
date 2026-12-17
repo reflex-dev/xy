@@ -118,6 +118,12 @@ Object.assign(ChartView.prototype, {
         this._printRedraw = false;
         this._drawNow();
       } while (this._printRedraw && ++frames < 4);
+      // Theme and layout changes can redraw after beforeprint. Keep the
+      // visible native snapshot in sync with the last completed GL frame.
+      if (!this._glHost && this._printState) {
+        const state = this._printState;
+        state.snapshot = this._printFreezeGlCanvas(state.snapshot);
+      }
     } finally {
       this._printDrawing = false;
       this._printRedraw = false;
@@ -141,7 +147,6 @@ Object.assign(ChartView.prototype, {
       this._applyLayout();
     }
     this._printDraw();
-    if (!this._glHost) state.snapshot = this._printFreezeGlCanvas();
   },
 
   _leavePrint() {
@@ -169,17 +174,20 @@ Object.assign(ChartView.prototype, {
   // Copy the just-drawn native WebGL frame into a 2D canvas that prints
   // regardless of drawing-buffer preservation, and hide the GL canvas behind
   // it. Same pixel path as the governed-release stand-in.
-  _printFreezeGlCanvas() {
-    const snap = document.createElement("canvas");
+  _printFreezeGlCanvas(previous) {
+    const snap = previous || document.createElement("canvas");
     snap.dataset.xyPrintSnapshot = "";
     try {
-      if (!this._copyGlFrameTo(snap)) return null;
+      if (!this._copyGlFrameTo(snap)) throw new Error("snapshot copy failed");
     } catch (_error) {
+      snap.remove();
+      this.canvas.style.visibility = "";
       return null; // the live canvas still prints; it just may not be frozen
     }
     snap.style.cssText = this.canvas.style.cssText;
+    snap.style.visibility = "";
     snap.style.pointerEvents = "none";
-    this.canvas.before(snap);
+    if (!previous) this.canvas.before(snap);
     this.canvas.style.visibility = "hidden";
     return snap;
   },
