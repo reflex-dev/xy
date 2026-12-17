@@ -22,7 +22,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -130,6 +131,7 @@ class FigureRegistry:
         # the mount — unsubscribe, disconnect, release, failed-rebuild
         # cleanup, TTL sweep, and a republish that finds it unmounted.
         self._column_entries: dict[str, ColumnEntry] = {}
+        self._column_fills: dict[str, set[object]] = {}
         self._digests_by_data_token: dict[str, set[str]] = {}
         # A mounted client remains in its socket room when a TTL sweep evicts
         # a rebuildable figure. Retain only the evicted scalar version while
@@ -592,6 +594,39 @@ class FigureRegistry:
             self._rebuild_dependent(token, digest, entry)
         return entry
 
+    @contextmanager
+    def column_fill(self, token: str) -> Iterator[object]:
+        """Track a pending cache fill without holding the mutex across user code."""
+        guard = object()
+        with self._mutex:
+            self._column_fills.setdefault(token, set()).add(guard)
+        try:
+            yield guard
+        finally:
+            with self._mutex:
+                active = self._column_fills.get(token)
+                if active is not None:
+                    active.discard(guard)
+                    if not active:
+                        del self._column_fills[token]
+
+    def publish_columns_if_absent(
+        self, token: str, columns: dict[str, Any], *, guard: object
+    ) -> Optional[ColumnEntry]:
+        """Return the winning generation, or None if the data was withdrawn."""
+        with self._mutex:
+            current = self._column_entries.get(token)
+            if current is not None:
+                current.touch()
+                return current
+            if guard not in self._column_fills.get(token, ()):
+                return None
+            # A cache fill serves only the rebuilding caller. Normal publishes
+            # remain responsible for notifying mounted plans.
+            entry = ColumnEntry(columns=columns, token=token, version=1)
+            self._column_entries[token] = entry
+            return entry
+
     def get_columns(self, token: str) -> Optional[ColumnEntry]:
         with self._mutex:
             entry = self._column_entries.get(token)
@@ -610,6 +645,7 @@ class FigureRegistry:
         from .tokens import build_plan_token
 
         with self._mutex:
+            self._column_fills.pop(token, None)
             self._column_entries.pop(token, None)
             digests = self._digests_by_data_token.pop(token, set())
         for digest in sorted(digests):
@@ -926,6 +962,7 @@ class FigureRegistry:
                     dropped.append(token)
             for token, column_entry in list(self._column_entries.items()):
                 if now - column_entry.last_access > self._ttl:
+                    self._column_fills.pop(token, None)
                     del self._column_entries[token]
                     dropped.append(token)
         return dropped
@@ -945,6 +982,7 @@ registry: FigureRegistry = FigureRegistry()
 def reset_registry_for_tests() -> FigureRegistry:
     """Reset the process registry in place (test isolation only)."""
     registry._entries.clear()
+    registry._column_fills.clear()
     registry._column_entries.clear()
     registry._digests_by_data_token.clear()
     registry._evicted_versions.clear()
