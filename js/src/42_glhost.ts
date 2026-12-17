@@ -31,7 +31,7 @@ type SharedQuad = {
 // URLs for identical source).  The protocol suffix deliberately prevents a
 // future incompatible GLHost implementation from sharing private state with
 // this one; bump it when the host/client contract changes incompatibly.
-const HOST_REGISTRY_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v1");
+const HOST_REGISTRY_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v2");
 
 function sharedHostRegistry(): WeakMap<Document, GLHost> {
   const scope = globalThis as typeof globalThis & Record<PropertyKey, unknown>;

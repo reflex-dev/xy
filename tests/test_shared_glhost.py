@@ -522,7 +522,7 @@ _CONTEXT_LOSS_PROBE = r"""
         shaderContextIds.set(this, contextId);
       }
       const registry = globalThis[
-        Symbol.for("reflex-dev.xy.shared-webgl-host.v1")
+        Symbol.for("reflex-dev.xy.shared-webgl-host.v2")
       ];
       const currentHost = registry instanceof WeakMap
         ? registry.get(document)
@@ -1348,7 +1348,7 @@ def test_shared_glhost_source_contract() -> None:
     # Document identity owns the singleton, and releasing the final registered
     # client removes it so a later chart cannot receive a disposed host.
     for marker in (
-        'Symbol.for("reflex-dev.xy.shared-webgl-host.v1")',
+        'Symbol.for("reflex-dev.xy.shared-webgl-host.v2")',
         "const HOSTS = sharedHostRegistry();",
         "let host = HOSTS.get(doc);",
         "HOSTS.set(doc, host);",
@@ -1818,7 +1818,7 @@ _GOVERNED_FALLBACK_PROBE = r"""
         snapshots: document.querySelectorAll("canvas[data-xy-ctx-snapshot]").length,
       };
       const registry = globalThis[
-        Symbol.for("reflex-dev.xy.shared-webgl-host.v1")
+        Symbol.for("reflex-dev.xy.shared-webgl-host.v2")
       ];
       const registryHostExists =
         registry instanceof WeakMap && registry.get(document) !== undefined;
@@ -2025,7 +2025,7 @@ _FRAME_GATE_PROBE = r"""
   (async () => {
     const innerDefault = __XY_INNER_DEFAULT__;
     const innerOptIn = __XY_INNER_OPT_IN__;
-    const HOST_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v1");
+    const HOST_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v2");
     try {
       document.body.style.cssText = "margin:0;overflow:hidden";
       const grid = document.getElementById("chart");
@@ -2202,7 +2202,12 @@ def test_oversized_host_preserves_marks_and_picks(tmp_path: Path, polar: bool) -
     if chromium is None:
         pytest.skip("Chromium unavailable")
     chart = (xy.polar_chart if polar else xy.scatter_chart)(
-        xy.scatter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [0.8] * 6, size=10),
+        xy.scatter(
+            [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            [0.8] * 6,
+            size=10,
+            stroke_width=[1.0, 2.0, 1.0, 2.0, 1.0, 2.0],
+        ),
         xy.r_axis(domain=(0.0, 1.0)) if polar else xy.y_axis(domain=(0.0, 1.0)),
         width=400,
         height=300,
@@ -2214,9 +2219,11 @@ def test_oversized_host_preserves_marks_and_picks(tmp_path: Path, polar: bool) -
       try {
         const v = window.__fcProbeView, host = v._glHost;
         const original = host._maxViewport;
+        const widths = [];
         const frame = () => {
           v._pickW = 0;
           v._drawNow();
+          widths.push(v.gpuTraces[0]._cpuStyle[2] / v.dpr);
           const ctx = v._present2d;
           const hits = [];
           for (let i = 0; i < 6; i++) {
@@ -2229,10 +2236,16 @@ def test_oversized_host_preserves_marks_and_picks(tmp_path: Path, polar: bool) -
         };
         const before = frame();
         host._maxViewport = [196,146];
+        const scale = v._colorViewport()[0] / v.canvas.width;
         const small = frame();
         host._maxViewport = original;
+        const gl = v.gl, get = gl.getParameter.bind(gl);
+        gl.getParameter = p => p === gl.MAX_TEXTURE_SIZE ? 192 : get(p);
+        const textureOnly = frame();
+        const pickWidth = v._pickWidth;
+        gl.getParameter = get;
         const after = frame();
-        document.body.setAttribute("data-fit",JSON.stringify({before, small, after}));
+        document.body.setAttribute("data-fit",JSON.stringify({before, small, textureOnly, pickWidth, after, widths, scale}));
       } catch (e) { document.body.setAttribute("data-fit-error",String(e.stack || e)); }
     })();
     </script>
@@ -2247,4 +2260,7 @@ def test_oversized_host_preserves_marks_and_picks(tmp_path: Path, polar: bool) -
     expected = [[True, i] for i in range(6)]
     assert result["before"] == expected, result
     assert result["small"] == expected, result
+    assert result["textureOnly"] == expected, result
+    assert result["pickWidth"] == 192, result
+    assert result["widths"] == pytest.approx([1, result["scale"], 1, 1])
     assert result["after"] == expected, result
