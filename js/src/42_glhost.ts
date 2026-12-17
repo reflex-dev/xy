@@ -31,7 +31,7 @@ type SharedQuad = {
 // URLs for identical source).  The protocol suffix deliberately prevents a
 // future incompatible GLHost implementation from sharing private state with
 // this one; bump it when the host/client contract changes incompatibly.
-const HOST_REGISTRY_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v1");
+const HOST_REGISTRY_KEY = Symbol.for("reflex-dev.xy.shared-webgl-host.v2");
 
 function sharedHostRegistry(): WeakMap<Document, GLHost> {
   const scope = globalThis as typeof globalThis & Record<PropertyKey, unknown>;
@@ -230,9 +230,12 @@ export class GLHost {
     if (!w || !h || !this._canRun(client)) return false;
     this._enter(client);
     try {
-      this._ensureCapacity(w, h);
+      // Oversized backing stores degrade like the native path, where the
+      // driver clamps the drawing buffer, instead of throwing (blank chart).
+      const [cw, ch] = this.fitViewport(w, h);
+      this._ensureCapacity(cw, ch);
       if (!this._canRun(client)) return false;
-      this._resetPass(null, w, h, true);
+      this._resetPass(null, cw, ch, true);
       drawFn(this.gl);
       if (this.gl.isContextLost()) {
         this._markLost();
@@ -241,7 +244,7 @@ export class GLHost {
 
       // CanvasImageSource coordinates are top-left based while the GL viewport
       // occupies the host drawing buffer's bottom-left corner.
-      const sourceY = this.canvas.height - h;
+      const sourceY = this.canvas.height - ch;
       target2d.save();
       try {
         target2d.setTransform(1, 0, 0, 1, 0, 0);
@@ -250,7 +253,7 @@ export class GLHost {
         // just reset the target (printing) passes "source-over" instead.
         target2d.globalCompositeOperation = "copy";
         if (composite !== "copy") target2d.globalCompositeOperation = composite;
-        target2d.drawImage(this.canvas, 0, sourceY, w, h, 0, 0, w, h);
+        target2d.drawImage(this.canvas, 0, sourceY, cw, ch, 0, 0, w, h);
       } finally {
         target2d.restore();
       }
@@ -275,7 +278,8 @@ export class GLHost {
     if (!w || !h || !framebuffer || !this._canRun(client)) return null;
     this._enter(client);
     try {
-      this._resetPass(framebuffer, w, h, false);
+      const [cw, ch] = this.fitViewport(w, h);
+      this._resetPass(framebuffer, cw, ch, false);
       const result = drawFn(this.gl);
       if (this.gl.isContextLost()) {
         this._markLost();
@@ -356,6 +360,13 @@ export class GLHost {
   private _detachSurfaceListeners(canvas: HTMLCanvasElement): void {
     canvas.removeEventListener("webglcontextlost", this._handleContextLost);
     canvas.removeEventListener("webglcontextrestored", this._handleContextRestored);
+  }
+
+  // Scale both axes together. The CSS plot, marker sizes and polar disc
+  // must keep the same proportions even if just one dimension hits a limit.
+  fitViewport(w: number, h: number): [number, number] {
+    const scale = Math.min(1, this._maxViewport[0] / w, this._maxViewport[1] / h);
+    return [Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale))];
   }
 
   private _ensureCapacity(width: number, height: number): void {
