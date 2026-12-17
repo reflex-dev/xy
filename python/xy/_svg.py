@@ -7832,7 +7832,7 @@ def to_svg(
         if width is not None
         else (fig.width if isinstance(fig.width, (int, float)) else 900)
     )
-    spec, blob = fig.build_payload(px_width=max(256, int(eff_w)))
+    spec, blob = fig._export_payload(px_width=max(256, int(eff_w)))
     if width is not None:
         spec["width"] = int(width)
     if height is not None:

@@ -179,8 +179,9 @@ def pick(
     canonical store, never through the f32 GPU path (design dossier §16/§17).
 
     `index` is a *shipped* vertex index (what the client's GPU pick sees);
-    it is translated to a canonical row when the shipped copy dropped NaN
-    rows. Returns None if out of range.
+    it is translated to a canonical row when the shipped copy dropped rows
+    (NaN/log drop on the direct tier, or M4 decimation on line/area).
+    Returns None if out of range.
 
     `drill_seq` is the subset version the client picked against. If the drill
     advanced (or exited) since, the index is in a dead coordinate space —
@@ -568,6 +569,14 @@ def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
         )
     if t.kind in {"bar", "column"}:
         return fig._rect_finite_sel(t, t.x0.values, t.x1.values, t.y0.values, t.y1.values)
+    if t.kind in {"line", "area"}:
+        # Without a built payload we cannot know the M4 bucket width.
+        if t.n_points > DECIMATION_THRESHOLD and fig.coords != "polar":
+            return np.empty(0, dtype=np.uint32)
+        mask = fig._log_visible_mask(
+            t, t.x.values, t.y.values, t.base.values if t.base is not None else None
+        )
+        return None if mask.all() else np.flatnonzero(mask).astype(np.uint32)
     if t.kind != "scatter":
         return None
     if t.use_density() and not t.drill_mode:

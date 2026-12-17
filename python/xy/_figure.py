@@ -2429,11 +2429,19 @@ class Figure(AnnotationsMixin, PayloadMixin):
             gl=gl,
         )
 
+    def _export_payload(self, px_width: Optional[int] = None) -> tuple[dict[str, Any], bytes]:
+        snapshot = self._export_copy()
+        return (
+            snapshot.build_payload()
+            if px_width is None
+            else snapshot.build_payload(px_width=px_width)
+        )
+
     def memory_report(self) -> dict[str, Any]:
         """Every byte class itemized; if it isn't in the report it isn't real."""
         from . import interaction  # method-local: no load-time cycle
 
-        spec, blob = self.build_payload()
+        spec, blob = self._export_payload()
         report = self.store.memory_report()
         channel_arrays: list[np.ndarray] = []
         store_arrays = [column.values for column in self.store.columns]
