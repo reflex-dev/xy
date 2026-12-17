@@ -21,6 +21,7 @@ and runs the registry TTL sweep.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import inspect
 import warnings
@@ -179,6 +180,34 @@ def _iter_probed_figure_vars(state_cls: Any, seen: set[Any]):
         yield from _iter_probed_figure_vars(subclass, seen)
 
 
+class _ProbeLoopError(RuntimeError):
+    """The probe worker could not create its event loop."""
+
+
+def _probe_loop() -> asyncio.AbstractEventLoop:
+    try:
+        return asyncio.new_event_loop()
+    except (RuntimeError, OSError) as exc:
+        raise _ProbeLoopError(str(exc)) from exc
+
+
+def _run_in_fresh_loop(builder: Any, substate: Any) -> Any:
+    # Enter before constructing the coroutine. Runner cancels pending tasks,
+    # finalizes async generators and joins the executor on every exit.
+    with asyncio.Runner(loop_factory=_probe_loop) as runner:
+        return runner.run(builder(substate))
+
+
+def _run_async_builder(builder: Any, substate: Any) -> Any:
+    """Uvicorn may invoke the synchronous compile hook inside its server loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(builder(substate))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(_run_in_fresh_loop, builder, substate).result()
+
+
 def probe_figure_builders(root_cls: Any = None) -> list[str]:
     """Run every probe-enabled `@reflex_xy.figure` builder against default
     state (reflex-integration.md §3.1): the compile gate of the escape-hatch
@@ -211,7 +240,7 @@ def probe_figure_builders(root_cls: Any = None) -> list[str]:
             continue  # not reachable from this root (e.g. mixin scaffolding)
         try:
             if inspect.iscoroutinefunction(builder):
-                chart = asyncio.run(builder(substate))
+                chart = _run_async_builder(builder, substate)
             else:
                 chart = builder(substate)
             if chart is not None and not (
@@ -239,6 +268,28 @@ def probe_figure_builders(root_cls: Any = None) -> list[str]:
                     stacklevel=2,
                 )
                 continue
+            if isinstance(exc, _ProbeLoopError):
+                # Not a builder defect: the probe could not even *set up* the
+                # worker loop for this async builder (uvicorn invokes the
+                # ASGI factory — and therefore this plugin's `post_compile` —
+                # from inside its server loop, so the probe drives opted-in
+                # async builders in a worker thread; loop *creation* can fail
+                # during interpreter shutdown or in a runtime that restricts
+                # loop creation). Advising `probe=False` would tell the user
+                # to disable the feature they explicitly opted into; the fix
+                # is in the probe, not the builder.
+                msg = (
+                    f"@reflex_xy.figure probe could not run async builder "
+                    f"{full_name} ({location}) here: {exc!r}. The probe "
+                    "executes opted-in async builders on a fresh, private "
+                    "loop (uvicorn runs the ASGI factory — and therefore "
+                    "this probe — inside its server loop), but the worker "
+                    "loop could not be created. This is a probe "
+                    "infrastructure limitation, not a builder failure; the "
+                    "opt-in is correct, so do not opt out of the probe for "
+                    "this builder."
+                )
+                raise FigureProbeError(msg) from exc
             msg = (
                 f"@reflex_xy.figure probe failed for {full_name} ({location}): "
                 f"{type(exc).__name__}: {exc}. The builder ran against default "
