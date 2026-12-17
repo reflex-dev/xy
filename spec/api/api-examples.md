@@ -71,6 +71,8 @@ resolving to a browser engine for SVG — by `engine=Engine.chromium` or by
 | Contour | `xy.contour_chart(xy.contour(...))` |
 | Step/stairs/stem | `xy.step_chart(xy.step(...))`, `xy.stairs_chart(xy.stairs(...))`, `xy.stem_chart(xy.stem(...))` |
 | Independent segments | `xy.segments_chart(xy.segments(x0=..., y0=..., x1=..., y1=...))` |
+| Curved links | `xy.links_chart(xy.links(x0=..., y0=..., x1=..., y1=..., curve="vertical"))` |
+| Dodged lane markers | `xy.chart(xy.scatter(dates, lanes, size=..., dodge="y"))` |
 | Triangle mesh | `xy.triangle_mesh_chart(xy.triangle_mesh(...))` |
 | Facets | `xy.facet_chart(xy.scatter(...), by="group", data=data)` |
 
@@ -556,6 +558,38 @@ chart = xy.chart(
     xy.y_axis(label="shift"),
     title="Annotated heatmap",
 )
+chart
+```
+
+## Lane Timeline With Curved Links
+
+Categorical lanes on y, a date x axis, a shaded window, a "today" rule,
+size-encoded markers that dodge within their lane, and curved links from a
+point in one lane to a point in another. A link that ends exactly on a dodged
+marker follows its dodge (spec/api/chart-kind-contract.md).
+
+```python
+import numpy as np
+import xy
+
+day = lambda *values: np.array(values, dtype="datetime64[D]")
+meetings = day("2025-02-04", "2025-05-20", "2025-09-02")
+wins = day("2025-10-06", "2025-10-14", "2026-01-12")
+
+chart = xy.chart(
+    xy.x_band(day("2024-10-06")[0], wins[0], text="12 months before first win"),
+    xy.vline(day("2025-12-15")[0], text="Today", color="#d92d20"),
+    xy.links(meetings, ["Meetings"] * 3, wins, ["Wins"] * 3, color="#98a2b3", width=1.5),
+    xy.scatter(meetings, ["Meetings"] * 3, symbol="diamond", size=12, color="#f79009", name="Meetings"),
+    xy.scatter(wins, ["Wins"] * 3, size=[8.0, 20.0, 5.0], size_range=(10, 28), dodge="y",
+               color="#12b76a", name="Wins"),
+    xy.y_axis(reverse=True),
+    width=900,
+    height=260,
+    title="Account timeline",
+)
+spec, _blob = chart.figure().build_payload()
+assert [t["kind"] for t in spec["traces"]] == ["links", "scatter", "scatter"]
 chart
 ```
 

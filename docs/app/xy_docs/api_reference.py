@@ -69,6 +69,7 @@ CHART_FACTORY_GROUPS = (
         (
             xy.stem_chart,
             xy.segments_chart,
+            xy.links_chart,
             xy.sankey_chart,
             xy.funnel_chart,
             xy.triangle_mesh_chart,
@@ -113,6 +114,7 @@ MARKS = (
     xy.stairs,
     xy.stem,
     xy.segments,
+    xy.links,
     xy.ribbon,
     xy.sankey,
     xy.funnel,

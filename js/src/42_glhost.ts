@@ -223,6 +223,7 @@ export class GLHost {
     width: number,
     height: number,
     drawFn: DrawCallback<T>,
+    composite: GlobalCompositeOperation = "copy",
   ): boolean {
     const w = pixelExtent(width);
     const h = pixelExtent(height);
@@ -245,7 +246,10 @@ export class GLHost {
       try {
         target2d.setTransform(1, 0, 0, 1, 0, 0);
         target2d.globalAlpha = 1;
+        // "copy" replaces the previous frame in one step; a caller that has
+        // just reset the target (printing) passes "source-over" instead.
         target2d.globalCompositeOperation = "copy";
+        if (composite !== "copy") target2d.globalCompositeOperation = composite;
         target2d.drawImage(this.canvas, 0, sourceY, w, h, 0, 0, w, h);
       } finally {
         target2d.restore();

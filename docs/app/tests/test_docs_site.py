@@ -1633,18 +1633,18 @@ def test_chart_gallery_grid_renders_every_type_as_inline_svg(
     chart_section = next(
         leaves for title, _landing_route, _icon, leaves in DOCS_SECTIONS if title == "Chart Gallery"
     )
-    assert len(chart_section) == 21
+    assert len(chart_section) == 22
     assert "XYChart" not in rendered
-    assert rendered.count("dangerouslySetInnerHTML") == 35
+    assert rendered.count("dangerouslySetInnerHTML") == 36
     assert rendered.count('id:"xy-chart-gallery"') == 1
     assert rendered.count("main:has(#xy-chart-gallery) > div:has(#toc-navigation)") == 1
     assert rendered.count("main:has(#xy-chart-gallery) > div:has(article #xy-chart-gallery)") == 1
     assert rendered.count("display: none") == 1
     assert rendered.count("max-width: 88rem") == 1
     assert rendered.count("2xl:grid-cols-3") == 9
-    assert rendered.count("aspect-[320/232]") == 35
-    assert rendered.count("shadow-small") == 35
-    assert rendered.count("transition-bg") == 35
+    assert rendered.count("aspect-[320/232]") == 36
+    assert rendered.count("shadow-small") == 36
+    assert rendered.count("transition-bg") == 36
     assert "--gallery-preview-surface: var(--muted)" in rendered
     assert "--gallery-preview-fill: var(--accent)" in rendered
     assert "--gallery-preview-soft: var(--border)" in rendered
@@ -1655,7 +1655,7 @@ def test_chart_gallery_grid_renders_every_type_as_inline_svg(
     assert "object-contain" not in rendered
     assert "object-center" not in rendered
     assert "xy-tailwind-bridge" not in rendered
-    assert rendered.count("size:14") == 35
+    assert rendered.count("size:14") == 36
     assert "size:6" not in rendered
     for chart_type in (
         "Funnel",
@@ -1727,7 +1727,7 @@ def test_chart_gallery_inline_svgs_share_the_component_preview_style() -> None:
         for item in group.items
     }
 
-    assert len(previews) == 35
+    assert len(previews) == 36
     for svg in previews.values():
         assert 'viewBox="0 0 320 232"' in svg
         assert '<rect x="52" y="62" width="216" height="108" rx="12"' in svg
@@ -1893,7 +1893,7 @@ def test_chart_gallery_combines_only_the_requested_related_tiles() -> None:
     titles = {item.title for group in _GALLERY_GROUPS for item in group.items}
     section_titles = [group.title for group in _GALLERY_GROUPS]
 
-    assert len(titles) == 35
+    assert len(titles) == 36
     assert section_titles[:3] == [
         "Line and Area",
         "Distributions",
@@ -1920,6 +1920,7 @@ def test_chart_gallery_combines_only_the_requested_related_tiles() -> None:
     assert [(item.title, item.route) for item in specialized_group.items] == [
         ("Stem", "/charts/stem-plot/"),
         ("Segments", "/charts/segments/"),
+        ("Links & Timelines", "/charts/links/"),
         ("Sankey", "/charts/sankey/"),
         ("Funnel", "/charts/funnel-chart/"),
         ("Triangle Mesh", "/components/triangle-mesh/"),

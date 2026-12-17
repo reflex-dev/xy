@@ -544,6 +544,11 @@ def _expand_zone_chunks(col: Any, chunks: np.ndarray) -> np.ndarray:
     return rows
 
 
+def link_rows(x0: np.ndarray, x1: np.ndarray, y0: np.ndarray, y1: np.ndarray) -> np.ndarray:
+    """Canonical rows whose four transformed endpoints can be drawn."""
+    return np.flatnonzero(np.isfinite(x0) & np.isfinite(x1) & np.isfinite(y0) & np.isfinite(y1))
+
+
 def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
     """Shipped point vertices → canonical rows, even before first payload build.
 
@@ -554,6 +559,13 @@ def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
     """
     if t.shipped_sel is not None or t.row_mapping_ready:
         return t.shipped_sel
+    if t.kind == "links":
+        return link_rows(
+            fig._axis_coord(t.x_axis, t.x0.values),
+            fig._axis_coord(t.x_axis, t.x1.values),
+            fig._axis_coord(t.y_axis, t.y0.values),
+            fig._axis_coord(t.y_axis, t.y1.values),
+        )
     if t.kind in {"bar", "column"}:
         return fig._rect_finite_sel(t, t.x0.values, t.x1.values, t.y0.values, t.y1.values)
     if t.kind != "scatter":
@@ -1404,6 +1416,10 @@ def append_data(
     t = _trace(fig, trace_id)
     if t.kind not in {"scatter", "line"}:
         raise ValueError(f"append supports scatter/line traces, not {t.kind!r}")
+    if t.dodge is not None:
+        # A tail upload would ship undodged rows next to a layout resolved
+        # over the old rows; refuse rather than draw a half-dodged lane.
+        raise ValueError("append does not support dodged scatter traces; rebuild the chart")
 
     ax, x_kind, _ = columns._canonicalize(x)
     ay, y_kind, _ = columns._canonicalize(y)
