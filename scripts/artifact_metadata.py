@@ -7,7 +7,16 @@ from email.message import Message
 
 BASE_DEPENDENCY_FLOORS = (("anywidget", "0.9"), ("numpy", "1.24"))
 MATPLOTLIB_REQUIREMENT = "Requires-Dist: matplotlib>=3.11,<3.12; extra == 'matplotlib'"
-REFLEX_REQUIREMENT = "Requires-Dist: reflex>=0.9.6; extra == 'reflex'"
+# TEMPORARY, paired with the git requirement in pyproject.toml's `reflex`
+# extra (spec/design/reflex-integration.md, Status): the data plane needs
+# Reflex's unreleased channel transport, so the extra names an immutable commit
+# of reflex-dev/reflex#6932 instead of a version floor, and PyPI refuses an
+# artifact carrying it at upload. Restore the exact floor check when channels
+# are released.
+REFLEX_REQUIREMENT = (
+    "Requires-Dist: reflex @ git+https://github.com/benedikt-bartscher/reflex.git@<commit> ; "
+    "extra == 'reflex'"
+)
 
 
 def _dependency_name(requirement: str) -> str:
@@ -33,10 +42,12 @@ def _is_valid_base_requirement(requirement: str, package: str, minimum: str) -> 
 
 
 def _is_exact_reflex_extra(requirement: str) -> bool:
-    """Accept whitespace/quote normalization, but no extra constraints."""
+    """Accept whitespace/quote normalization, but only a full commit: no branch,
+    tag or short hash, which would let the requirement move under a release."""
     return bool(
         re.fullmatch(
-            r"\s*reflex\s*>=\s*0\.9\.6\s*;\s*extra\s*==\s*['\"]reflex['\"]\s*",
+            r"\s*reflex\s*@\s*git\+https://github\.com/benedikt-bartscher/reflex\.git"
+            r"@[0-9a-f]{40}\s*;\s*extra\s*==\s*['\"]reflex['\"]\s*",
             requirement,
             flags=re.IGNORECASE,
         )

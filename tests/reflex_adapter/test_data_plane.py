@@ -1,12 +1,13 @@
 """End-to-end data plane over a real websocket.
 
-Boots the same server stack a Reflex backend uses — python-socketio
-AsyncServer (with reflex's JSON config) + engine.io ASGI app mounted at
-/_event under uvicorn — registers XYNamespace exactly like `setup(app)`
-does, and drives it with the real socket.io client protocol. This is the
-transport contract the browser wrapper (XYChart.jsx) relies on, minus the
-browser: spec as JSON, columns as native binary attachments, replies
-mount-addressed, tokens session-affine, registry misses rebuilt.
+Boots the same server stack a Reflex backend uses — a real `rx.App()` served by
+uvicorn, with the data plane registered through `app.register_channel(...)`
+exactly as `setup(app)` does — and drives it with the real channel wire
+protocol: JSON text frames `[event, data, channel]` outbound, and binary frames
+carrying the columns as attachments inbound. This is the transport contract the
+browser wrapper (XYChart.jsx) relies on, minus the browser: spec as JSON,
+columns as native binary attachments beside it, replies mount-addressed, tokens
+session-affine, registry misses rebuilt.
 """
 
 from __future__ import annotations
@@ -15,22 +16,25 @@ import asyncio
 import contextlib
 import json
 import socket
+import sys
 import threading
 from types import SimpleNamespace
-from typing import TypedDict
+from typing import Any, Optional, TypedDict
 
+import aiohttp
 import numpy as np
 import pytest
 import reflex as rx
-import socketio
 import uvicorn
+from reflex.event_namespace import decode_channel_frame
 from reflex.istate.manager.memory import StateManagerMemory
-from reflex_base.utils import format as reflex_format
+from reflex_base.registry import RegistrationContext
+from reflex_base.utils import console
 
 import reflex_xy
 import xy
 from reflex_xy.app import wire
-from reflex_xy.namespace import XYNamespace
+from reflex_xy.data_plane import XY_PLANE, XYChannel
 from reflex_xy.plan import build_plan
 from reflex_xy.registry import registry
 from reflex_xy.state_bridge import make_rebuild_hook
@@ -42,11 +46,31 @@ OTHER_TOKEN = "99999999-8888-4777-8666-555544443333"
 # a 32-hex nonce, a dot, a 32-hex tag.
 SIGNED_TOKEN = "dc29f25269fc59b70e81af069d92ad87.57089f66c95b7a0c050ea9b9b5216e7b"
 
+# What the deprecation that `REFLEX_SESSION_TOKEN_MODE=warn` logs for client
+# state read without its session is about.
+UNAUTHORIZED_STATE_ACCESS = "State access without an authorized session"
+
+# Channel frames cap at this many attachments; the data plane's own guard is
+# the same number (data_plane._MAX_WIRE_ATTACHMENTS takes it from reflex).
+OVER_THE_CAP = 65
+
 
 def make_figure(n: int = 64):
     xs = np.linspace(0.0, 1.0, n)
     ys = xs * 3.0
     return xy.scatter_chart(xy.scatter(xs, ys), width=640, height=400).figure()
+
+
+@pytest.fixture(autouse=True)
+def _sessionless_fixed_tokens(monkeypatch):
+    """Serve the fixed client tokens above without browser sessions.
+
+    Those tokens are chosen by the test rather than minted by Reflex for a
+    session, which only `REFLEX_SESSION_TOKEN_MODE=off` accepts as they are:
+    `warn` logs every one as unauthorized state access and `enforce` replaces
+    it. The tests that connect the way a browser does set the mode themselves.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", "off")
 
 
 def free_port() -> int:
@@ -57,70 +81,251 @@ def free_port() -> int:
 
 @contextlib.asynccontextmanager
 async def data_plane_server(rebuild=None):
-    """AsyncServer configured like reflex's (app.py _setup_state) + XYNamespace."""
-    sio = socketio.AsyncServer(
-        async_mode="asgi",
-        cors_allowed_origins="*",
-        json=SimpleNamespace(
-            dumps=staticmethod(reflex_format.json_dumps), loads=staticmethod(json.loads)
-        ),
-        transports=["websocket"],
-        allow_upgrades=False,
-    )
-    namespace = XYNamespace(registry, rebuild=rebuild)
-    sio.register_namespace(namespace)
-    wire(namespace)
+    """A real Reflex app serving the xy channel on its own event websocket.
+
+    An App claims the registration context it is built in, so this one is built
+    in a fork: the process context stays free for whatever app the rest of the
+    suite builds.
+    """
+    with RegistrationContext.get().fork():
+        app = rx.App()
+    app._state_manager = StateManagerMemory()
+    channel = XYChannel(registry, rebuild=rebuild)
+    app.register_channel(channel)
+    wire(channel)
     registry.attach_loop(asyncio.get_running_loop())
-    asgi = socketio.ASGIApp(sio, socketio_path="/_event")
 
     port = free_port()
-    config = uvicorn.Config(asgi, host="127.0.0.1", port=port, log_level="error")
+    config = uvicorn.Config(app._api, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)
     try:
-        yield f"http://127.0.0.1:{port}", namespace
+        yield f"http://127.0.0.1:{port}", channel
     finally:
         server.should_exit = True
         await task
 
 
-async def connect_client(
-    base_url: str, client_token: str = CLIENT_TOKEN, *, url_token: str | None = None
-):
-    """Connect the way XYChart.jsx does: /_xy namespace on the app's transport.
+class PlaneClient:
+    """One connected websocket with the `/_xy` channel open.
 
-    By default the token goes only in the URL, as a wrapper that predates the
-    auth payload presents it. When ``url_token`` is given, the URL carries that
-    one instead and ``client_token`` rides in the namespace's CONNECT auth
-    payload, as the wrapper sends the tab's current token.
+    Mirrors what XYChart.jsx does through `getChannel("/_xy")`: the app's own
+    event websocket, opened by a `_connect` frame the backend acknowledges
+    with `_handshake`, one `_open` for the channel, and every data plane frame
+    arriving as `(metadata, attachments)`.
     """
-    client = socketio.AsyncClient(reconnection=False)
-    await client.connect(
-        f"{base_url}?token={client_token if url_token is None else url_token}",
-        socketio_path="/_event",
-        namespaces=["/_xy"],
-        transports=["websocket"],
-        auth=None if url_token is None else {"token": client_token},
-    )
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        ws: aiohttp.ClientWebSocketResponse,
+        client_token: str = "",
+    ):
+        self._session = session
+        self._ws = ws
+        # The client token the backend linked this socket to: the one the
+        # connect frame presented, unless the backend announced another with
+        # `new_token` before the handshake, as it does for a token-less tab.
+        self.token = client_token
+        self.connected = True
+        self.payloads: asyncio.Queue = asyncio.Queue()
+        self.messages: asyncio.Queue = asyncio.Queue()
+        self.errors: asyncio.Queue = asyncio.Queue()
+        self._handshaken = asyncio.Event()
+        self._opened = asyncio.Event()
+        self.reader_error: Optional[BaseException] = None
+        self._queues = {
+            "payload": self.payloads,
+            "msg": self.messages,
+            "err": self.errors,
+        }
+        self._reader = asyncio.create_task(self._read_forever())
+
+    async def _read_forever(self) -> None:
+        try:
+            await self._read_frames()
+        except (asyncio.CancelledError, ConnectionResetError):
+            raise  # ordinary teardown
+        except Exception as error:  # noqa: BLE001 - the wire is what's under test
+            # A malformed frame is the failure this suite exists to catch, so
+            # it must not surface as "everything timed out". Hand it to every
+            # waiter instead of dying quietly with an unretrieved exception.
+            self.reader_error = error
+            for queue in self._queues.values():
+                queue.put_nowait(error)
+
+    async def _read_frames(self) -> None:
+        with contextlib.suppress(asyncio.CancelledError, ConnectionResetError):
+            async for frame in self._ws:
+                if frame.type == aiohttp.WSMsgType.BINARY:
+                    event, data, channel, buffers = decode_channel_frame(frame.data)
+                elif frame.type == aiohttp.WSMsgType.TEXT:
+                    decoded = json.loads(frame.data)
+                    event = decoded[0]
+                    data = decoded[1] if len(decoded) > 1 else None
+                    channel = decoded[2] if len(decoded) > 2 else None
+                    buffers = []
+                else:
+                    continue
+                if event == "_ping":
+                    await self._ws.send_str(json.dumps(["_pong"]))
+                    continue
+                if event == "new_token":
+                    self.token = data
+                    continue
+                if event == "_handshake":
+                    self._handshaken.set()
+                    continue
+                if event == "_opened" and channel == XY_PLANE:
+                    self._opened.set()
+                    continue
+                queue = self._queues.get(event) if channel == XY_PLANE else None
+                if queue is not None:
+                    queue.put_nowait((data, buffers))
+
+    async def emit(self, event: str, data: Any) -> None:
+        """Send one data plane message on the `/_xy` channel."""
+        await self._ws.send_str(json.dumps([event, data, XY_PLANE]))
+
+    async def open_session(self, connect_event: str = "_connect") -> None:
+        # The backend opens a session only for a socket whose first frame is
+        # `_connect`, as websocket.js sends on open. It carries the client
+        # token in its auth payload, and no boot event.
+        await self._ws.send_str(json.dumps([connect_event, {"token": self.token}]))
+        await self._await_setup(self._handshaken, "the handshake")
+
+    async def open_plane(self) -> None:
+        await self.emit("_open", None)
+        await self._await_setup(self._opened, "the channel opened")
+
+    async def _await_setup(self, step: asyncio.Event, what: str) -> None:
+        """Wait for one setup step, failing at once if the reader stops first.
+
+        A malformed frame or a socket the backend closed ends the reader; the
+        cause belongs in the failure, not behind a timeout.
+        """
+        waiter = asyncio.ensure_future(step.wait())
+        try:
+            await asyncio.wait(
+                {waiter, self._reader}, timeout=5.0, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            waiter.cancel()
+        if step.is_set():
+            return
+        if self.reader_error is not None:
+            raise AssertionError(
+                f"the data plane reader failed before {what}"
+            ) from self.reader_error
+        if self._reader.done():
+            raise AssertionError(
+                f"the backend closed the socket (code {self._ws.close_code}) before {what}"
+            )
+        raise TimeoutError(f"no {what} within 5s")
+
+    async def close(self) -> None:
+        """Stop reading and close the socket and its session, raising nothing."""
+        if not self.connected:
+            return
+        self.connected = False
+        self._reader.cancel()
+        # Only the two outcomes teardown can legitimately produce: the
+        # cancellation just requested, and a reset from the socket going away.
+        # Anything else is a defect and should reach the test.
+        with contextlib.suppress(asyncio.CancelledError, ConnectionResetError):
+            await self._reader
+        await self._ws.close()
+        await self._session.close()
+
+    async def disconnect(self) -> None:
+        if not self.connected:
+            return
+        await self.close()
+        if self.reader_error is not None:
+            # The failure was handed to every waiter, but a test that finished
+            # its assertions without reading again would never have popped it —
+            # and a broken wire must not leave the suite green. Raised after the
+            # socket is closed so a failing test still tears down cleanly.
+            raise AssertionError("the data plane reader failed") from self.reader_error
+
+
+async def connect_client(
+    base_url: str, client_token: str = CLIENT_TOKEN, *, connect_event: str = "_connect"
+) -> PlaneClient:
+    """Connect the way XYChart.jsx does: the app socket, token in the connect frame.
+
+    A client that cannot finish setup is closed, session included, before the
+    failure propagates. `connect_event` replaces the frame that opens the
+    session, for the tests of a socket the backend refuses.
+    """
+    session = aiohttp.ClientSession()
+    client: Optional[PlaneClient] = None
+    try:
+        ws = await session.ws_connect(f"{base_url.replace('http', 'ws')}/_event")
+        client = PlaneClient(session, ws, client_token)
+        await client.open_session(connect_event)
+        await client.open_plane()
+    except BaseException:
+        if client is None:
+            await session.close()
+        else:
+            await client.close()
+        raise
     return client
 
 
 class Collector:
-    """Buffers events from one client for ordered assertions."""
+    """Buffers events from one client for ordered assertions.
 
-    def __init__(self, client: socketio.AsyncClient) -> None:
-        self.payloads: asyncio.Queue = asyncio.Queue()
-        self.messages: asyncio.Queue = asyncio.Queue()
-        self.errors: asyncio.Queue = asyncio.Queue()
-        client.on("payload", self.payloads.put, namespace="/_xy")
-        client.on("msg", self.messages.put, namespace="/_xy")
-        client.on("err", self.errors.put, namespace="/_xy")
+    Every queue holds `(metadata, attachments)`: the two halves of a channel
+    frame, kept apart the way the browser receives them.
+    """
+
+    def __init__(self, client: PlaneClient) -> None:
+        self.payloads = client.payloads
+        self.messages = client.messages
+        self.errors = client.errors
 
     @staticmethod
     async def next(queue: asyncio.Queue, timeout: float = 5.0):
-        return await asyncio.wait_for(queue.get(), timeout)
+        frame = await asyncio.wait_for(queue.get(), timeout)
+        if isinstance(frame, BaseException):
+            raise AssertionError("the data plane reader failed") from frame
+        return frame
+
+
+class FakeSession:
+    """A channel session for the tests that drive handlers directly.
+
+    Registering one through `on_open` means the real transport seams (rooms,
+    per-connection store, liveness) stay under test instead of being patched
+    out; only the send paths are recorded.
+    """
+
+    def __init__(self, sid: str, client_token: str = CLIENT_TOKEN) -> None:
+        self.sid = sid
+        self.client_token = client_token
+        self.data: dict[str, Any] = {}
+        self.open = True
+        self.rooms: set[str] = set()
+        self.sent: list[tuple[str, Any, list]] = []
+
+    def join(self, room: str) -> None:
+        self.rooms.add(room)
+
+    def leave(self, room: str) -> None:
+        self.rooms.discard(room)
+
+    async def send(self, event: str, data: Any, buffers: list) -> None:
+        self.sent.append((event, data, list(buffers)))
+
+
+async def open_fake_session(channel: XYChannel, sid: str, **kwargs) -> FakeSession:
+    session = FakeSession(sid, **kwargs)
+    await channel.on_open(session)  # type: ignore[arg-type]
+    return session
 
 
 def run(coro):
@@ -150,7 +355,7 @@ class _ObservedLock:
 
 def test_payload_build_serializes_with_view_push_per_figure(_fresh_registry, monkeypatch):
     """Payload emitter state and row-mask construction cannot overlap."""
-    import reflex_xy.namespace as namespace_module
+    import reflex_xy.data_plane as data_plane_module
 
     primary = _fresh_registry.publish("primary", make_figure(8), broadcast=False)
     other = _fresh_registry.publish("other", make_figure(8), broadcast=False)
@@ -173,17 +378,17 @@ def test_payload_build_serializes_with_view_push_per_figure(_fresh_registry, mon
         other_view_entered.set()
         return {"type": "state_patch"}, []
 
-    namespace = XYNamespace(_fresh_registry)
+    channel = XYChannel(_fresh_registry)
 
-    async def emit(*_args, **_kwargs):
+    async def send(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(namespace_module, "_build_wire_payload", blocked_payload)
-    monkeypatch.setattr(namespace, "emit", emit)
+    monkeypatch.setattr(data_plane_module, "_build_wire_payload", blocked_payload)
+    monkeypatch.setattr(channel, "_send", send)
 
     async def main():
         tasks = []
-        payload_task = asyncio.create_task(namespace._send_payload("sid", "primary", primary))
+        payload_task = asyncio.create_task(channel._send_payload("sid", "primary", primary))
         tasks.append(payload_task)
         try:
             assert await asyncio.to_thread(payload_started.wait, 1.0)
@@ -218,7 +423,7 @@ def test_payload_build_serializes_with_view_push_per_figure(_fresh_registry, mon
 
 def test_interaction_serializes_with_view_push_per_figure(_fresh_registry, monkeypatch):
     """Interaction/drill state and caller-thread view writes cannot overlap."""
-    import reflex_xy.namespace as namespace_module
+    import reflex_xy.data_plane as data_plane_module
 
     primary = _fresh_registry.publish("primary", make_figure(8), broadcast=False)
     other = _fresh_registry.publish("other", make_figure(8), broadcast=False)
@@ -241,13 +446,13 @@ def test_interaction_serializes_with_view_push_per_figure(_fresh_registry, monke
         other_view_entered.set()
         return {"type": "state_patch"}, []
 
-    namespace = XYNamespace(_fresh_registry)
-    monkeypatch.setattr(namespace_module, "handle_message", blocked_interaction)
+    channel = XYChannel(_fresh_registry)
+    monkeypatch.setattr(data_plane_module, "handle_message", blocked_interaction)
 
     async def main():
         tasks = []
         interaction_task = asyncio.create_task(
-            namespace.on_msg(
+            channel.on_msg(
                 "sid",
                 {"fig": "primary", "v": primary.version, "m": {"type": "pick"}},
             )
@@ -282,14 +487,81 @@ def test_interaction_serializes_with_view_push_per_figure(_fresh_registry, monke
     assert other.active_operations == 0
 
 
+def test_a_refused_session_fails_setup_at_once_and_closes_it(monkeypatch):
+    """A socket the backend refuses fails `connect_client` with the cause.
+
+    A socket whose first frame is not `_connect` never becomes a session: the
+    backend closes it before the handshake. The setup waits must notice the
+    reader stopping rather than run out their timeout, and the session must
+    not leak.
+    """
+    sessions: list[aiohttp.ClientSession] = []
+    open_session = aiohttp.ClientSession
+
+    def recording_session() -> aiohttp.ClientSession:
+        sessions.append(session := open_session())
+        return session
+
+    monkeypatch.setattr(aiohttp, "ClientSession", recording_session)
+
+    async def main():
+        async with data_plane_server() as (url, _):
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            with pytest.raises(AssertionError, match=r"closed the socket .* before the handshake"):
+                await connect_client(url, connect_event="_not_connect")
+            assert loop.time() - started < 2.0
+
+    run(main())
+    assert [session.closed for session in sessions] == [True]
+
+
+def test_a_broken_frame_fails_the_test_even_if_nothing_reads_it(_fresh_registry, monkeypatch):
+    """The harness must not let a broken wire pass as a green run.
+
+    Both halves have to hold: the reader has to *record* a decode failure
+    rather than die quietly, and teardown has to raise it. A test that has
+    finished its assertions never pops a queue again, so teardown is the last
+    place the failure can be noticed — and a reader that silently stopped
+    recording would make every other test in this file vacuous.
+
+    The frame really is decoded here; only the decoder is replaced, because a
+    real server cannot be made to emit a frame its own encoder would refuse.
+    """
+
+    def explode(frame):
+        raise ValueError("frame did not decode")
+
+    async def main():
+        token = registry.register(make_figure(8))
+        async with data_plane_server() as (url, _):
+            client = await connect_client(url)  # opened before the decoder breaks
+            # Patched on this module object: the reader resolves the decoder
+            # as a global here, and a dotted path would patch a second import
+            # of this file rather than the one running.
+            monkeypatch.setattr(sys.modules[__name__], "decode_channel_frame", explode)
+            await client.emit("sub", {"fig": token, "mid": "m1"})
+
+            # The error reaches the waiters rather than stranding them.
+            with pytest.raises(AssertionError, match="reader failed"):
+                await Collector.next(client.payloads)
+            assert isinstance(client.reader_error, ValueError)
+
+            # And teardown raises it too, for the test that never reads again.
+            with pytest.raises(AssertionError, match="reader failed"):
+                await client.disconnect()
+
+    run(main())
+
+
 def test_sub_delivers_spec_and_binary_columns(_fresh_registry):
     async def main():
         token = registry.register(make_figure(64))
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "px": 640, "mid": "m1"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": token, "px": 640, "mid": "m1"})
+            payload, buffers = await collector.next(collector.payloads)
             await client.disconnect()
         assert payload["fig"] == token
         assert payload["version"] == 1
@@ -297,9 +569,9 @@ def test_sub_delivers_spec_and_binary_columns(_fresh_registry):
         spec = payload["spec"]
         assert spec["buffer_layout"] == "split"
         assert len(spec["traces"]) == 1
-        buffers = payload["buffers"]
-        # Binary columns arrive as raw bytes (the JS client sees ArrayBuffers):
-        # no base64, no JSON numbers (§29 preserved across this transport).
+        # Binary columns arrive as the frame's attachments, never inside the
+        # envelope: no base64, no JSON numbers (§29 preserved on this transport).
+        assert "buffers" not in payload
         assert all(isinstance(b, (bytes, bytearray)) for b in buffers)
         xcol = np.frombuffer(buffers[0], dtype=np.float32)
         assert len(xcol) == 64
@@ -308,31 +580,31 @@ def test_sub_delivers_spec_and_binary_columns(_fresh_registry):
 
 
 def test_sub_over_attachment_limit_ships_single_blob(_fresh_registry):
-    """socket.io-parser's browser Decoder defaults to `maxAttachments: 10` and
-    closes the WHOLE shared websocket ("too many attachments" -> "parse
-    error") on any binary packet exceeding it — which then reconnect-loops
-    the app. Buffer-heavy figures must fall back to the joined single-blob
-    payload, which the wrapper's `toSpans` handles via `buffer_layout`."""
+    """A channel frame declares its attachment count, and Reflex refuses to
+    encode or decode more than MAX_MESSAGE_BUFFERS of them. Buffer-heavy
+    figures must fall back to the joined single-blob payload, which the
+    wrapper's `toSpans` handles via `buffer_layout`."""
 
     async def main():
         xs = np.linspace(0.0, 1.0, 64)
+        # Four buffers per trace (x, y, color, size): 17 traces clears the cap.
         figure = xy.scatter_chart(
-            *[xy.scatter(xs, xs * k, color=xs, size=xs) for k in (1.0, 2.0, 3.0)],
+            *[xy.scatter(xs, xs * k, color=xs, size=xs) for k in range(1, 18)],
             width=640,
             height=400,
         ).figure()
         _, raw = figure.build_payload_split(640)
-        assert len(raw) > 10, "premise: this figure must exceed the parser cap"
+        assert len(raw) >= OVER_THE_CAP, "premise: this figure must exceed the frame cap"
         token = registry.register(figure)
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "px": 640}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": token, "px": 640})
+            payload, buffers = await collector.next(collector.payloads)
             await client.disconnect()
         assert payload["fig"] == token
         assert payload["spec"].get("buffer_layout") != "split"
-        assert len(payload["buffers"]) == 1
+        assert len(buffers) == 1
 
     run(main())
 
@@ -342,7 +614,7 @@ def test_sub_over_attachment_limit_ships_single_blob(_fresh_registry):
     [("append", True), ("selection_rows", False)],
 )
 def test_broadcast_over_attachment_limit_answers_err_not_msg(_fresh_registry, message_type, resync):
-    """Room pushes over the parser cap fail loud without an invalid packet.
+    """Room pushes over the frame cap fail loud without an unencodable frame.
 
     Only append needs a payload resync: a generation-stamped view-state push
     does not itself advance the figure.
@@ -350,15 +622,15 @@ def test_broadcast_over_attachment_limit_answers_err_not_msg(_fresh_registry, me
 
     async def main():
         token = registry.register(make_figure(16))
-        async with data_plane_server() as (url, namespace):
+        async with data_plane_server() as (url, channel):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "px": 640}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "px": 640})
             await collector.next(collector.payloads)
-            await namespace.broadcast_message(
-                token, {"type": message_type}, [b"\x00" * 4] * 11, version=2
+            await channel.broadcast_message(
+                token, {"type": message_type}, [b"\x00" * 4] * OVER_THE_CAP, version=2
             )
-            error = await collector.next(collector.errors)
+            error, _ = await collector.next(collector.errors)
             await client.disconnect()
         assert error["fig"] == token
         assert "attachment" in error["error"]
@@ -370,28 +642,26 @@ def test_broadcast_over_attachment_limit_answers_err_not_msg(_fresh_registry, me
 
 def test_msg_reply_over_attachment_limit_answers_err_not_msg(_fresh_registry, monkeypatch):
     """The `on_msg` reply guard: channel replies are bounded by construction,
-    so a reply over the parser's attachment cap is a contract violation — the
-    client must get an `err` envelope, never a `msg` whose packet the browser
-    parser would reject (closing the shared websocket)."""
+    so a reply over the frame's attachment cap is a contract violation — the
+    client must get an `err` envelope, never a `msg` frame Reflex would refuse
+    to encode (silently losing the reply)."""
 
-    from reflex_xy import namespace as namespace_module
+    from reflex_xy import data_plane as data_plane_module
 
     def oversized_reply(figure, message, buffers):
-        return {"kind": "pick"}, [b"\x00" * 4] * 11
+        return {"kind": "pick"}, [b"\x00" * 4] * OVER_THE_CAP
 
-    monkeypatch.setattr(namespace_module, "handle_message", oversized_reply)
+    monkeypatch.setattr(data_plane_module, "handle_message", oversized_reply)
 
     async def main():
         token = registry.register(make_figure(16))
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "px": 640}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "px": 640})
             await collector.next(collector.payloads)
-            await client.emit(
-                "msg", {"fig": token, "m": {"kind": "pick"}, "mid": "m1"}, namespace="/_xy"
-            )
-            error = await collector.next(collector.errors)
+            await client.emit("msg", {"fig": token, "m": {"kind": "pick"}, "mid": "m1"})
+            error, _ = await collector.next(collector.errors)
             await client.disconnect()
         assert error["fig"] == token
         assert "attachment" in error["error"]
@@ -406,7 +676,7 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
 
             # pick -> exact f64 row readout, mid echoed for mount routing
@@ -417,9 +687,8 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
                     "mid": "m1",
                     "m": {"type": "pick", "trace": 0, "index": 3, "seq": 7},
                 },
-                namespace="/_xy",
             )
-            reply = await collector.next(collector.messages)
+            reply, _ = await collector.next(collector.messages)
             assert reply["mid"] == "m1"
             assert reply["message"]["type"] == "pick_result"
             assert reply["message"]["seq"] == 7
@@ -427,7 +696,7 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
             assert row["x"] == pytest.approx(3 / 15)
             assert row["y"] == pytest.approx(3 / 15 * 3.0)
 
-            # select -> selection mask as binary buffers
+            # select -> selection mask as binary attachments
             await client.emit(
                 "msg",
                 {
@@ -435,16 +704,15 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
                     "mid": "m1",
                     "m": {"type": "select", "x0": 0.0, "x1": 0.5, "y0": 0.0, "y1": 3.0},
                 },
-                namespace="/_xy",
             )
-            sel = await collector.next(collector.messages)
+            sel, mask = await collector.next(collector.messages)
             assert sel["message"]["type"] == "selection"
             assert sel["message"]["total"] == 8
-            assert len(sel["buffers"]) == 1
+            assert len(mask) == 1
 
             # malformed messages are dropped silently, never crash the server
-            await client.emit("msg", {"fig": token, "m": ["not", "a", "dict"]}, namespace="/_xy")
-            await client.emit("msg", "garbage", namespace="/_xy")
+            await client.emit("msg", {"fig": token, "m": ["not", "a", "dict"]})
+            await client.emit("msg", "garbage")
             await client.emit(
                 "msg",
                 {
@@ -452,9 +720,8 @@ def test_msg_round_trip_pick_and_select(_fresh_registry):
                     "mid": "m1",
                     "m": {"type": "pick", "trace": 0, "index": 5, "seq": 8},
                 },
-                namespace="/_xy",
             )
-            after = await collector.next(collector.messages)
+            after, _ = await collector.next(collector.messages)
             assert after["message"]["seq"] == 8
             await client.disconnect()
 
@@ -467,7 +734,7 @@ def test_select_round_trip_includes_semantic_rows(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
             await client.emit(
                 "msg",
@@ -484,9 +751,8 @@ def test_select_round_trip_includes_semantic_rows(_fresh_registry):
                         "include_rows": True,
                     },
                 },
-                namespace="/_xy",
             )
-            reply = await collector.next(collector.messages)
+            reply, _ = await collector.next(collector.messages)
             await client.disconnect()
         message = reply["message"]
         assert message["version"] == 1
@@ -503,16 +769,14 @@ def test_stale_message_versions_are_dropped(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
             registry.publish(token, make_figure(16))
-            payload = await collector.next(collector.payloads)
+            payload, _ = await collector.next(collector.payloads)
             assert payload["version"] == 2
 
             message = {"type": "pick", "trace": 0, "index": 2, "seq": 21}
-            await client.emit(
-                "msg", {"fig": token, "mid": "m1", "v": 1, "m": message}, namespace="/_xy"
-            )
+            await client.emit("msg", {"fig": token, "mid": "m1", "v": 1, "m": message})
             with pytest.raises(asyncio.TimeoutError):
                 await Collector.next(collector.messages, timeout=0.15)
 
@@ -526,21 +790,18 @@ def test_stale_message_versions_are_dropped(_fresh_registry):
                         "v": malformed_version,
                         "m": message,
                     },
-                    namespace="/_xy",
                 )
                 with pytest.raises(asyncio.TimeoutError):
                     await Collector.next(collector.messages, timeout=0.1)
 
             message["seq"] = 21
-            await client.emit(
-                "msg", {"fig": token, "mid": "m1", "v": 2, "m": message}, namespace="/_xy"
-            )
-            current = await collector.next(collector.messages)
+            await client.emit("msg", {"fig": token, "mid": "m1", "v": 2, "m": message})
+            current, _ = await collector.next(collector.messages)
             assert current["message"]["seq"] == 21
 
             message["seq"] = 22
-            await client.emit("msg", {"fig": token, "mid": "m1", "m": message}, namespace="/_xy")
-            compatible = await collector.next(collector.messages)
+            await client.emit("msg", {"fig": token, "mid": "m1", "m": message})
+            compatible, _ = await collector.next(collector.messages)
             assert compatible["message"]["seq"] == 22
             await client.disconnect()
 
@@ -556,14 +817,14 @@ def test_reply_from_replaced_generation_is_dropped(_fresh_registry, monkeypatch)
         assert resume.wait(timeout=5)
         return {"type": "pick_result", "seq": 99, "row": None}, []
 
-    monkeypatch.setattr("reflex_xy.namespace.handle_message", slow_handle_message)
+    monkeypatch.setattr("reflex_xy.data_plane.handle_message", slow_handle_message)
 
     async def main():
         token = registry.register(make_figure(16))
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
 
             await client.emit(
@@ -574,13 +835,12 @@ def test_reply_from_replaced_generation_is_dropped(_fresh_registry, monkeypatch)
                     "v": 1,
                     "m": {"type": "pick", "trace": 0, "index": 2, "seq": 99},
                 },
-                namespace="/_xy",
             )
             assert await asyncio.to_thread(started.wait, 5)
             registry.publish(token, make_figure(32))
             resume.set()
 
-            replacement = await collector.next(collector.payloads)
+            replacement, _ = await collector.next(collector.payloads)
             assert replacement["version"] == 2
             with pytest.raises(asyncio.TimeoutError):
                 await Collector.next(collector.messages, timeout=0.15)
@@ -590,18 +850,15 @@ def test_reply_from_replaced_generation_is_dropped(_fresh_registry, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("owner_token", "url_token"),
+    "owner_token",
     [
-        # Reflex before session binding: the tab's UUID token is in the URL.
-        (CLIENT_TOKEN, None),
-        # Session-backed Reflex: a fresh tab's URL token is blank, and the
-        # server replaces it with a session-bound one after connecting.
-        (SIGNED_TOKEN, ""),
-        # A saved UUID token, which the server replaces the same way.
-        (SIGNED_TOKEN, CLIENT_TOKEN),
+        # Reflex before session binding: a UUID.
+        CLIENT_TOKEN,
+        # Session-backed Reflex: a session-bound `<nonce>.<tag>` token.
+        SIGNED_TOKEN,
     ],
 )
-def test_state_token_affinity_enforced(_fresh_registry, owner_token, url_token):
+def test_state_token_affinity_enforced(_fresh_registry, owner_token):
     async def main():
         state_token = build_state_token(owner_token, "root.some_state", "chart")
         registry.publish(state_token, make_figure(8), broadcast=False)
@@ -610,51 +867,17 @@ def test_state_token_affinity_enforced(_fresh_registry, owner_token, url_token):
             # be able to subscribe to this figure.
             thief = await connect_client(url, client_token=OTHER_TOKEN)
             thief_collector = Collector(thief)
-            await thief.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
-            err = await thief_collector.next(thief_collector.errors)
-            assert err == {"fig": state_token, "error": "figure belongs to another session"}
+            await thief.emit("sub", {"fig": state_token, "mid": "m1"})
+            err, _ = await thief_collector.next(thief_collector.errors)
+            assert "another session" in err["error"]
 
-            owner = await connect_client(url, client_token=owner_token, url_token=url_token)
+            owner = await connect_client(url, client_token=owner_token)
             owner_collector = Collector(owner)
-            await owner.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
-            payload = await owner_collector.next(owner_collector.payloads)
+            await owner.emit("sub", {"fig": state_token, "mid": "m1"})
+            payload, _ = await owner_collector.next(owner_collector.payloads)
             assert payload["fig"] == state_token
             await thief.disconnect()
             await owner.disconnect()
-
-    run(main())
-
-
-def test_subscription_carries_the_tabs_current_client_token(_fresh_registry):
-    """A fresh tab's namespace connects before Reflex issues its token.
-
-    Session-backed Reflex sends ``new_token`` after the transport opens, so a
-    chart that mounts first connects ``/_xy`` with a blank token. The wrapper
-    sends the tab's current token with each ``sub``; the connection keeps it
-    for later requests.
-    """
-
-    async def main():
-        state_token = build_state_token(SIGNED_TOKEN, "root.some_state", "chart")
-        other_token = build_state_token(SIGNED_TOKEN, "root.some_state", "other")
-        registry.publish(state_token, make_figure(8), broadcast=False)
-        registry.publish(other_token, make_figure(8), broadcast=False)
-        async with data_plane_server() as (url, _):
-            client = await connect_client(url, client_token="", url_token="")
-            collector = Collector(client)
-            await client.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
-            err = await collector.next(collector.errors)
-            assert err == {"fig": state_token, "error": "figure belongs to another session"}
-
-            await client.emit(
-                "sub", {"fig": state_token, "mid": "m1", "token": SIGNED_TOKEN}, namespace="/_xy"
-            )
-            payload = await collector.next(collector.payloads)
-            assert payload["fig"] == state_token
-            await client.emit("sub", {"fig": other_token, "mid": "m2"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
-            assert payload["fig"] == other_token
-            await client.disconnect()
 
     run(main())
 
@@ -673,10 +896,10 @@ def test_registry_miss_rebuilds_from_hook(_fresh_registry):
         async with data_plane_server(rebuild=rebuild) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": state_token, "mid": "m1"})
+            payload, buffers = await collector.next(collector.payloads)
             assert payload["fig"] == state_token
-            assert len(payload["buffers"]) == 2
+            assert len(buffers) == 2
             await client.disconnect()
         assert rebuilt == [state_token]
         assert registry.get(state_token) is not None
@@ -701,22 +924,20 @@ def test_concurrent_registry_misses_share_one_current_rebuild(_fresh_registry, m
         await resume.wait()
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(token, entry):
         broadcasts.append((token, entry))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
+        await open_fake_session(channel, "sid-1")
+        await open_fake_session(channel, "sid-2")
         data = {"fig": state_token}
-        first = asyncio.create_task(namespace._entry_for("sid-1", data, allow_rebuild=True))
+        first = asyncio.create_task(channel._entry_for("sid-1", data, allow_rebuild=True))
         await started.wait()
-        second = asyncio.create_task(namespace._entry_for("sid-2", data, allow_rebuild=True))
+        second = asyncio.create_task(channel._entry_for("sid-2", data, allow_rebuild=True))
         await asyncio.sleep(0)
         resume.set()
         results = await asyncio.gather(first, second)
@@ -727,7 +948,7 @@ def test_concurrent_registry_misses_share_one_current_rebuild(_fresh_registry, m
         assert registry.is_current(state_token, entries[0])
         assert all(result[2] for result in results)
         assert broadcasts == [(state_token, entries[0])]
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
 
     run(main())
 
@@ -749,10 +970,7 @@ def test_concurrent_messages_that_miss_drop_old_coordinates(_fresh_registry, mon
         await resume.wait()
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(token, entry):
         assert token == state_token
@@ -762,13 +980,14 @@ def test_concurrent_messages_that_miss_drop_old_coordinates(_fresh_registry, mon
         handled.append((figure, message, buffers))
         return None
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
-    monkeypatch.setattr("reflex_xy.namespace.handle_message", handle)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
+    monkeypatch.setattr("reflex_xy.data_plane.handle_message", handle)
 
     async def main():
+        await open_fake_session(channel, "sid-1")
+        await open_fake_session(channel, "sid-2")
         first = asyncio.create_task(
-            namespace.on_msg(
+            channel.on_msg(
                 "sid-1",
                 {"fig": state_token, "m": {"type": "pick", "trace": 0, "index": 1}},
             )
@@ -777,7 +996,7 @@ def test_concurrent_messages_that_miss_drop_old_coordinates(_fresh_registry, mon
         # Version 1 also matches a fresh worker's rebuilt version. The request
         # must still drop because it was sent before that worker's payload.
         second = asyncio.create_task(
-            namespace.on_msg(
+            channel.on_msg(
                 "sid-2",
                 {
                     "fig": state_token,
@@ -793,7 +1012,7 @@ def test_concurrent_messages_that_miss_drop_old_coordinates(_fresh_registry, mon
 
         assert rebuild_calls == 1
         assert handled == []
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
 
     run(main())
 
@@ -817,10 +1036,7 @@ def test_failed_rebuild_attempt_is_shared_then_later_request_retries(_fresh_regi
             return None
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def send_error(sid, token, error, resync=False):
         errors.append((sid, token, error))
@@ -828,15 +1044,16 @@ def test_failed_rebuild_attempt_is_shared_then_later_request_retries(_fresh_regi
     async def broadcast(token, entry):
         broadcasts.append((token, entry))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "_err", send_error)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "_err", send_error)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
+        for sid in ("sid-1", "sid-2", "sid-3"):
+            await open_fake_session(channel, sid)
         data = {"fig": state_token}
-        first = asyncio.create_task(namespace._entry_for("sid-1", data, allow_rebuild=True))
+        first = asyncio.create_task(channel._entry_for("sid-1", data, allow_rebuild=True))
         await started.wait()
-        second = asyncio.create_task(namespace._entry_for("sid-2", data, allow_rebuild=True))
+        second = asyncio.create_task(channel._entry_for("sid-2", data, allow_rebuild=True))
         await asyncio.sleep(0)
         resume.set()
         first_results = await asyncio.gather(first, second)
@@ -847,9 +1064,9 @@ def test_failed_rebuild_attempt_is_shared_then_later_request_retries(_fresh_regi
         assert sorted(sid for sid, _, _ in errors) == ["sid-1", "sid-2"]
         assert all(token == state_token for _, token, _ in errors)
         assert all(error == "unknown figure token" for _, _, error in errors)
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
 
-        retried = await namespace._entry_for("sid-3", data, allow_rebuild=True)
+        retried = await channel._entry_for("sid-3", data, allow_rebuild=True)
         await asyncio.sleep(0)
         assert rebuild_calls == 2
         assert retried[0] == state_token
@@ -857,7 +1074,7 @@ def test_failed_rebuild_attempt_is_shared_then_later_request_retries(_fresh_regi
         assert retried[2]
         assert registry.is_current(state_token, retried[1])
         assert broadcasts == [(state_token, retried[1])]
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
 
     run(main())
 
@@ -874,7 +1091,6 @@ def test_rebuild_broadcast_failure_removes_generation_and_later_sub_retries(
 
     errors = []
     broadcasts = []
-    joined = []
     sent = []
     rebuild_calls = 0
 
@@ -884,13 +1100,7 @@ def test_rebuild_broadcast_failure_removes_generation_and_later_sub_retries(
         rebuild_calls += 1
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-    namespace._set_server(
-        SimpleNamespace(manager=SimpleNamespace(is_connected=lambda sid, _namespace: True))
-    )
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(token, entry):
         assert token == state_token
@@ -902,36 +1112,33 @@ def test_rebuild_broadcast_failure_removes_generation_and_later_sub_retries(
     async def send_error(sid, token, error, resync=False):
         errors.append((sid, token, error))
 
-    async def enter_room(sid, room):
-        joined.append((sid, room))
-
     async def send_payload(sid, token, entry, **kwargs):
         sent.append((sid, token, entry, kwargs))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
-    monkeypatch.setattr(namespace, "_err", send_error)
-    monkeypatch.setattr(namespace, "enter_room", enter_room)
-    monkeypatch.setattr(namespace, "_send_payload", send_payload)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "_err", send_error)
+    monkeypatch.setattr(channel, "_send_payload", send_payload)
 
     async def main():
-        await namespace.on_sub("sid-1", {"fig": state_token, "mid": "m1"})
+        first = await open_fake_session(channel, "sid-1")
+        second = await open_fake_session(channel, "sid-2")
+        await channel.on_sub("sid-1", {"fig": state_token, "mid": "m1"})
         await asyncio.sleep(0)
 
         assert errors == [("sid-1", state_token, "rebuild failed")]
         assert registry.get(state_token) is None
         assert registry._evicted_versions == {state_token: 3}
-        assert joined == []
+        assert first.rooms == set()
         assert sent == []
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
-        await namespace.on_sub("sid-2", {"fig": state_token, "mid": "m2", "px": 321})
+        await channel.on_sub("sid-2", {"fig": state_token, "mid": "m2", "px": 321})
         await asyncio.sleep(0)
 
         assert rebuild_calls == 2
         assert [entry.version for entry in broadcasts] == [3, 4]
-        assert joined == [("sid-2", namespace._room(state_token))]
+        assert second.rooms == {channel._room(state_token)}
         assert len(sent) == 1
         sid, token, entry, kwargs = sent[0]
         assert (sid, token, entry.version, kwargs) == (
@@ -941,7 +1148,7 @@ def test_rebuild_broadcast_failure_removes_generation_and_later_sub_retries(
             {"px": 321, "mid": "m2"},
         )
         assert registry.is_current(state_token, entry)
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -960,10 +1167,7 @@ def test_rebuild_failure_cleanup_does_not_remove_a_concurrent_replacement(
         assert token_str == state_token
         return make_figure(16)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def fail_after_replacement(token, entry):
         nonlocal replacement
@@ -975,12 +1179,12 @@ def test_rebuild_failure_cleanup_does_not_remove_a_concurrent_replacement(
     async def send_error(sid, token, error, resync=False):
         errors.append((sid, token, error))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", fail_after_replacement)
-    monkeypatch.setattr(namespace, "_err", send_error)
+    monkeypatch.setattr(channel, "broadcast_payload", fail_after_replacement)
+    monkeypatch.setattr(channel, "_err", send_error)
 
     async def main():
-        token, entry, initially_missing = await namespace._entry_for(
+        await open_fake_session(channel, "sid-1")
+        token, entry, initially_missing = await channel._entry_for(
             "sid-1", {"fig": state_token}, allow_rebuild=True
         )
         await asyncio.sleep(0)
@@ -993,7 +1197,7 @@ def test_rebuild_failure_cleanup_does_not_remove_a_concurrent_replacement(
         assert entry.version == 2
         assert registry.is_current(state_token, entry)
         assert errors == []
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -1015,10 +1219,7 @@ def test_rebuild_failure_cleanup_preserves_same_object_authoritative_publish(
         assert token_str == state_token
         return rebuilt_figure
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def fail_then_deliver_from_publish(token, entry):
         nonlocal published
@@ -1038,14 +1239,14 @@ def test_rebuild_failure_cleanup_preserves_same_object_authoritative_publish(
     async def send_error(sid, token, error, resync=False):
         errors.append((sid, token, error))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", fail_then_deliver_from_publish)
-    monkeypatch.setattr(namespace, "_err", send_error)
+    monkeypatch.setattr(channel, "broadcast_payload", fail_then_deliver_from_publish)
+    monkeypatch.setattr(channel, "_err", send_error)
 
     async def main():
         registry.attach_loop(asyncio.get_running_loop())
-        registry.on_publish(namespace.broadcast_payload)
-        token, entry, initially_missing = await namespace._entry_for(
+        registry.on_publish(channel.broadcast_payload)
+        await open_fake_session(channel, "sid-1")
+        token, entry, initially_missing = await channel._entry_for(
             "sid-1", {"fig": state_token}, allow_rebuild=True
         )
         await asyncio.wait_for(delivered.wait(), timeout=1.0)
@@ -1060,7 +1261,7 @@ def test_rebuild_failure_cleanup_preserves_same_object_authoritative_publish(
         assert errors == []
         assert fanouts == [(state_token, entry), (state_token, entry)]
         assert registry._pending_broadcasts == set()
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -1084,20 +1285,17 @@ def test_rebuild_completion_does_not_replace_a_concurrent_state_publish(
         await resume.wait()
         return rebuilt_figure
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(token, entry):
         broadcasts.append((token, entry))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
+        await open_fake_session(channel, "sid-1")
         pending = asyncio.create_task(
-            namespace._entry_for("sid-1", {"fig": state_token}, allow_rebuild=True)
+            channel._entry_for("sid-1", {"fig": state_token}, allow_rebuild=True)
         )
         await started.wait()
         published = registry.publish(state_token, current_figure, broadcast=False)
@@ -1110,7 +1308,7 @@ def test_rebuild_completion_does_not_replace_a_concurrent_state_publish(
         assert entry.figure is current_figure
         assert registry.is_current(state_token, entry)
         assert broadcasts == []
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
 
     run(main())
 
@@ -1124,7 +1322,6 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
     resume = asyncio.Event()
     rebuild_calls = 0
     current_figure = make_figure(48)
-    joined = []
     sent = []
     handled = []
 
@@ -1136,16 +1333,7 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
         await resume.wait()
         return make_figure(16)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-    namespace._set_server(
-        SimpleNamespace(manager=SimpleNamespace(is_connected=lambda sid, _namespace: True))
-    )
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
-
-    async def enter_room(sid, room):
-        joined.append((sid, room))
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def send_payload(sid, token, entry, **kwargs):
         sent.append((sid, token, entry, kwargs))
@@ -1157,15 +1345,16 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
         handled.append((figure, message, buffers))
         return None
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "enter_room", enter_room)
-    monkeypatch.setattr(namespace, "_send_payload", send_payload)
-    monkeypatch.setattr(namespace, "broadcast_payload", unexpected_broadcast)
-    monkeypatch.setattr("reflex_xy.namespace.handle_message", handle)
+    monkeypatch.setattr(channel, "_send_payload", send_payload)
+    monkeypatch.setattr(channel, "broadcast_payload", unexpected_broadcast)
+    monkeypatch.setattr("reflex_xy.data_plane.handle_message", handle)
 
     async def main():
+        await open_fake_session(channel, "sid-original")
+        subscriber = await open_fake_session(channel, "sid-sub")
+        await open_fake_session(channel, "sid-msg")
         original = asyncio.create_task(
-            namespace._entry_for("sid-original", {"fig": state_token}, allow_rebuild=True)
+            channel._entry_for("sid-original", {"fig": state_token}, allow_rebuild=True)
         )
         await started.wait()
         assert registry._active_rebuild_guards
@@ -1176,10 +1365,10 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
 
         message = {"type": "pick", "trace": 0, "index": 1}
         later_sub = asyncio.create_task(
-            namespace.on_sub("sid-sub", {"fig": state_token, "mid": "m1", "px": 321})
+            channel.on_sub("sid-sub", {"fig": state_token, "mid": "m1", "px": 321})
         )
         later_msg = asyncio.create_task(
-            namespace.on_msg(
+            channel.on_msg(
                 "sid-msg",
                 {"fig": state_token, "v": published.version, "m": message},
             )
@@ -1193,7 +1382,7 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
         assert not blocked_at_deadline
         await asyncio.gather(*later_tasks)
 
-        assert joined == [("sid-sub", namespace._room(state_token))]
+        assert subscriber.rooms == {channel._room(state_token)}
         assert sent == [("sid-sub", state_token, published, {"px": 321, "mid": "m1"})]
         assert handled == [(current_figure, message, None)]
         assert not original.done()
@@ -1205,7 +1394,7 @@ def test_later_requests_bypass_slow_rebuild_after_authoritative_publish(
         assert original_result == (state_token, published, True)
         assert rebuild_calls == 1
         assert registry.is_current(state_token, published)
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -1235,10 +1424,7 @@ def test_rebuild_completion_does_not_resurrect_after_a_newer_release(_fresh_regi
             await resume.wait()
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def send_error(sid, token, error, resync=False):
         errors.append((sid, token, error))
@@ -1246,13 +1432,14 @@ def test_rebuild_completion_does_not_resurrect_after_a_newer_release(_fresh_regi
     async def broadcast(token, entry):
         broadcasts.append((token, entry))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "_err", send_error)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "_err", send_error)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
+        await open_fake_session(channel, "sid-1")
+        await open_fake_session(channel, "sid-2")
         data = {"fig": state_token}
-        pending = asyncio.create_task(namespace._entry_for("sid-1", data, allow_rebuild=True))
+        pending = asyncio.create_task(channel._entry_for("sid-1", data, allow_rebuild=True))
         await started.wait()
 
         # The canonical builder evaluated to None after this rebuild began.
@@ -1268,10 +1455,10 @@ def test_rebuild_completion_does_not_resurrect_after_a_newer_release(_fresh_regi
         assert registry.get(state_token) is None
         assert registry._evicted_versions == {state_token: 2}
         assert broadcasts == []
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
-        retried = await namespace._entry_for("sid-2", data, allow_rebuild=True)
+        retried = await channel._entry_for("sid-2", data, allow_rebuild=True)
         await asyncio.sleep(0)
 
         assert rebuild_calls == 2
@@ -1281,7 +1468,7 @@ def test_rebuild_completion_does_not_resurrect_after_a_newer_release(_fresh_regi
         assert retried[2]
         assert registry.is_current(state_token, retried[1])
         assert broadcasts == [(state_token, retried[1])]
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -1305,26 +1492,24 @@ def test_later_request_rebuilds_while_invalidated_builder_is_still_hung(
             await resume_old.wait()
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-
-    async def get_session(_sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(_token, _entry):
         return None
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
+        await open_fake_session(channel, "sid-old")
+        await open_fake_session(channel, "sid-new")
         data = {"fig": state_token}
-        old = asyncio.create_task(namespace._entry_for("sid-old", data, allow_rebuild=True))
+        old = asyncio.create_task(channel._entry_for("sid-old", data, allow_rebuild=True))
         await started.wait()
         registry.release(state_token)
         assert not registry._active_rebuild_guards
 
         newer = await asyncio.wait_for(
-            namespace._entry_for("sid-new", data, allow_rebuild=True), timeout=1.0
+            channel._entry_for("sid-new", data, allow_rebuild=True), timeout=1.0
         )
         assert rebuild_calls == 2
         assert newer[1] is not None
@@ -1335,7 +1520,7 @@ def test_later_request_rebuilds_while_invalidated_builder_is_still_hung(
         old_result = await old
         assert old_result[1] is newer[1]
         await asyncio.sleep(0)
-        assert namespace._rebuild_attempts == {}
+        assert channel._rebuild_attempts == {}
         assert registry._active_rebuild_guards == {}
 
     run(main())
@@ -1347,7 +1532,6 @@ def test_sub_sends_current_replacement_when_publish_lands_before_join(_fresh_reg
     state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
     rebuilt_figure = make_figure(16)
     replacement_figure = make_figure(48)
-    joined = []
     sent = []
     replacement = None
 
@@ -1355,13 +1539,7 @@ def test_sub_sends_current_replacement_when_publish_lands_before_join(_fresh_reg
         assert token_str == state_token
         return rebuilt_figure
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-    namespace._set_server(
-        SimpleNamespace(manager=SimpleNamespace(is_connected=lambda sid, _namespace: True))
-    )
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def broadcast(token, entry):
         nonlocal replacement
@@ -1371,22 +1549,18 @@ def test_sub_sends_current_replacement_when_publish_lands_before_join(_fresh_reg
         # joins. The direct response must therefore re-read this generation.
         replacement = registry.publish(state_token, replacement_figure, broadcast=False)
 
-    async def enter_room(sid, room):
-        joined.append((sid, room))
-
     async def send_payload(sid, token, entry, **kwargs):
         sent.append((sid, token, entry, kwargs))
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
-    monkeypatch.setattr(namespace, "enter_room", enter_room)
-    monkeypatch.setattr(namespace, "_send_payload", send_payload)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "_send_payload", send_payload)
 
     async def main():
-        await namespace.on_sub("sid-1", {"fig": state_token, "mid": "m1", "px": 321})
+        session = await open_fake_session(channel, "sid-1")
+        await channel.on_sub("sid-1", {"fig": state_token, "mid": "m1", "px": 321})
 
         assert replacement is not None
-        assert joined == [("sid-1", namespace._room(state_token))]
+        assert session.rooms == {channel._room(state_token)}
         assert len(sent) == 1
         sid, token, entry, kwargs = sent[0]
         assert (sid, token) == ("sid-1", state_token)
@@ -1404,7 +1578,6 @@ def test_slow_sub_does_not_restore_membership_after_disconnect(_fresh_registry, 
     state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
     started = asyncio.Event()
     resume = asyncio.Event()
-    connected = {"sid-gone": True}
     sent_payloads = []
 
     async def rebuild(token_str):
@@ -1413,18 +1586,7 @@ def test_slow_sub_does_not_restore_membership_after_disconnect(_fresh_registry, 
         await resume.wait()
         return make_figure(32)
 
-    namespace = XYNamespace(registry, rebuild=rebuild)
-    namespace._set_server(
-        SimpleNamespace(
-            manager=SimpleNamespace(is_connected=lambda sid, _namespace: connected.get(sid, False))
-        )
-    )
-
-    async def get_session(sid):
-        return {"client_token": CLIENT_TOKEN}
-
-    async def enter_room(sid, room):
-        raise AssertionError("disconnected SID must not re-enter a room")
+    channel = XYChannel(registry, rebuild=rebuild)
 
     async def send_payload(*args, **kwargs):
         sent_payloads.append((args, kwargs))
@@ -1432,29 +1594,27 @@ def test_slow_sub_does_not_restore_membership_after_disconnect(_fresh_registry, 
     async def broadcast(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(namespace, "get_session", get_session)
-    monkeypatch.setattr(namespace, "enter_room", enter_room)
-    monkeypatch.setattr(namespace, "_send_payload", send_payload)
-    monkeypatch.setattr(namespace, "broadcast_payload", broadcast)
+    monkeypatch.setattr(channel, "_send_payload", send_payload)
+    monkeypatch.setattr(channel, "broadcast_payload", broadcast)
 
     async def main():
-        pending = asyncio.create_task(
-            namespace.on_sub("sid-gone", {"fig": state_token, "mid": "m1"})
-        )
+        session = await open_fake_session(channel, "sid-gone")
+        pending = asyncio.create_task(channel.on_sub("sid-gone", {"fig": state_token, "mid": "m1"}))
         await started.wait()
-        connected["sid-gone"] = False
-        await namespace.on_disconnect("sid-gone")
+        session.open = False
+        await channel.on_close(session)  # type: ignore[arg-type]
         resume.set()
         await pending
 
+        assert session.rooms == set(), "a disconnected SID must not re-enter a room"
         assert sent_payloads == []
         assert registry._rebuildable_subscribers == {}
         assert registry._rebuildable_tokens_by_sid == {}
         entry = registry.get(state_token)
         assert registry.sweep(now=entry.last_access + 1_000_000.0) == [state_token]
         assert registry._evicted_versions == {}
-        assert namespace._subscription_locks == {}
-        assert namespace._subscription_lock_users == {}
+        assert channel._subscription_locks == {}
+        assert channel._subscription_lock_users == {}
 
     run(main())
 
@@ -1466,15 +1626,15 @@ def test_sub_after_ttl_rebuild_fans_existing_room_before_px_reply(_fresh_registr
     joining mount receives exactly one addressed payload built for its px.
     """
 
-    from reflex_xy import namespace as namespace_module
+    from reflex_xy import data_plane as data_plane_module
 
-    build_wire_payload = namespace_module._build_wire_payload
+    build_wire_payload = data_plane_module._build_wire_payload
 
     def tagged_build_wire_payload(figure, px=None):
         spec, buffers = build_wire_payload(figure, px)
         return {**spec, "_test_px": px}, buffers
 
-    monkeypatch.setattr(namespace_module, "_build_wire_payload", tagged_build_wire_payload)
+    monkeypatch.setattr(data_plane_module, "_build_wire_payload", tagged_build_wire_payload)
     rebuilt = []
 
     async def rebuild(token_str):
@@ -1485,29 +1645,21 @@ def test_sub_after_ttl_rebuild_fans_existing_room_before_px_reply(_fresh_registr
         state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
         registry.publish(state_token, make_figure(16), broadcast=False)
         async with data_plane_server(rebuild=rebuild) as (url, _):
-            existing = await connect_client(url)
-            existing_collector = Collector(existing)
-            await existing.emit(
-                "sub",
-                {"fig": state_token, "px": 640, "mid": "existing"},
-                namespace="/_xy",
-            )
-            first = await existing_collector.next(existing_collector.payloads)
+            # Two mounts of one figure on one page: they share the tab's
+            # websocket, so `mid` is the only thing separating their traffic.
+            client = await connect_client(url)
+            collector = Collector(client)
+            await client.emit("sub", {"fig": state_token, "px": 640, "mid": "existing"})
+            first, _ = await collector.next(collector.payloads)
             assert first["mid"] == "existing"
             assert first["spec"]["_test_px"] == 640
 
             evicted = registry.get(state_token)
             assert registry.sweep(now=evicted.last_access + 1_000_000.0) == [state_token]
 
-            joining = await connect_client(url)
-            joining_collector = Collector(joining)
-            await joining.emit(
-                "sub",
-                {"fig": state_token, "px": 123, "mid": "joining"},
-                namespace="/_xy",
-            )
-            room_payload = await existing_collector.next(existing_collector.payloads)
-            direct_payload = await joining_collector.next(joining_collector.payloads)
+            await client.emit("sub", {"fig": state_token, "px": 123, "mid": "joining"})
+            room_payload, _ = await collector.next(collector.payloads)
+            direct_payload, _ = await collector.next(collector.payloads)
 
             assert room_payload["version"] == 2
             assert "mid" not in room_payload
@@ -1516,12 +1668,43 @@ def test_sub_after_ttl_rebuild_fans_existing_room_before_px_reply(_fresh_registr
             assert direct_payload["mid"] == "joining"
             assert direct_payload["spec"]["_test_px"] == 123
             with pytest.raises(asyncio.TimeoutError):
-                await Collector.next(joining_collector.payloads, timeout=0.15)
+                await Collector.next(collector.payloads, timeout=0.15)
 
-            await existing.disconnect()
-            await joining.disconnect()
+            await client.disconnect()
 
         assert rebuilt == [state_token]
+
+    run(main())
+
+
+def test_a_second_tab_gets_its_own_client_token_and_no_affinity(_fresh_registry):
+    """Affinity is per tab, resolved by Reflex — not by the token a connection presents.
+
+    Reflex mints a fresh client token when a connection presents one that is
+    already live, so a figure minted for the first tab is another session's as
+    far as the second tab is concerned. The data plane reads the resolved
+    token off the channel session and inherits that for free.
+    """
+
+    async def main():
+        state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
+        registry.publish(state_token, make_figure(8), broadcast=False)
+        async with data_plane_server() as (url, _):
+            first = await connect_client(url)
+            second = await connect_client(url)  # same client token, new tab
+            first_collector = Collector(first)
+            second_collector = Collector(second)
+
+            await first.emit("sub", {"fig": state_token, "mid": "m1"})
+            payload, _ = await first_collector.next(first_collector.payloads)
+            assert payload["fig"] == state_token
+
+            await second.emit("sub", {"fig": state_token, "mid": "m1"})
+            error, _ = await second_collector.next(second_collector.errors)
+            assert "another session" in error["error"]
+
+            await first.disconnect()
+            await second.disconnect()
 
     run(main())
 
@@ -1537,45 +1720,37 @@ def test_interaction_after_ttl_rebuild_receives_new_payload(_fresh_registry):
         state_token = build_state_token(CLIENT_TOKEN, "root.some_state", "chart")
         registry.publish(state_token, make_figure(16), broadcast=False)
         async with data_plane_server(rebuild=rebuild) as (url, _):
-            first_client = await connect_client(url)
-            second_client = await connect_client(url)
-            first_collector = Collector(first_client)
-            second_collector = Collector(second_client)
-            await first_client.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
-            await second_client.emit("sub", {"fig": state_token, "mid": "m2"}, namespace="/_xy")
-            assert (await first_collector.next(first_collector.payloads))["version"] == 1
-            assert (await second_collector.next(second_collector.payloads))["version"] == 1
+            # Two mounts on the page's one websocket, distinguished by `mid`.
+            client = await connect_client(url)
+            collector = Collector(client)
+            await client.emit("sub", {"fig": state_token, "mid": "m1"})
+            await client.emit("sub", {"fig": state_token, "mid": "m2"})
+            first, _ = await collector.next(collector.payloads)
+            second, _ = await collector.next(collector.payloads)
+            assert (first["version"], second["version"]) == (1, 1)
+            assert {first["mid"], second["mid"]} == {"m1", "m2"}
 
             registry.append(state_token, x=[2.0], y=[6.0])
-            assert (await first_collector.next(first_collector.messages))["version"] == 2
-            assert (await second_collector.next(second_collector.messages))["version"] == 2
+            push, _ = await collector.next(collector.messages)
+            assert push["version"] == 2
             evicted = registry.get(state_token)
             assert registry.sweep(now=evicted.last_access + 1_000_000.0) == [state_token]
 
             message = {"type": "pick", "trace": 0, "index": 2, "seq": 31}
-            await first_client.emit(
-                "msg",
-                {"fig": state_token, "mid": "m1", "v": 2, "m": message},
-                namespace="/_xy",
-            )
-            first_replacement = await first_collector.next(first_collector.payloads)
-            second_replacement = await second_collector.next(second_collector.payloads)
-            assert first_replacement["version"] == 3
-            assert second_replacement["version"] == 3
+            await client.emit("msg", {"fig": state_token, "mid": "m1", "v": 2, "m": message})
+            replacement, _ = await collector.next(collector.payloads)
+            assert replacement["version"] == 3
+            # The request predates this worker's authoritative payload, so the
+            # rebuild re-primes the room instead of answering old coordinates.
             with pytest.raises(asyncio.TimeoutError):
-                await Collector.next(first_collector.messages, timeout=0.15)
+                await Collector.next(collector.messages, timeout=0.15)
 
             message["seq"] = 32
-            await second_client.emit(
-                "msg",
-                {"fig": state_token, "mid": "m2", "v": 3, "m": message},
-                namespace="/_xy",
-            )
-            reply = await second_collector.next(second_collector.messages)
+            await client.emit("msg", {"fig": state_token, "mid": "m2", "v": 3, "m": message})
+            reply, _ = await collector.next(collector.messages)
             assert reply["version"] == 3
             assert reply["message"]["seq"] == 32
-            await first_client.disconnect()
-            await second_client.disconnect()
+            await client.disconnect()
 
         assert rebuilt == [state_token]
 
@@ -1587,8 +1762,8 @@ def test_unknown_opaque_token_errors(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": "xyfig-doesnotexist", "mid": "m1"}, namespace="/_xy")
-            err = await collector.next(collector.errors)
+            await client.emit("sub", {"fig": "xyfig-doesnotexist", "mid": "m1"})
+            err, _ = await collector.next(collector.errors)
             assert err["error"] == "unknown figure token"
             await client.disconnect()
 
@@ -1603,15 +1778,15 @@ def test_publish_broadcasts_to_subscribers(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
-            first = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": token, "mid": "m1"})
+            first, _ = await collector.next(collector.payloads)
             assert first["version"] == 1
 
             registry.publish(token, make_figure(48))  # e.g. a dep-driven recompute
-            second = await collector.next(collector.payloads)
+            second, buffers = await collector.next(collector.payloads)
             assert second["version"] == 2
             assert "mid" not in second
-            xcol = np.frombuffer(second["buffers"][0], dtype=np.float32)
+            xcol = np.frombuffer(buffers[0], dtype=np.float32)
             assert len(xcol) == 48
             await client.disconnect()
 
@@ -1619,18 +1794,16 @@ def test_publish_broadcasts_to_subscribers(_fresh_registry):
 
 
 def test_append_streams_to_subscribers(_fresh_registry):
-    import reflex_xy
-
     async def main():
         token = registry.register(make_figure(4))
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
 
             reflex_xy.append(token, x=[2.0, 3.0], y=[6.0, 9.0])
-            push = await collector.next(collector.messages)
+            push, _ = await collector.next(collector.messages)
             assert push["message"]["type"] == "append"
             assert push["version"] == 2
             assert push.get("mid") is None  # pushes are room-wide, not mount-addressed
@@ -1642,22 +1815,20 @@ def test_append_streams_to_subscribers(_fresh_registry):
 
 
 def test_rows_selection_push_carries_its_figure_generation(_fresh_registry):
-    import reflex_xy
-
     async def main():
         token = registry.register(make_figure(8))
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": token, "mid": "m1"})
+            payload, _ = await collector.next(collector.payloads)
 
             reflex_xy.select(token, rows={0: [1, 3, 5]})
-            push = await collector.next(collector.messages)
+            push, buffers = await collector.next(collector.messages)
             assert push["message"]["type"] == "selection_rows"
             assert push["version"] == payload["version"] == 1
             assert push.get("mid") is None
-            assert push["buffers"]
+            assert buffers
             assert registry.get(token).version == 1
             await client.disconnect()
 
@@ -1670,9 +1841,9 @@ def test_unsub_stops_broadcasts(_fresh_registry):
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": token, "mid": "m1"})
             await collector.next(collector.payloads)
-            await client.emit("unsub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("unsub", {"fig": token, "mid": "m1"})
             await asyncio.sleep(0.05)
             registry.publish(token, make_figure(12))
             await asyncio.sleep(0.2)
@@ -1684,7 +1855,7 @@ def test_unsub_stops_broadcasts(_fresh_registry):
 
 @pytest.mark.parametrize("departure", ["unsub", "disconnect"])
 def test_subscription_departure_releases_evicted_version(_fresh_registry, departure):
-    """Namespace lifecycle handlers release rebuild-version tombstones once
+    """Data plane lifecycle handlers release rebuild-version tombstones once
     the last live subscriber leaves, bounding scalar metadata after eviction.
     """
 
@@ -1694,21 +1865,20 @@ def test_subscription_departure_releases_evicted_version(_fresh_registry, depart
         async with data_plane_server() as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": state_token, "mid": "m1"})
             await collector.next(collector.payloads)
             evicted = registry.get(state_token)
             assert registry.sweep(now=evicted.last_access + 1_000_000.0) == [state_token]
 
             if departure == "unsub":
-                await client.emit("unsub", {"fig": state_token, "mid": "m1"}, namespace="/_xy")
+                await client.emit("unsub", {"fig": state_token, "mid": "m1"})
                 await asyncio.sleep(0.05)
             else:
                 await client.disconnect()
                 await asyncio.sleep(0.05)
 
             replacement = registry.publish(state_token, make_figure(8), broadcast=False)
-            if client.connected:
-                await client.disconnect()
+            await client.disconnect()
         assert replacement.version == 1
 
     run(main())
@@ -1760,8 +1930,8 @@ def test_composite_sub_serves_bound_payload_and_interactions(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            payload, _ = await collector.next(collector.payloads)
             assert payload["fig"] == composite
             assert payload["spec"]["traces"][0]["n_points"] == 24
             # interactions round-trip against the bound figure
@@ -1773,9 +1943,8 @@ def test_composite_sub_serves_bound_payload_and_interactions(_fresh_registry):
                     "mid": "m1",
                     "m": {"type": "pick", "trace": 0, "index": 3, "seq": "pick:1"},
                 },
-                namespace="/_xy",
             )
-            reply = await collector.next(collector.messages)
+            reply, _ = await collector.next(collector.messages)
             assert reply["message"]["type"] == "pick_result"
             await client.disconnect()
         # both halves are cached now: columns and the bound figure
@@ -1800,10 +1969,100 @@ def test_composite_rebuild_reads_session_state(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
-            payload = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            payload, _ = await collector.next(collector.payloads)
             assert payload["spec"]["traces"][0]["n_points"] == 7
             await client.disconnect()
+
+    run(main())
+
+
+@pytest.mark.parametrize("mode", ["warn", "enforce"])
+def test_a_browser_session_tab_is_served_without_unauthorized_state_access(
+    _fresh_registry, monkeypatch, mode
+):
+    """A tab that connects the way a browser does is served in either mode.
+
+    A fresh tab presents no client token, so Reflex mints one bound to the
+    socket's browser session and announces it with `new_token` before the
+    handshake; the figure tokens the tab's state mints embed it. The data plane
+    reads client state only for the token its channel session carries, here
+    through the state bridge rebuilding the tab's columns, so `warn` logs no
+    unauthorized state access and `enforce`, the default, refuses none.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", mode)
+    unauthorized: list[str] = []
+    deprecate = console.deprecate
+
+    def recording_deprecate(*, feature_name: str, **kwargs: Any) -> None:
+        if feature_name == UNAUTHORIZED_STATE_ACCESS:
+            unauthorized.append(feature_name)
+        deprecate(feature_name=feature_name, **kwargs)
+
+    monkeypatch.setattr(console, "deprecate", recording_deprecate)
+    app = make_plane_app()
+
+    async def main():
+        async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
+            client = await connect_client(url, client_token="")
+            assert client.token, "the backend linked the tab without a client token"
+            composite = build_plan_token(plane_plan().digest, plane_data_token(client.token))
+            collector = Collector(client)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            payload, buffers = await collector.next(collector.payloads)
+            assert payload["fig"] == composite
+            assert payload["spec"]["traces"][0]["n_points"] == 24
+            assert buffers
+            await client.emit(
+                "msg",
+                {
+                    "fig": composite,
+                    "v": payload["version"],
+                    "mid": "m1",
+                    "m": {"type": "pick", "trace": 0, "index": 3, "seq": "pick:1"},
+                },
+            )
+            reply, _ = await collector.next(collector.messages)
+            assert reply["message"]["type"] == "pick_result"
+            await client.disconnect()
+
+    run(main())
+    assert not unauthorized
+
+
+def test_enforce_links_a_tab_presenting_another_sessions_token_to_its_own(
+    _fresh_registry, monkeypatch
+):
+    """Under `enforce`, a client token is only good with the session it is bound to.
+
+    A second browser session that presents the first tab's token, read off one
+    of its figure tokens say, is linked to a token of its own instead, so the
+    first tab's figures belong to another session as far as it is concerned.
+    The affinity check stays the data plane's own guard; the session binding is
+    what keeps the token behind it from being borrowed.
+    """
+    monkeypatch.setenv("REFLEX_SESSION_TOKEN_MODE", "enforce")
+
+    async def main():
+        async with data_plane_server() as (url, _):
+            first = await connect_client(url, client_token="")
+            state_token = build_state_token(first.token, "root.some_state", "chart")
+            registry.publish(state_token, make_figure(8), broadcast=False)
+            second = await connect_client(url, client_token=first.token)
+            assert second.token and second.token != first.token
+            first_collector = Collector(first)
+            second_collector = Collector(second)
+
+            await first.emit("sub", {"fig": state_token, "mid": "m1"})
+            payload, _ = await first_collector.next(first_collector.payloads)
+            assert payload["fig"] == state_token
+
+            await second.emit("sub", {"fig": state_token, "mid": "m1"})
+            error, _ = await second_collector.next(second_collector.errors)
+            assert "another session" in error["error"]
+
+            await first.disconnect()
+            await second.disconnect()
 
     run(main())
 
@@ -1822,10 +2081,10 @@ def test_column_republish_fans_out_to_every_dependent_plan(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": scatter_fig, "mid": "m1"}, namespace="/_xy")
-            first = await collector.next(collector.payloads)
-            await client.emit("sub", {"fig": line_fig, "mid": "m2"}, namespace="/_xy")
-            second = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": scatter_fig, "mid": "m1"})
+            first, _ = await collector.next(collector.payloads)
+            await client.emit("sub", {"fig": line_fig, "mid": "m2"})
+            second, _ = await collector.next(collector.payloads)
             assert {first["fig"], second["fig"]} == {scatter_fig, line_fig}
 
             # the data var recomputes (as a state delta evaluation would)
@@ -1835,7 +2094,7 @@ def test_column_republish_fans_out_to_every_dependent_plan(_fresh_registry):
             )
             refreshed = {}
             for _ in range(2):
-                payload = await collector.next(collector.payloads)
+                payload, _ = await collector.next(collector.payloads)
                 refreshed[payload["fig"]] = payload["spec"]["traces"][0]["n_points"]
             assert refreshed == {scatter_fig: 5, line_fig: 5}
             await client.disconnect()
@@ -1852,8 +2111,8 @@ def test_composite_affinity_uses_the_embedded_data_client(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             thief = await connect_client(url, client_token=OTHER_TOKEN)
             thief_collector = Collector(thief)
-            await thief.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
-            error = await thief_collector.next(thief_collector.errors)
+            await thief.emit("sub", {"fig": composite, "mid": "m1"})
+            error, _ = await thief_collector.next(thief_collector.errors)
             assert "another session" in error["error"]
             await thief.disconnect()
 
@@ -1870,8 +2129,8 @@ def test_plan_miss_answers_err_resync_naming_the_digest(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
-            error = await collector.next(collector.errors)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            error, _ = await collector.next(collector.errors)
             assert "feedfacefeedfacefeed" in error["error"]
             assert error["resync"] is True
             await client.disconnect()
@@ -1897,8 +2156,8 @@ def test_bind_mismatch_answers_err_without_resync(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
-            error = await collector.next(collector.errors)
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
+            error, _ = await collector.next(collector.errors)
             assert "plan binds" in error["error"]
             assert "'x'" in error["error"]
             assert error.get("resync") is None
@@ -1920,11 +2179,11 @@ def test_republish_bind_failure_broadcasts_err_and_releases(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": composite, "mid": "m1"}, namespace="/_xy")
+            await client.emit("sub", {"fig": composite, "mid": "m1"})
             await collector.next(collector.payloads)
 
             registry.publish_columns(data_token, {"wrong": [1.0]})
-            error = await collector.next(collector.errors)
+            error, _ = await collector.next(collector.errors)
             assert "plan binds" in error["error"]
             assert error["resync"] is True
             assert registry.get(composite) is None
@@ -1941,8 +2200,8 @@ def test_bare_data_token_is_not_a_figure(_fresh_registry):
         async with data_plane_server(rebuild=make_rebuild_hook(app)) as (url, _):
             client = await connect_client(url)
             collector = Collector(client)
-            await client.emit("sub", {"fig": plane_data_token(), "mid": "m1"}, namespace="/_xy")
-            error = await collector.next(collector.errors)
+            await client.emit("sub", {"fig": plane_data_token(), "mid": "m1"})
+            error, _ = await collector.next(collector.errors)
             assert error["error"] == "unknown figure token"
             await client.disconnect()
 

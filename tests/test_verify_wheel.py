@@ -77,6 +77,10 @@ STANDALONE_JS = (
     "return e.ChartView=class{},e.decodeFrame=()=>{},e.render=()=>{},"
     "e.renderStandalone=()=>{},e})({});"
 )
+# The `reflex` extra names one full commit of the unreleased channel branch
+# while it lasts (scripts/artifact_metadata.py); any full commit passes.
+PINNED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+PINNED_REFLEX = f"reflex @ git+https://github.com/benedikt-bartscher/reflex.git@{PINNED_COMMIT}"
 DEFAULT_METADATA = "\n".join(
     [
         "Metadata-Version: 2.4",
@@ -87,7 +91,7 @@ DEFAULT_METADATA = "\n".join(
         "Requires-Dist: numpy>=1.24",
         "Provides-Extra: matplotlib",
         "Requires-Dist: matplotlib<3.12,>=3.11; extra == 'matplotlib'",
-        "Requires-Dist: reflex>=0.9.6; extra == 'reflex'",
+        f"Requires-Dist: {PINNED_REFLEX} ; extra == 'reflex'",
         "Provides-Extra: reflex",
     ]
 )
@@ -368,8 +372,17 @@ def test_verify_wheel_rejects_missing_metadata_file(tmp_path: Path) -> None:
             "only xy base dependencies",
         ),
         (
-            DEFAULT_METADATA.replace("reflex>=0.9.6", "reflex>=0.8"),
-            r"reflex>=0\.9\.6",
+            # A released floor names a Reflex without channels.
+            DEFAULT_METADATA.replace(f"{PINNED_REFLEX} ", "reflex>=0.9.6"),
+            r"reflex\.git@<commit>",
+        ),
+        (
+            DEFAULT_METADATA.replace(PINNED_COMMIT, "make-sio-optional"),
+            r"reflex\.git@<commit>",
+        ),
+        (
+            DEFAULT_METADATA.replace(PINNED_COMMIT, PINNED_COMMIT[:12]),
+            r"reflex\.git@<commit>",
         ),
         (
             DEFAULT_METADATA + "\nRequires-Dist: reflex<0.9.6; extra == 'reflex'",

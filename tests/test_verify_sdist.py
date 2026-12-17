@@ -27,6 +27,10 @@ ENTRIES_JS = (
     "const padding = '" + ("x" * 1000) + "';\n"
     "export default { render, decodeFrame };\n"
 )
+# The `reflex` extra names one full commit of the unreleased channel branch
+# while it lasts (scripts/artifact_metadata.py); any full commit passes.
+PINNED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+PINNED_REFLEX = f"reflex @ git+https://github.com/benedikt-bartscher/reflex.git@{PINNED_COMMIT}"
 DEFAULT_PKG_INFO = (
     "Metadata-Version: 2.4\n"
     "Name: xy\n"
@@ -36,7 +40,7 @@ DEFAULT_PKG_INFO = (
     "Requires-Dist: numpy>=1.24\n"
     "Provides-Extra: matplotlib\n"
     "Requires-Dist: matplotlib<3.12,>=3.11; extra == 'matplotlib'\n"
-    "Requires-Dist: reflex>=0.9.6; extra == 'reflex'\n"
+    f"Requires-Dist: {PINNED_REFLEX} ; extra == 'reflex'\n"
     "Provides-Extra: reflex\n"
 )
 
@@ -231,8 +235,17 @@ def test_verify_sdist_rejects_missing_pkg_info(tmp_path: Path) -> None:
             "only xy base dependencies",
         ),
         (
-            DEFAULT_PKG_INFO.replace("reflex>=0.9.6", "reflex>=0.8"),
-            r"reflex>=0\.9\.6",
+            # A released floor names a Reflex without channels.
+            DEFAULT_PKG_INFO.replace(f"{PINNED_REFLEX} ", "reflex>=0.9.6"),
+            r"reflex\.git@<commit>",
+        ),
+        (
+            DEFAULT_PKG_INFO.replace(PINNED_COMMIT, "make-sio-optional"),
+            r"reflex\.git@<commit>",
+        ),
+        (
+            DEFAULT_PKG_INFO.replace(PINNED_COMMIT, PINNED_COMMIT[:12]),
+            r"reflex\.git@<commit>",
         ),
         (
             DEFAULT_PKG_INFO + "Requires-Dist: reflex<0.9.6; extra == 'reflex'\n",
