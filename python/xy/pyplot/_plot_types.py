@@ -4873,7 +4873,13 @@ class PlotTypeMixin:
             groups = list(arr)
         else:
             groups = list(source)
-        offsets = _sequence_param(lineoffsets, len(groups), "lineoffsets")
+        # A single offset is a stride for multiple datasets. Materialize an
+        # iterator once so explicit per-dataset offsets remain available.
+        raw = [lineoffsets] if np.isscalar(lineoffsets) else list(lineoffsets)
+        if len(groups) > 1 and len(raw) == 1:
+            offsets = [i * float(raw[0]) for i in range(len(groups))]
+        else:
+            offsets = _sequence_param(raw, len(groups), "lineoffsets")
         lengths = _sequence_param(linelengths, len(groups), "linelengths")
         widths = _sequence_param(
             1.5 if linewidths is None else linewidths, len(groups), "linewidths"
