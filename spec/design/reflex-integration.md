@@ -945,8 +945,15 @@ Unset event props install no corresponding interaction work.
 Every handler receives a versioned dictionary with `version: 1`, `type`, and
 the stable figure `token`. Point events also contain `trace`, the canonical
 CPU-store `canonical_row_id`, `data: {x, y}`, and a bounded `datum` containing
-the remaining configured pick fields. Click adds canvas-relative `screen`
-coordinates and keyboard `modifiers`. Canonical IDs never refer to a shipped,
+the remaining configured pick fields. They also carry the mark's identity
+(interaction spec §11): `key` (the row's `key=` value, `None` without one),
+`series` (the trace name, `None` when unnamed — how a stacked segment is told
+apart) and `fields` (the mark's `event_fields=` columns, `{}` when none).
+`XYChart.jsx` lifts these out of `datum` so a handler that opens a drill-down
+reads `event["key"]` or `event["fields"]["id"]` directly. Click adds
+canvas-relative `screen` coordinates and keyboard `modifiers`; Enter/Space on a
+keyboard-focused mark dispatches the same `point_click` with `screen` at the
+focused mark. Canonical IDs never refer to a shipped,
 sampled, decimated, or GPU-buffer position.
 
 ```python

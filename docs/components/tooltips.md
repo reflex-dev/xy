@@ -53,8 +53,10 @@ def default_tooltip_demo():
 
 ## Choose Fields and Formats
 
-Named source columns that feed x, y, color, size, or heatmap-value channels can
-be used as tooltip fields:
+Any column of a mark's `data=` can be used as a tooltip field. Columns that
+feed x, y, color, size, or heatmap-value channels read from those channels;
+other columns are shipped as text for that mark (see
+[Text Columns and a Footer](#text-columns-and-a-footer)):
 
 ~~~python demo exec
 import reflex_xy
@@ -94,8 +96,8 @@ same source names to presentation text. Labels never change title
 placeholder lookup or the event payload. When `fields` is omitted, `labels`
 renames the matching default x/y/color/size rows; direct array channels can use
 the channel names `"x"`, `"y"`, `"color"`, and `"size"`. A source column that
-is not bound to a rendered channel is not shipped merely because its name
-appears in `fields`.
+is not bound to a rendered channel is shipped as text only when `fields`,
+`title`, or `footer` names it.
 
 ### Time and Date Values
 
@@ -221,6 +223,53 @@ tooltip_title_chart = xy.line_chart(
 def tooltip_title_demo():
     return reflex_xy.chart(tooltip_title_chart, height="320px")
 ~~~
+
+## Text Columns and a Footer
+
+Tooltips often need context no axis shows — an owner, a status, a note. Name
+the column in `fields=` (or in a `{column}` placeholder) and XY ships it as text
+for the rows of each scatter, bar, or column mark whose `data=` has it (line-like
+marks show only the fields they plot). A column that another layer plots is
+read from that layer's own hover instead. Text is inserted as text,
+never parsed as HTML, and numbers use the field's `format=`. `footer=` adds one last,
+muted line with the same placeholders as `title=` — a natural place for a hint
+such as "Click to open".
+
+~~~python demo exec
+import reflex_xy
+import xy
+
+tooltip_text_data = {
+    "project": ["Atlas", "Beacon", "Comet", "Drift"],
+    "open_items": [14, 9, 6, 3],
+    "owner": ["Riley", "Sam", "Taylor", "Morgan"],
+    "status": ["On track", "At risk", "On track", "Blocked"],
+}
+
+tooltip_text_chart = xy.bar_chart(
+    xy.bar(
+        "project",
+        "open_items",
+        data=tooltip_text_data,
+        orientation="horizontal",
+        color="#6e56cf",
+        labels=True,
+    ),
+    xy.y_axis(reverse=True),
+    xy.tooltip(
+        fields=["open_items", "owner", "status"],
+        labels={"open_items": "Open items", "owner": "Owner", "status": "Status"},
+        footer="Click to open {project}",
+    ),
+)
+
+
+def tooltip_text_demo():
+    return reflex_xy.chart(tooltip_text_chart, height="280px")
+~~~
+
+Style the footer through the `tooltip_footer` slot, like the other tooltip
+slots below.
 
 ## Exact and Resident Readout
 
@@ -361,8 +410,10 @@ own sampling. See
 
 Pass `fields=` and `format=` to `xy.tooltip()`, e.g.
 `xy.tooltip(fields=["revenue", "growth"], labels={"revenue": "Revenue", "growth": "Growth"}, format={"revenue": ",.0f", "growth": ".1%"})`.
-Only source columns bound to a rendered channel (x, y, color, size, or
-heatmap value) can be used as tooltip fields.
+Columns bound to a rendered channel (x, y, color, size, or heatmap value) read
+from that channel; any other column of a scatter or bar mark's `data=` ships as
+text — in `fields=`, `title=`, or `footer=` placeholders. See
+[Text Columns and a Footer](#text-columns-and-a-footer).
 
 ### How do I put data values in the tooltip title?
 

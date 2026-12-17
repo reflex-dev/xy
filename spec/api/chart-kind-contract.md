@@ -354,6 +354,54 @@ The rectangle family deliberately has two wire shapes:
 Do not regress bars back to full rectangles for convenience; the 10k-category
 benchmark tracks this as part of the core 2D payload budget.
 
+### Bar value labels
+
+`xy.bar`/`xy.column` draw value labels with `labels=` (implementation:
+`components._apply_bar_labels`, `_mark_rows.add_bar_labels`). The labels are
+ordinary text annotations, one per labelled bar, tagged with an `owner`
+(`{"trace": id, "category": -1}`) so a legend toggle hides them with their
+series. Being annotations, they are drawn identically by the browser, the SVG
+writer and the native PNG raster, and they are `pointer-events: none`, so a
+label never steals its bar's click.
+
+- **Text.** `True` labels the drawn value (`tip - base`; a normalized stack's
+  fraction, formatted `".0%"` by default). A string that parses as a number
+  format in the tooltip grammar (`".0%"`, `",.0f"`, `"$,.1f"`) formats the
+  value; any other string must be a column of `data=`, and an unknown one is a
+  `ValueError` rather than a silently literal label. The format check runs
+  first so a Reflex plan probe never records a format as a required column. A sequence (one per bar, or one per
+  series for matrix `y`) supplies the text; `None` skips a bar. Zero-length
+  and non-finite bars get no label.
+- **Placement.** `label_position="outside"` anchors past the bar end and
+  `"inside"` inside the end, each with a 4 px gap; `"center"` sits at the
+  segment midpoint with no gap, measured in the value axis's scale (a log bar
+  from 1 to 100 centres at 10). Negative bars and a reversed value axis flip
+  the side. A label projects through its bar's own axes (`x_axis`/`y_axis` on
+  the annotation, shipped only when not primary), so a bar on `y2` is labelled
+  on `y2` in the browser, SVG and PNG alike. `"auto"`
+  is `"center"` for stacked/normalized multi-series bars (a stacked segment
+  has no free outer end) and `"outside"` otherwise.
+- **Minimum share.** `label_min_share` hides a label whose bar is less than
+  that fraction of its category's total across the mark's series (with a
+  1e-9 tolerance: shares come from drawn geometry, where 2/20 reads 0.0999…).
+  Dashboards use it to print percentages only on segments of at least 10%.
+- **Color and size.** Inside/center labels default to a color contrasting
+  with the series fill (the funnel's WCAG luminance rule; a fill only a
+  browser can resolve, such as `var(...)`, falls back to the theme text
+  color); outside labels use the theme text color. `label_color` and
+  `label_size` override.
+- **Room.** Outside labels sit past the longest bar, where the plot edge would
+  clip them. When the value axis has neither an explicit `domain` nor
+  `margin`, the mark sets its margin to `0.12` (the zero edge stays flush via
+  the bar baseline anchor). This default is recorded in dossier §28; an
+  authored `x_axis/y_axis(margin=…)` or `domain=` always wins.
+- **Polar.** Refused (`coords="polar"`): the pixel offsets are Cartesian.
+  Label wedges with `xy.text` annotations instead.
+
+Per-mark links, accessible names, event identity and tooltip text columns on
+bars are specified in [interaction.md](interaction.md) §11; compact and full
+rectangle bars ship them alongside their geometry.
+
 ## What you get for free (do not re-implement)
 
 - **Interaction**: pan, wheel zoom (cursor-anchored), box-zoom, modebar, reset,
@@ -424,8 +472,11 @@ mark needs them — not preemptively (an interface guessed from one example is
 usually wrong). Each has an explicit trigger:
 
 - **Picking** (`_renderPick`, `_pickAt`): point-geometry only today
-  (`pointPick`). *Trigger: first pickable non-point mark (bar/candle)* — add a
-  `pick` step to `MARK_KINDS` and give the mark its own ID-pass geometry.
+  (`pointPick`). Bars answer hover, click and keyboard traversal through the
+  CPU hit test (`_barHover`/`_rectHover`) and `_a11yBarTrace`, which is exact
+  for the ≤ ~10⁴ bars §28 bounds them to. *Trigger: a non-point mark too dense
+  for a CPU hit test (candles at scale)* — add a `pick` step to `MARK_KINDS`
+  and give the mark its own ID-pass geometry.
 - **Legend** (`_buildLegend`): keyed on *channel modes* (categorical /
   continuous / named-series), not mark kinds — a colored bar inherits swatches
   for free. A density-tier surface gets no gradient swatch of its own: count is

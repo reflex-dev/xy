@@ -386,3 +386,18 @@ def test_registry_lookup_and_miss():
     assert plan_of("feedfacefeedfacefeed") is None
     with pytest.raises(PlanMissError, match="feedfacefeedfacefeed"):
         require_plan("feedfacefeedfacefeed")
+
+
+def test_tooltip_text_columns_stay_optional_in_plans():
+    """A tooltip may name a column the data lacks: the chart skips it, so the
+    plan must not make it a required binding."""
+    plan = build_plan("chart", (xy.bar("day", "wins"), xy.tooltip(fields=["wins", "note"])), {})
+    assert plan.columns == ("day", "wins")
+    plan.bind({"day": ["a", "b"], "wins": [1.0, 2.0]}).figure()
+
+
+def test_an_unset_tooltip_footer_does_not_move_the_plan_digest():
+    from reflex_xy.plan import _plain
+
+    assert "footer" not in _plain(xy.tooltip(fields=["wins"]), "t")
+    assert _plain(xy.tooltip(footer="Open {day}"), "t")["footer"] == "Open {day}"

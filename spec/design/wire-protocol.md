@@ -405,6 +405,16 @@ negative `byte_offset`/`len`, a column extending past the payload, and a
 misaligned start. Aligned spans stay zero-copy; only a legacy view whose
 `byteOffset` is not a multiple of 4 pays one view-sized copy.
 
+Direct-tier scatter, bar, column and rectangle trace entries may also carry
+per-mark text (interaction spec §11): `href` and `aria_label` (arrays of
+string-or-null, one per shipped mark), `href_target` (`"_blank"`/`"_self"`),
+and `row_text` (`{column: [string|null, …]}` for tooltip-named columns no
+channel carries). They are short author strings indexed like the geometry
+(NaN rows dropped), so they ride the JSON spec; no number is ever written
+there. The top-level `tooltip` object may carry `footer`, a `{field}`
+template. The exact `pick_result` row may carry `key`, `series` and `fields`
+(§11.2) — kernel-resolved, never shipped at first paint.
+
 Stable animation identity is the second intentional u32 use beside selection
 indices. A keyed direct trace carries `keys: {lo, hi}` referring to two u32
 columns that form one stable 64-bit identity per shipped mark. Aggregate and
@@ -587,7 +597,13 @@ Two independent version constants:
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct
   first placement and merely forgoes later adaptive re-scoring. Ignoring it
-  cannot produce a structurally wrong first-paint scene.
+  cannot produce a structurally wrong first-paint scene. The per-mark text
+  fields of §5 (`href`, `href_target`, `aria_label`, `row_text`), the
+  `tooltip.footer` template and the pick-row identity (`key`, `series`,
+  `fields`) did **not** increment v15 for the same reason: they are additive,
+  bar value labels are ordinary text annotations every v15 client already
+  draws, and a cached client that ignores the new fields renders the same
+  scene, merely without links, accessible names or the extra tooltip lines.
 - **Transport frame.** `FRAME_MAGIC` `"XYBF"` with `FRAME_VERSION = 1`
   versions the binary envelope separately, so the transport and the renderer
   can evolve without coupling.

@@ -299,14 +299,20 @@ const changedFromHome = (state, home) => {
   });
 };
 
+// Mirrors python/reflex_xy/events.py field for field. `key`, `series` and
+// `fields` are the mark's identity (interaction spec §11): the author's
+// `key=` value for the row, the series name, and the `event_fields=` columns.
 const pointEnvelope = (type, token, row, extra = {}) => {
-  const { trace, index, x, y, ...datum } = row;
+  const { trace, index, x, y, key, series, fields, ...datum } = row;
   return {
     version: 1,
     type,
     token,
     trace,
     canonical_row_id: index,
+    key: key === undefined ? null : key,
+    series: series === undefined ? null : series,
+    fields: fields && typeof fields === "object" ? fields : {},
     data: { x, y },
     datum,
     ...extra,
@@ -657,9 +663,14 @@ export function XYChart(props) {
           // with a tagged seq the reply routing below consumes.
           clickSeq += 1;
           const seq = `click:${clickSeq}`;
-          clickInputs.set(seq, pendingClickInput || {
-            screen: m.screen || { x: null, y: null },
-            modifiers: m.modifiers || { shift: false, alt: false, ctrl: false, meta: false },
+          // The click message carries its own screen point and modifiers
+          // (pointer and keyboard alike); the captured DOM click is only a
+          // fallback, since a keyboard activation never produces one and a
+          // stale capture would pair this mark with another input's state.
+          clickInputs.set(seq, {
+            screen: m.screen || pendingClickInput?.screen || { x: null, y: null },
+            modifiers: m.modifiers || pendingClickInput?.modifiers
+              || { shift: false, alt: false, ctrl: false, meta: false },
           });
           pendingClickInput = null;
           emitMessage({

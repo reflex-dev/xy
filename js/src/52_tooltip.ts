@@ -131,6 +131,16 @@ Object.assign(ChartView.prototype, {
         row.size_value = this._denormalizeUnit(cpu.size[hit.index], size.domain);
       }
     }
+    // Text columns the tooltip names that no channel carries (`row_text`,
+    // interaction spec §11). Strings only — rendered with textContent.
+    const text = this._markTrace(hit)?.row_text;
+    if (text && typeof text === "object") {
+      for (const [name, values] of Object.entries(text)) {
+        if (row[name] !== undefined || !Array.isArray(values)) continue;
+        const value = values[hit.index];
+        if (typeof value === "string") row[name] = value;
+      }
+    }
     this._applySharedTooltipFields(row);
     return row;
   },
@@ -701,7 +711,28 @@ Object.assign(ChartView.prototype, {
     return fmtValue(value, kind);
   },
 
+  // `{field}` placeholders in an authored title/footer template.
+  _tooltipTemplate(template, row, formats) {
+    return template.replace(/\{([^}]+)\}/g, (_, field) => {
+      const [value, kind, channel, src] = this._tooltipLookup(row, field);
+      return value === undefined ? "" : this._formatTooltipValue(
+        value, kind, this._tooltipFormatFor(formats, field, channel, src),
+        this._tooltipFieldContext(row, channel, src),
+      );
+    });
+  },
+
   _tooltipItems(row) {
+    const items = this._tooltipBodyItems(row);
+    const tooltip = this.spec.tooltip || {};
+    if (typeof tooltip.footer === "string") {
+      const footer = this._tooltipTemplate(tooltip.footer, row, tooltip.format || {});
+      if (footer) items.push({ kind: "footer", value: footer });
+    }
+    return items;
+  },
+
+  _tooltipBodyItems(row) {
     const tooltip = this.spec.tooltip || {};
     const labels = tooltip.labels || {};
     const aliases = tooltip.aliases || {};
@@ -711,13 +742,7 @@ Object.assign(ChartView.prototype, {
     }
     const items = [];
     if (typeof tooltip.title === "string") {
-      const title = tooltip.title.replace(/\{([^}]+)\}/g, (_, field) => {
-        const [value, kind, channel, src] = this._tooltipLookup(row, field);
-        return value === undefined ? "" : this._formatTooltipValue(
-          value, kind, this._tooltipFormatFor(formats, field, channel, src),
-          this._tooltipFieldContext(row, channel, src),
-        );
-      });
+      const title = this._tooltipTemplate(tooltip.title, row, formats);
       if (title) items.push({ kind: "title", value: title });
     }
     if (Array.isArray(tooltip.fields)) {
@@ -750,6 +775,9 @@ Object.assign(ChartView.prototype, {
       const row = document.createElement("div");
       if (item.kind === "title") {
         this._applySlot(row, "tooltip_title");
+        row.textContent = item.value;
+      } else if (item.kind === "footer") {
+        this._applySlot(row, "tooltip_footer");
         row.textContent = item.value;
       } else {
         this._applySlot(row, "tooltip_row");
@@ -990,6 +1018,10 @@ Object.assign(ChartView.prototype, {
       }
       items.push({ kind: "series", label: name, value, color: this._seriesColorCss(g) });
     });
+    if (typeof tooltip.footer === "string") {
+      const footer = this._tooltipTemplate(tooltip.footer, first, formats);
+      if (footer) items.push({ kind: "footer", value: footer });
+    }
     return items;
   },
 
@@ -1144,13 +1176,14 @@ Object.assign(ChartView.prototype, {
   },
 
   _renderTooltip(row, clientX, clientY, options: any = {}) {
-    if (!row || this.spec.show_tooltip === false) {
+    if (!row) {
       this._hideTooltip();
       return;
     }
+    const hidden = this.spec.show_tooltip === false;
     const items = this._tooltipItems(row);
     const lines = this._tooltipLines(items);
-    if (!this._customTooltip) {
+    if (!this._customTooltip && !hidden) {
       // textContent/text nodes, not innerHTML: field labels and category
       // values are user data and must never be parsed as markup.
       this._renderBuiltinTooltip(items);
@@ -1161,11 +1194,25 @@ Object.assign(ChartView.prototype, {
       // A funnel is an ordered process, and its keyboard walk should say so:
       // "Stage 2 of 5", not "Point 2 of 5".
       const g = this._hoverTarget && this._hoverTarget.g;
-      const noun = g && g.trace && g.trace.kind === "funnel" ? "Stage" : "Point";
+      const kind = g && g.trace && g.trace.kind;
+      const noun = kind === "funnel" ? "Stage"
+        : kind === "bar" || kind === "column" ? "Bar" : "Point";
+      // An authored `aria_label` names the mark instead of the tooltip text
+      // (interaction spec §11); a link says so, since Enter follows it.
+      const named = this._markAriaLabel(this._hoverTarget) || detail;
+      const spoken = this._markHref(this._hoverTarget) ? `${named}. Link` : named;
       const announcement = prefix
-        ? `${noun} ${prefix.flat + 1} of ${prefix.total}. ${detail}`
-        : detail;
+        ? `${noun} ${prefix.flat + 1} of ${prefix.total}. ${spoken}`
+        : spoken;
       if (this.a11yLive.textContent !== announcement) this.a11yLive.textContent = announcement;
+    }
+    // `show=False` hides the visual tooltip only: the live region above still
+    // names the focused mark (and its link), or keyboard users would walk
+    // linked bars in silence (interaction spec §11.4).
+    if (hidden) {
+      // Also drops the anchor, so a later draw cannot re-show it.
+      this._hideTooltip();
+      return;
     }
     this.tooltip.style.display = "block";
     const pos = this._tooltipAnchorPx();
