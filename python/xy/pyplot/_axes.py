@@ -1599,6 +1599,7 @@ class Axes(PlotTypeMixin):
         self._grid = bool(rcParams["axes.grid"])
         self._grid_axes = {"x": self._grid, "y": self._grid}
         self._minor_grid_axes = {"x": False, "y": False}
+        self._grid_colors: dict[tuple[str, str], str] = {}
         self._grid_color = _MPL_GRID_COLOR
         self._grid_axis = "both"
         self._grid_style: dict[str, Any] = {}
@@ -1924,6 +1925,7 @@ class Axes(PlotTypeMixin):
         self._grid = bool(rcParams["axes.grid"])
         self._grid_axes = {"x": self._grid, "y": self._grid}
         self._minor_grid_axes = {"x": False, "y": False}
+        self._grid_colors.clear()
         self._grid_color = _MPL_GRID_COLOR
         self._grid_axis = "both"
         self._grid_style = {}
@@ -7381,9 +7383,17 @@ class Axes(PlotTypeMixin):
                         if style_key == "style"
                         else resolve_color(rcParams["grid.color"])
                     )
+                    key = (item, style_key)
+                    # Remember each axis and tier independently. The renderer
+                    # uses transparent for hidden grids and for explicit colors.
+                    current = axis_style.get("grid_color")
+                    if current and current != "transparent":
+                        host._grid_colors[key] = current
+                    if "grid_color" in style:
+                        host._grid_colors[key] = style["grid_color"]
                     axis_style.update(style)
                     axis_style["grid_color"] = (
-                        axis_style.get("grid_color", fallback) if states[item] else "transparent"
+                        host._grid_colors.get(key, fallback) if states[item] else "transparent"
                     )
                 else:
                     axis_style.setdefault("grid_color", "transparent")
