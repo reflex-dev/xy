@@ -96,6 +96,16 @@ def _sequence_param(value: Any, n: int, name: str) -> list[Any]:
     return result
 
 
+def _event_offsets(value: Any, n: int) -> list[Any]:
+    """A scalar is a stride only for multiple groups. Consume iterators once."""
+    scalar = np.isscalar(value) or (isinstance(value, np.ndarray) and value.ndim == 0)
+    raw: list[Any] = [value] if scalar else list(value)
+    if n > 1 and len(raw) == 1:
+        step = float(raw[0])
+        return [i * step for i in range(n)]
+    return _sequence_param(raw, n, "lineoffsets")
+
+
 def _cycled_colors(value: Any, n: int, name: str) -> list[str]:
     """Resolve a scalar color or cycle a non-empty color sequence to length ``n``."""
     if n == 0:
@@ -4873,7 +4883,7 @@ class PlotTypeMixin:
             groups = list(arr)
         else:
             groups = list(source)
-        offsets = _sequence_param(lineoffsets, len(groups), "lineoffsets")
+        offsets = _event_offsets(lineoffsets, len(groups))
         lengths = _sequence_param(linelengths, len(groups), "linelengths")
         widths = _sequence_param(
             1.5 if linewidths is None else linewidths, len(groups), "linewidths"
