@@ -107,7 +107,8 @@ reported).
   spec (documented CPU/GPU/driver/browser build), labeled as such. Never mix
   tiers in one table. HN's first attack is "benchmarked on a potato/cherry
   machine" — pre-empt by publishing both. `benchmarks/README.md` is the shipped
-  runbook for both tiers: exact dependency pins against the launch baseline
+  runbook for both tiers: dependency pins for new runs and a Git revision for the original
+  pins in the launch baseline
   directories under `benchmarks/launch_baselines/` (`pyproject.toml`, `uv.lock`,
   `environment.json` — `xy-0.1.0/macos-arm64-m5-pro` for the original launch
   record, `xy-main-2026-07-26/macos-arm64-m5-pro` for the rerun the published
