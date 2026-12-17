@@ -678,6 +678,18 @@ refs (plan probe), unknown column names against a typed data var
 (schema channel), and the wrong var or a raw string in `data=` (typed
 prop, R1).
 
+**The composed form's kind.** A flat factory is the kind it names. The
+composed form has one kind, `"chart"`, for every mix of marks, where a core
+author picks the kind by the factory they call. A composed chart holding only
+`line` and `area` marks is therefore *built* as a `line_chart`
+(`plan.py::_chart`, used by the compile-time probe and by every bind), so
+`reflex_xy.chart(reflex_xy.line("day", "booked"), reflex_xy.line("day",
+"held"), data=…)` gets the shared-x tooltip `xy.line_chart` has (interaction
+spec §7.3) instead of one that needs the pointer within 12 px of a point. Any
+other mark — a bar under the line, a scatter, a step — leaves it the neutral
+kind. The plan itself keeps `kind: "chart"`: the digest and the messages that
+name the factory do not move, and an authored `xy.tooltip(mode=…)` still wins.
+
 **Static tier symmetry.** `data=` given a concrete mapping (not a Var)
 binds immediately and routes to the §3.4 payload-asset path — same
 validation, same spec-aware bind errors, works under `reflex export`,
@@ -941,8 +953,15 @@ Unset event props install no corresponding interaction work.
 Every handler receives a versioned dictionary with `version: 1`, `type`, and
 the stable figure `token`. Point events also contain `trace`, the canonical
 CPU-store `canonical_row_id`, `data: {x, y}`, and a bounded `datum` containing
-the remaining configured pick fields. Click adds canvas-relative `screen`
-coordinates and keyboard `modifiers`. Canonical IDs never refer to a shipped,
+the remaining configured pick fields. They also carry the mark's identity
+(interaction spec §11): `key` (the row's `key=` value, `None` without one),
+`series` (the trace name, `None` when unnamed — how a stacked segment is told
+apart) and `fields` (the mark's `event_fields=` columns, `{}` when none).
+`XYChart.jsx` lifts these out of `datum` so a handler that opens a drill-down
+reads `event["key"]` or `event["fields"]["id"]` directly. Click adds
+canvas-relative `screen` coordinates and keyboard `modifiers`; Enter/Space on a
+keyboard-focused mark dispatches the same `point_click` with `screen` at the
+focused mark. Canonical IDs never refer to a shipped,
 sampled, decimated, or GPU-buffer position.
 
 ```python
@@ -1042,7 +1061,13 @@ dispatch per 120 ms with a leading edge and a latest-wins trailing flush:
 lets an `on_view_change`-computed detail chart track a pan/zoom live), and the
 resting viewport always lands as the last event with `phase: "final"`. Linked
 and republish sources are suppressed. Hover events are latest-wins and
-throttled to one dispatch per 120 ms. For viewport synchronization:
+throttled to one dispatch per 120 ms. `on_point_hover` is the client's exact
+hover: the wrapper raises it from `xy:hover` with `exact: true`, whose `row`
+is the kernel's reply for the hovered point (a shared-axis band's primary
+row), and turns the client's hover events on for it as it does for
+`on_hover`. It never reads `pick_result` frames, which are the view's:
+a band has one per series, and only the view knows which are current. For
+viewport synchronization:
 
 ```python
 @rx.event

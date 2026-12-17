@@ -299,14 +299,20 @@ const changedFromHome = (state, home) => {
   });
 };
 
+// Mirrors python/reflex_xy/events.py field for field. `key`, `series` and
+// `fields` are the mark's identity (interaction spec §11): the author's
+// `key=` value for the row, the series name, and the `event_fields=` columns.
 const pointEnvelope = (type, token, row, extra = {}) => {
-  const { trace, index, x, y, ...datum } = row;
+  const { trace, index, x, y, key, series, fields, ...datum } = row;
   return {
     version: 1,
     type,
     token,
     trace,
     canonical_row_id: index,
+    key: key === undefined ? null : key,
+    series: series === undefined ? null : series,
+    fields: fields && typeof fields === "object" ? fields : {},
     data: { x, y },
     datum,
     ...extra,
@@ -362,11 +368,11 @@ export function XYChart(props) {
     onAnimationStart, onAnimationEnd,
   };
 
-  // The structured on_hover prop needs the client's hover event surface; the
-  // chart's spec may not have asked for it, so flip the switch locally
-  // (spec objects are per-mount copies — see fitSpecToElement).
+  // The hover props (on_hover, on_point_hover) need the client's hover event
+  // surface; the chart's spec may not have asked for it, so flip the switch
+  // locally (spec objects are per-mount copies — see fitSpecToElement).
   const withHoverFlag = (spec) =>
-    cbRef.current.onHover
+    cbRef.current.onHover || cbRef.current.onPointHover
       ? { ...spec, interaction: { ...spec.interaction, hover: true } }
       : spec;
 
@@ -657,9 +663,14 @@ export function XYChart(props) {
           // with a tagged seq the reply routing below consumes.
           clickSeq += 1;
           const seq = `click:${clickSeq}`;
-          clickInputs.set(seq, pendingClickInput || {
-            screen: m.screen || { x: null, y: null },
-            modifiers: m.modifiers || { shift: false, alt: false, ctrl: false, meta: false },
+          // The click message carries its own screen point and modifiers
+          // (pointer and keyboard alike); the captured DOM click is only a
+          // fallback, since a keyboard activation never produces one and a
+          // stale capture would pair this mark with another input's state.
+          clickInputs.set(seq, {
+            screen: m.screen || pendingClickInput?.screen || { x: null, y: null },
+            modifiers: m.modifiers || pendingClickInput?.modifiers
+              || { shift: false, alt: false, ctrl: false, meta: false },
           });
           pendingClickInput = null;
           emitMessage({
@@ -921,9 +932,6 @@ export function XYChart(props) {
         }
         return; // synthetic pick — not for the view
       }
-      if (message.type === "pick_result" && message.row) {
-        if (cbRef.current.onPointHover) dispatchHover(message.row);
-      }
       if (message.type === "selection") {
         const selectionWasInvalidated = invalidatedSelectionSeqs.delete(message.seq);
         const selectionWasPending = pendingSelectionSeqs.delete(message.seq);
@@ -1023,10 +1031,22 @@ export function XYChart(props) {
     };
     const tracksClickInput = Boolean(cbRef.current.onPointClick);
     if (tracksClickInput) el.addEventListener("click", rememberClick, true);
+    // on_point_hover is the view's own resolved hover, not a wire reply: the
+    // view re-dispatches `xy:hover` with `exact` once the kernel's row has
+    // replaced the local one, and under a shared-axis band (interaction spec
+    // 7.3) does so once, for the band's primary row. A `pick_result` cannot
+    // stand in for that — a band has one per series, and only the view knows
+    // which replies are still current.
+    const exactHover = (event) => {
+      const d = event.detail;
+      if (d && d.exact === true && d.row && cbRef.current.onPointHover) dispatchHover(d.row);
+    };
+    el.addEventListener("xy:hover", exactHover);
 
     return () => {
       destroyed = true;
       if (tracksClickInput) el.removeEventListener("click", rememberClick, true);
+      el.removeEventListener("xy:hover", exactHover);
       resetEpoch();
       socket.off("payload", onPayload);
       socket.off("msg", onMsg);

@@ -131,6 +131,16 @@ Object.assign(ChartView.prototype, {
         row.size_value = this._denormalizeUnit(cpu.size[hit.index], size.domain);
       }
     }
+    // Text columns the tooltip names that no channel carries (`row_text`,
+    // interaction spec §11). Strings only — rendered with textContent.
+    const text = this._markTrace(hit)?.row_text;
+    if (text && typeof text === "object") {
+      for (const [name, values] of Object.entries(text)) {
+        if (row[name] !== undefined || !Array.isArray(values)) continue;
+        const value = values[hit.index];
+        if (typeof value === "string") row[name] = value;
+      }
+    }
     this._applySharedTooltipFields(row);
     return row;
   },
@@ -176,7 +186,17 @@ Object.assign(ChartView.prototype, {
     return [undefined, undefined];
   },
 
+  // Where `row` sits in the arrays this client holds. A row built here
+  // carries that as `index`; an exact row from the kernel carries the
+  // canonical index instead, which differs once NaN rows were dropped before
+  // shipping (§19), so the reply handler records the index it was asked at.
+  _shippedIndex(row) {
+    const at = this._shippedIndexOf && this._shippedIndexOf.get(row);
+    return at === undefined ? row.index : at;
+  },
+
   _applySharedTooltipFields(row) {
+    const localIndex = this._shippedIndex(row);
     const sources = this.spec.tooltip && this.spec.tooltip.sources;
     if (!sources || typeof sources !== "object" || row.x === undefined) return;
     for (const [field, entries] of Object.entries(sources)) {
@@ -190,8 +210,8 @@ Object.assign(ChartView.prototype, {
         if (row[`${source.channel}_kind`] !== undefined) row[`${field}_kind`] = row[`${source.channel}_kind`];
         continue;
       }
-      let idx = Number.isInteger(row.index) && source.trace === row.trace && g.tier !== "decimated"
-        ? row.index : -1;
+      let idx = Number.isInteger(localIndex) && source.trace === row.trace && g.tier !== "decimated"
+        ? localIndex : -1;
       if (
         !g._cpuHeatmap &&
         (idx < 0 || !g._cpu || !g._cpu.x || idx >= g._cpu.x.length)
@@ -609,7 +629,8 @@ Object.assign(ChartView.prototype, {
     if (!column || column.length < 2) return null;
     const meta = channel === "x" ? cpu.xMeta || g.xMeta : cpu.yMeta || g.yMeta;
     const at = (i) => this._decodeValue(column, meta, i);
-    const idx = context.row && Number.isInteger(context.row.index) ? context.row.index : -1;
+    const shipped = context.row ? this._shippedIndex(context.row) : -1;
+    const idx = Number.isInteger(shipped) ? shipped : -1;
     if (idx >= 0 && idx < column.length) {
       // The nearest DISTINCT neighbour on each side: a repeated timestamp is
       // a zero gap, and falling back to the column mean for it printed two
@@ -690,7 +711,28 @@ Object.assign(ChartView.prototype, {
     return fmtValue(value, kind);
   },
 
+  // `{field}` placeholders in an authored title/footer template.
+  _tooltipTemplate(template, row, formats) {
+    return template.replace(/\{([^}]+)\}/g, (_, field) => {
+      const [value, kind, channel, src] = this._tooltipLookup(row, field);
+      return value === undefined ? "" : this._formatTooltipValue(
+        value, kind, this._tooltipFormatFor(formats, field, channel, src),
+        this._tooltipFieldContext(row, channel, src),
+      );
+    });
+  },
+
   _tooltipItems(row) {
+    const items = this._tooltipBodyItems(row);
+    const tooltip = this.spec.tooltip || {};
+    if (typeof tooltip.footer === "string") {
+      const footer = this._tooltipTemplate(tooltip.footer, row, tooltip.format || {});
+      if (footer) items.push({ kind: "footer", value: footer });
+    }
+    return items;
+  },
+
+  _tooltipBodyItems(row) {
     const tooltip = this.spec.tooltip || {};
     const labels = tooltip.labels || {};
     const aliases = tooltip.aliases || {};
@@ -700,13 +742,7 @@ Object.assign(ChartView.prototype, {
     }
     const items = [];
     if (typeof tooltip.title === "string") {
-      const title = tooltip.title.replace(/\{([^}]+)\}/g, (_, field) => {
-        const [value, kind, channel, src] = this._tooltipLookup(row, field);
-        return value === undefined ? "" : this._formatTooltipValue(
-          value, kind, this._tooltipFormatFor(formats, field, channel, src),
-          this._tooltipFieldContext(row, channel, src),
-        );
-      });
+      const title = this._tooltipTemplate(tooltip.title, row, formats);
       if (title) items.push({ kind: "title", value: title });
     }
     if (Array.isArray(tooltip.fields)) {
@@ -739,6 +775,9 @@ Object.assign(ChartView.prototype, {
       const row = document.createElement("div");
       if (item.kind === "title") {
         this._applySlot(row, "tooltip_title");
+        row.textContent = item.value;
+      } else if (item.kind === "footer") {
+        this._applySlot(row, "tooltip_footer");
         row.textContent = item.value;
       } else {
         this._applySlot(row, "tooltip_row");
@@ -979,6 +1018,10 @@ Object.assign(ChartView.prototype, {
       }
       items.push({ kind: "series", label: name, value, color: this._seriesColorCss(g) });
     });
+    if (typeof tooltip.footer === "string") {
+      const footer = this._tooltipTemplate(tooltip.footer, first, formats);
+      if (footer) items.push({ kind: "footer", value: footer });
+    }
     return items;
   },
 
@@ -1065,12 +1108,15 @@ Object.assign(ChartView.prototype, {
       this._hideTooltip();
       return;
     }
-    // A reply is only allowed to replace the row it was requested for. `seq`
-    // alone does not prove that: the map is rebuilt per band, so a late reply
-    // from a previous band could land in a slot that now holds another series.
+    // A reply is only allowed to replace the row it was requested for: its
+    // `seq` names the slot, and the series must still be the one that slot
+    // holds. Row indices are not compared. The request carries the shipped
+    // index and the kernel answers with the canonical one, which differs once
+    // NaN rows were dropped (interaction.py `pick`), so comparing them
+    // discarded every valid reply on such a series: the band never turned
+    // exact and never dispatched its `exact: true` hover.
     const target = this._hoverTargets && this._hoverTargets[slot];
-    if (!target || msg.row.trace !== target.trace
-        || (!target.pickAlong && msg.row.index !== target.index)) return;
+    if (!target || msg.row.trace !== target.trace) return;
     if (target.pickAlong) {
       // Keep the sampled index for local hit identity; exact rows and dots
       // use canonical coordinates, which need not be among the M4 vertices.
@@ -1085,9 +1131,10 @@ Object.assign(ChartView.prototype, {
       if (kind === undefined) delete msg.row[`${channel}_kind`];
     }
     const local = rows[slot];
+    if (!this._shippedIndexOf) this._shippedIndexOf = new WeakMap();
+    this._shippedIndexOf.set(msg.row, target.index);
     this._applySharedTooltipFields(msg.row);
-    if (local && local.trace === msg.row.trace
-        && (target.pickAlong || local.index === msg.row.index)) {
+    if (local && local.trace === msg.row.trace) {
       for (const [key, value] of Object.entries(local)) {
         if (msg.row[key] === undefined) msg.row[key] = value;
       }
@@ -1129,13 +1176,14 @@ Object.assign(ChartView.prototype, {
   },
 
   _renderTooltip(row, clientX, clientY, options: any = {}) {
-    if (!row || this.spec.show_tooltip === false) {
+    if (!row) {
       this._hideTooltip();
       return;
     }
+    const hidden = this.spec.show_tooltip === false;
     const items = this._tooltipItems(row);
     const lines = this._tooltipLines(items);
-    if (!this._customTooltip) {
+    if (!this._customTooltip && !hidden) {
       // textContent/text nodes, not innerHTML: field labels and category
       // values are user data and must never be parsed as markup.
       this._renderBuiltinTooltip(items);
@@ -1146,11 +1194,25 @@ Object.assign(ChartView.prototype, {
       // A funnel is an ordered process, and its keyboard walk should say so:
       // "Stage 2 of 5", not "Point 2 of 5".
       const g = this._hoverTarget && this._hoverTarget.g;
-      const noun = g && g.trace && g.trace.kind === "funnel" ? "Stage" : "Point";
+      const kind = g && g.trace && g.trace.kind;
+      const noun = kind === "funnel" ? "Stage"
+        : kind === "bar" || kind === "column" ? "Bar" : "Point";
+      // An authored `aria_label` names the mark instead of the tooltip text
+      // (interaction spec §11); a link says so, since Enter follows it.
+      const named = this._markAriaLabel(this._hoverTarget) || detail;
+      const spoken = this._markHref(this._hoverTarget) ? `${named}. Link` : named;
       const announcement = prefix
-        ? `${noun} ${prefix.flat + 1} of ${prefix.total}. ${detail}`
-        : detail;
+        ? `${noun} ${prefix.flat + 1} of ${prefix.total}. ${spoken}`
+        : spoken;
       if (this.a11yLive.textContent !== announcement) this.a11yLive.textContent = announcement;
+    }
+    // `show=False` hides the visual tooltip only: the live region above still
+    // names the focused mark (and its link), or keyboard users would walk
+    // linked bars in silence (interaction spec §11.4).
+    if (hidden) {
+      // Also drops the anchor, so a later draw cannot re-show it.
+      this._hideTooltip();
+      return;
     }
     this.tooltip.style.display = "block";
     const pos = this._tooltipAnchorPx();

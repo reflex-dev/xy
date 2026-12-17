@@ -17,7 +17,11 @@ design:
 5. Composition: toggling the §9 cond swaps the composed board for
    `rx.foreach` small multiples over a `list[DataHandle]` var — new plan
    charts mount and subscribe live.
-6. Kind coverage: the /kinds page mounts and paints **every chart kind**
+6. Dashboard bars (interaction spec §11): real pointer clicks on a
+   horizontal ranking bar and on a normalized stacked segment reach
+   `on_point_click`, whose envelope carries the bar's `key`, `series` and
+   `event_fields` into Reflex state; hovering reaches `on_point_hover`.
+7. Kind coverage: the /kinds page mounts and paints **every chart kind**
    (20 data-bound plan charts + 7 static composites), pixel-probed per
    `kind-<name>` cell — the compile guarantee is backed by a render
    guarantee.
@@ -433,6 +437,66 @@ def main() -> None:
             label="board remounted and the small multiples released after toggling back",
         )
         print(f"cond/foreach: back to {views_before} mounted views after toggling back")
+
+        # 6b) dashboard bars: real CDP pointer events on bar centres. The
+        #     click resolves kernel-side (pick over the socket) and lands in
+        #     Reflex state with the bar's identity (interaction spec §11).
+        def bar_point(view_id: str, value: float, category: int) -> dict:
+            return probe.eval(
+                f"(() => {{ const v = window.__xy_views.get('{view_id}');"
+                " if (!v || !v.gpuTraces.length) return null;"
+                f" const [cx, cy] = v._projectDataPoint('x', 'y', {value}, {category});"
+                " const r = v.canvas.getBoundingClientRect();"
+                " return {x: r.left + cx - v.plot.x, y: r.top + cy - v.plot.y}; })()"
+            )
+
+        def click_bar(view_id: str, value: float, category: int, expect: str) -> None:
+            probe.scroll_to(view_id)
+            probe.wait_for(
+                f"(() => {{ const v = window.__xy_views.get('{view_id}');"
+                " return !!(v && v.gpuTraces.length && v.gpuTraces[0]._cpu); })()",
+                timeout_s=60.0,
+                label=f"{view_id} bars mounted",
+            )
+            xy_point = bar_point(view_id, value, category)
+            probe.mouse("mouseMoved", xy_point["x"], xy_point["y"])
+            probe.mouse(
+                "mousePressed", xy_point["x"], xy_point["y"], button="left", buttons=1, clickCount=1
+            )
+            probe.mouse(
+                "mouseReleased",
+                xy_point["x"],
+                xy_point["y"],
+                button="left",
+                buttons=0,
+                clickCount=1,
+            )
+            try:
+                got = probe.wait_for(
+                    "(() => { const t = document.getElementById('bar-click').textContent;"
+                    f" return t.includes({json.dumps(expect)}) ? t : null; }})()",
+                    timeout_s=15.0,
+                    label=f"{view_id} click readout",
+                )
+                print(f"bars: {view_id} click -> {got!r}")
+            except SystemExit:
+                last = probe.eval("document.getElementById('bar-click').textContent")
+                failures.append(f"{view_id}: bar click never reached on_point_click ({last!r})")
+
+        # Ranking: Comet (row 2, 33 closed) — key and event field.
+        click_bar("bars-ranking", 16.0, 2, "team-comet · lead=Casey")
+        try:
+            hovered = probe.wait_for(
+                "(() => { const t = document.getElementById('bar-hover').textContent;"
+                " return t.includes('team-comet') ? t : null; })()",
+                timeout_s=15.0,
+                label="bar hover readout",
+            )
+            print(f"bars: hover -> {hovered!r}")
+        except SystemExit:
+            failures.append("bar hover never reached on_point_hover")
+        # Composition: Drift's "In progress" segment (14 of 27, from 9/27).
+        click_bar("bars-composition", (9 + 7) / 27, 3, "team-drift · In progress")
 
         # 7) /kinds: every chart kind renders in the browser — 20 data-bound
         #    plan charts plus the 7 static composites. Each `kind-<name>`

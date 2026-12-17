@@ -52,6 +52,16 @@ except where a section demonstrates the tier its behavior genuinely needs.
    column names compile-checked inside the loop, both cond branches
    validated at `reflex run`.
 
+10. **Conditional data source** — one chart whose `data=` is an `rx.cond`
+    over two `@reflex_xy.data` vars.
+11. **Dashboard bars that open a drill-down** — a horizontal ranking with
+    value labels and a 100%-stacked composition with percentage labels on
+    segments of at least 10%. Every bar is clickable: `on_point_click`
+    receives the bar's `key` and `series`, and the ranking also returns its
+    `lead` column through `event_fields`; the clicked identity shows in the
+    readout below. The arrow keys walk the bars and Enter clicks the focused
+    one.
+
 ## Run
 
 ```bash

@@ -1167,6 +1167,8 @@ def test_bar_pick_reports_band_center_and_value_for_both_orientations() -> None:
             orientation="horizontal",
         )
     )
+    # Multi-series bars name their series, so the pick says which segment it
+    # is (interaction spec §11).
     assert stacked.pick(1, 0) == {
         "trace": 1,
         "index": 0,
@@ -1174,6 +1176,7 @@ def test_bar_pick_reports_band_center_and_value_for_both_orientations() -> None:
         "y": 0.0,
         "x_kind": "float",
         "y_kind": "float",
+        "series": "series 2",
     }
     assert stacked.pick(0, 1) == {
         "trace": 0,
@@ -1182,6 +1185,7 @@ def test_bar_pick_reports_band_center_and_value_for_both_orientations() -> None:
         "y": 1.0,
         "x_kind": "float",
         "y_kind": "float",
+        "series": "series 1",
     }
 
 

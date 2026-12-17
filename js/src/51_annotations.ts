@@ -752,7 +752,11 @@ Object.assign(ChartView.prototype, {
           px = this._dataPxX(Number(ann.x));
           py = p.y + (1 - Number(ann.y)) * p.h;
         } else {
-          [px, py] = this._dataPxPoint(Number(ann.x), Number(ann.y));
+          // A mark-owned label projects through its mark's axes (a bar on
+          // y2 labels itself on y2); author text keeps the primary pair.
+          [px, py] = this._dataPxPoint(
+            Number(ann.x), Number(ann.y), ann.x_axis || "x", ann.y_axis || "y",
+          );
         }
       } else if (ann.kind === "rule") {
         if (ann.axis === "x") {

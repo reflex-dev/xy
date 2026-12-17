@@ -209,7 +209,9 @@ or a CSS `px` value such as `"3px"`.
 
 `minor_style={...}` accepts the same vocabulary for the independent minor-tick
 and minor-grid tier. `minor_tick_values=[...]` supplies its positions without
-labels; major `tick_values`/`tick_labels` remain unchanged. On log axes,
+labels. Major and minor tick values must convert to finite numbers. Booleans
+and conversion failures, including overflow, raise `ValueError` with the axis,
+argument and element index. On log axes,
 `nonpositive="clip"` maps non-positive mark coordinates below the visible
 range, while `"mask"` makes those endpoints non-renderable in the browser,
 SVG, and native raster paths.
@@ -893,6 +895,7 @@ raises before it reaches the client.
 | `tooltip_row` | One tooltip field row |
 | `tooltip_label` | One tooltip field label |
 | `tooltip_value` | One formatted tooltip value |
+| `tooltip_footer` | The optional `xy.tooltip(footer=...)` line under the fields (interaction spec §11) |
 | `tooltip_cursor` | Line across the plot at the shared-tooltip band coordinate (`xy.tooltip(mode="x"\|"y")`, interaction spec §7.3) |
 | `modebar` | Mode/tool bar container |
 | `modebar_drag_handle` | Draggable grip that reveals and moves the modebar |
