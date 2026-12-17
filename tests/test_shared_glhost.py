@@ -1363,9 +1363,9 @@ def test_shared_glhost_source_contract() -> None:
 
     # Both color and pick passes reset the broad mutable WebGL state surface
     # before client code executes. Presentation copies only the rendered rect.
-    color_reset = host.index("this._resetPass(null, w, h, true);")
+    color_reset = host.index("this._resetPass(null, cw, ch, true);")
     color_draw = host.index("drawFn(this.gl);", color_reset)
-    pick_reset = host.index("this._resetPass(framebuffer, w, h, false);")
+    pick_reset = host.index("this._resetPass(framebuffer, cw, ch, false);")
     pick_draw = host.index("drawFn(this.gl);", pick_reset)
     assert color_reset < color_draw
     assert pick_reset < pick_draw
@@ -2194,3 +2194,57 @@ def test_child_frames_default_to_governed_path_and_opt_into_shared_host(
     assert opted_in["glHostMarker"] == "shared", result
     assert opted_in["presents2d"] is True, result
     assert opted_in["nonblank"] is True, result
+
+
+@pytest.mark.parametrize("polar", [False, True])
+def test_oversized_host_preserves_marks_and_picks(tmp_path: Path, polar: bool) -> None:
+    chromium = find_chromium()
+    if chromium is None:
+        pytest.skip("Chromium unavailable")
+    chart = (xy.polar_chart if polar else xy.scatter_chart)(
+        xy.scatter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [0.8] * 6, size=10),
+        xy.r_axis(domain=(0.0, 1.0)) if polar else xy.y_axis(domain=(0.0, 1.0)),
+        width=400,
+        height=300,
+        padding=(4, 4, 4, 4),
+    )
+    probe = """
+    <script>
+    (() => {
+      try {
+        const v = window.__fcProbeView, host = v._glHost;
+        const original = host._maxViewport;
+        const frame = () => {
+          v._pickW = 0;
+          v._drawNow();
+          const ctx = v._present2d;
+          const hits = [];
+          for (let i = 0; i < 6; i++) {
+            const [x,y] = v._projectDataPoint("x","y",i,0.8);
+            const px = x - v.plot.x, py = y - v.plot.y;
+            const alpha = ctx.getImageData(Math.round(px*v.dpr),Math.round(py*v.dpr),1,1).data[3];
+            hits.push([alpha > 0, v._pickAt(px,py)?.index]);
+          }
+          return hits;
+        };
+        const before = frame();
+        host._maxViewport = [196,146];
+        const small = frame();
+        host._maxViewport = original;
+        const after = frame();
+        document.body.setAttribute("data-fit",JSON.stringify({before, small, after}));
+      } catch (e) { document.body.setAttribute("data-fit-error",String(e.stack || e)); }
+    })();
+    </script>
+    """
+    result = run_browser_probe(
+        chromium,
+        probe_document(chart, probe),
+        tmp_path / "fit.html",
+        "data-fit",
+        label="oversized viewport",
+    )
+    expected = [[True, i] for i in range(6)]
+    assert result["before"] == expected, result
+    assert result["small"] == expected, result
+    assert result["after"] == expected, result

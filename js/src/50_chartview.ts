@@ -5742,7 +5742,7 @@ export class ChartView {
   _setRectStyleUniforms(prog, g) {
     const gl = this.gl;
     const u = (n) => uniformOf(gl, prog, n);
-    gl.uniform2f(u("u_res"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(u("u_res"), this._passWidth, this._passHeight);
     const cr = g.cornerRadius || [0, 0];
     gl.uniform2f(u("u_radius"), cr[0] * this.dpr, cr[1] * this.dpr);
     gl.uniform1f(u("u_strokeWidth"), (g.strokeWidth || 0) * this.dpr);
@@ -6674,13 +6674,30 @@ export class ChartView {
     this._pickDirty = true;
   }
 
+  _colorViewport(): [number, number] {
+    const { width, height } = this.canvas;
+    return this._glHost ? this._glHost.fitViewport(width, height) : [width, height];
+  }
+
+  _beginViewport(w: number, h: number) {
+    this._passWidth = w;
+    this._passHeight = h;
+    this._passDpr = this.dpr * w / Math.max(1, this.canvas.width);
+    this.gl.viewport(0, 0, w, h);
+  }
+
   _allocPickTex() {
-    // Sized to the canvas backing store; called again lazily after a resize
+    // Cache driver limits at allocation time, never on pointer movement
     // (from _renderPick, not _resize — no FBO churn during a drag-resize).
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.pickTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.canvas.width, this.canvas.height, 0,
-      gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const [w, h] = this._colorViewport();
+    const maxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    const scale = Math.min(1, maxVp[0] / w, maxVp[1] / h, maxTex / Math.max(w, h));
+    const pw = this._pickWidth = Math.max(1, Math.floor(w * scale));
+    const ph = this._pickHeight = Math.max(1, Math.floor(h * scale));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     this._pickW = this.canvas.width;
@@ -7101,7 +7118,7 @@ export class ChartView {
     // Fragment-stage polar clipping uses device-pixel gl_FragCoord, including
     // in the pick framebuffer. Programs without the clip helper optimize this
     // uniform away; WebGL treats the resulting null location as a no-op.
-    gl.uniform2f(u("u_clipRes"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(u("u_clipRes"), this._passWidth, this._passHeight);
     const g = this._polarGeometry();
     if (!g) {
       gl.uniform1i(u("u_coordMode"), 0);
@@ -7157,7 +7174,7 @@ export class ChartView {
     const gl = this.gl;
     const { x0, x1, y0, y1 } = this.view;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    this._beginViewport(...this._colorViewport());
     // Always transparent: this canvas sits ABOVE the chrome canvas over the
     // plot rect, so an opaque --chart-bg clear here would occlude everything
     // chrome draws inside the plot (grid, bands, rules, arrows). The plot
@@ -7326,7 +7343,7 @@ export class ChartView {
     this._setAxisUniforms(prog, "u_x", g.xMeta, g.xAxis);
     this._setAxisUniforms(prog, "u_y", g.yMeta, g.yAxis);
     this._setPolarUniforms(prog);
-    gl.uniform1f(u("u_dpr"), this.dpr);
+    gl.uniform1f(u("u_dpr"), this._passDpr);
     const zoomStyle = this._pointZoomStyle(g);
     const transitionOn = !!(g._transitionPrevXBuf && g._transitionPrevYBuf);
     gl.uniform1i(u("u_transitionActive"), transitionOn ? 1 : 0);
@@ -7448,7 +7465,7 @@ export class ChartView {
     this._setAxisUniforms(prog, "u_x", g.xMeta, g.xAxis);
     this._setAxisUniforms(prog, "u_y", g.yMeta, g.yAxis);
     this._setPolarUniforms(prog);
-    gl.uniform1f(u("u_dpr"), this.dpr);
+    gl.uniform1f(u("u_dpr"), this._passDpr);
     const zoomStyle = this._pointZoomStyle(g);
     const transitionOn = !!(g._transitionPrevXBuf && g._transitionPrevYBuf);
     gl.uniform1i(u("u_transitionActive"), transitionOn ? 1 : 0);
@@ -7586,7 +7603,7 @@ export class ChartView {
       this._markStatePaint("hover", "color", "rgba(15,23,42,.92)"),
       [0.06, 0.09, 0.16, 0.92]
     );
-    gl.uniform1f(u("u_dpr"), this.dpr);
+    gl.uniform1f(u("u_dpr"), this._passDpr);
     gl.uniform1f(u("u_size"), size);
     gl.uniform1i(u("u_sizeMode"), 0);
     gl.uniform2f(u("u_sizeRange"), size, size);
@@ -7761,7 +7778,7 @@ export class ChartView {
     this._setAxisUniforms(this.lineProg, "u_x", g.xMeta, g.xAxis);
     this._setAxisUniforms(this.lineProg, "u_y", g.yMeta, g.yAxis);
     this._setPolarUniforms(this.lineProg);
-    gl.uniform2f(u("u_res"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(u("u_res"), this._passWidth, this._passHeight);
     const transitionOn = !!(g._transitionPrevXBuf && g._transitionPrevYBuf);
     gl.uniform1i(u("u_transitionActive"), transitionOn ? 1 : 0);
     gl.uniform1f(u("u_transitionProgress"), g._transitionPositionProgress ?? 1);
@@ -7819,7 +7836,7 @@ export class ChartView {
     this._setAxisUniforms(prog, "u_y0", g.y0Meta, g.yAxis);
     this._setAxisUniforms(prog, "u_y1", g.y1Meta, g.yAxis);
     this._setPolarUniforms(prog);
-    gl.uniform2f(u("u_res"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(u("u_res"), this._passWidth, this._passHeight);
     gl.uniform1f(u("u_width"), (g.trace.style.width ?? 1.5) * this.dpr);
     gl.uniform1f(u("u_animationProgress"), g._transitionScale ?? 1);
     const [r, gg, b, a] = g.color;
@@ -8069,7 +8086,7 @@ export class ChartView {
     gl.uniform1f(u("u_revealSegments"), g.n - 1);
     const [r, gg, b, a] = g.color;
     gl.uniform4f(u("u_color"), r, gg, b, a * this._fillOpacity(g.trace.style, 0.35) * (g._transitionOpacity ?? 1) * (g._legendDim ?? 1));
-    gl.uniform2f(u("u_res"), this.canvas.width, this.canvas.height);
+    gl.uniform2f(u("u_res"), this._passWidth, this._passHeight);
     this._setGradientUniforms(prog, g.grad);
     this._bindVao(g, "area", [g.xBuf._fcId, g.yBuf._fcId, g.baseBuf._fcId], () => {
       this._vaoAttr(ATTR_SLOTS.ax0, g.xBuf, 0, 1);
@@ -9511,7 +9528,7 @@ export class ChartView {
   _renderPickPass() {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    this._beginViewport(this._pickWidth, this._pickHeight);
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -9519,7 +9536,7 @@ export class ChartView {
     const prog = this.pickProg;
     gl.useProgram(prog);
     const u = (n) => uniformOf(gl, prog, n);
-    gl.uniform1f(u("u_dpr"), this.dpr);
+    gl.uniform1f(u("u_dpr"), this._passDpr);
     // Global pick-id space: trace ranges are [pickBase, pickBase + n), bases
     // start at 1 so the all-zero clear stays the background sentinel.
     let base = 1;
@@ -9596,8 +9613,8 @@ export class ChartView {
       return this._glHost.pick(
         this,
         this.pickFbo,
-        this.canvas.width,
-        this.canvas.height,
+        this._pickWidth,
+        this._pickHeight,
         () => this._renderPickPass(),
       ) === true;
     }
@@ -9623,9 +9640,14 @@ export class ChartView {
       }
     }
     const gl = this.gl;
-    const px = Math.round(cssX * this.dpr);
-    const py = Math.round((this.plot.h - cssY) * this.dpr); // GL origin bottom-left
+    let px = Math.round(cssX * this.dpr);
+    let py = Math.round((this.plot.h - cssY) * this.dpr); // GL origin bottom-left
     if (px < 0 || py < 0 || px >= this.canvas.width || py >= this.canvas.height) return null;
+    // Oversized backing stores: the pick pass is clamped to MAX_VIEWPORT_DIMS
+    // and MAX_TEXTURE_SIZE, so scale into the clamped corner.
+    const vpW = this._pickWidth, vpH = this._pickHeight;
+    if (vpW < this.canvas.width) px = Math.min(vpW - 1, Math.floor((px * vpW) / this.canvas.width));
+    if (vpH < this.canvas.height) py = Math.min(vpH - 1, Math.floor((py * vpH) / this.canvas.height));
     const buf = new Uint8Array(4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pickFbo);
     if (this._glHost) gl.readBuffer(gl.COLOR_ATTACHMENT0);
