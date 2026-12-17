@@ -369,7 +369,7 @@ def to_html(
     `custom_css` injects an author stylesheet into the document <head> so the
     utility classes referenced by `class_names` (e.g. Tailwind) resolve in the
     standalone export; it must not contain a `</style>` breakout sequence."""
-    spec, blob = fig.build_payload()
+    spec, blob = fig._export_payload()
     if animation_progress is not None:
         progress = float(animation_progress)
         if not math.isfinite(progress) or not 0.0 <= progress <= 1.0:

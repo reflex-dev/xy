@@ -182,7 +182,7 @@ class FacetGrid:
         """
         panels: list[str] = []
         for i, fig in enumerate(self.figures):
-            spec, blob = fig.build_payload(px_width=self.panel_width)
+            spec, blob = fig._export_payload(px_width=self.panel_width)
             panels.append(
                 "{" + f'"id":"xy-facet-{i}",'
                 f'"spec":{export._json_for_inline_script(spec)},'
