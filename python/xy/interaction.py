@@ -595,7 +595,7 @@ def decimate_view(
         # baseline dip/spike that is not also a y first/min/max/last still
         # ships — the renderer's lower-edge interpolation then preserves the
         # baseline's own extrema (§5/§28 extrema-exact for BOTH fill edges).
-        if has_base:
+        if has_base and t.base is not None and t.base.min != t.base.max:
             idx = kernels.m4_area_indices(
                 mx, t.y.values, t.base.values, m_lo, m_hi, max(16, px_width)
             )

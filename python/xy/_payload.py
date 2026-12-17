@@ -616,34 +616,29 @@ class PayloadMixin(_Host):
         eps = float(np.finfo(np.float64).eps)
         mx, (m0, m1) = self._binning_coords(t.x_axis, arrays[0], xr)
         if mx is not arrays[0]:
-            idx = self._m4_select(arrays, mx, m0, m1 + eps, px_width)
+            idx = self._m4_select(t, mx, m0, m1 + eps, px_width)
             return "decimated", tuple(a[idx] for a in arrays)
         if len(arrays) == 2:
             selected = _native.m4_points(arrays[0], arrays[1], xr[0], xr[1] + eps, px_width)
             return "decimated", selected
-        idx = self._m4_select(arrays, arrays[0], xr[0], xr[1] + eps, px_width)
+        idx = self._m4_select(t, arrays[0], xr[0], xr[1] + eps, px_width)
         if len(idx):
             return "decimated", tuple(a[idx] for a in arrays)
         return "decimated", tuple(a[:0] for a in arrays)
 
     @staticmethod
     def _m4_select(
-        arrays: tuple[np.ndarray, ...],
+        t: Trace,
         x: np.ndarray,
         x0: float,
         x1: float,
         n_buckets: int,
     ) -> np.ndarray:
-        """Per-bucket M4 indices for one trace's parallel value columns.
-
-        Line traces pass `(x, y)` and key M4 on `y` only. Area/error_band
-        traces pass `(x, y, base)` and key M4 on the union of `y` and `base`
-        per-bucket extrema so the fill's lower edge keeps its own dips/spikes
-        (see `_m4_decimate`).
-        """
-        if len(arrays) >= 3:
-            return kernels.m4_area_indices(x, arrays[1], arrays[2], x0, x1, n_buckets)
-        return kernels.m4_indices(x, arrays[1], x0, x1, n_buckets)
+        """Constant baselines have no independent extrema. Use cached column
+        bounds so ordinary zero-based fills need only one M4 scan."""
+        if t.base is not None and t.base.min != t.base.max:
+            return kernels.m4_area_indices(x, t.y.values, t.base.values, x0, x1, n_buckets)
+        return kernels.m4_indices(x, t.y.values, x0, x1, n_buckets)
 
     def _emit_line(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int

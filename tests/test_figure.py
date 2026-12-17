@@ -2624,3 +2624,18 @@ def test_zoom_omits_baseline_extrema_with_missing_upper_edge():
     assert trace["x"]["len"] == trace["y"]["len"] == trace["base"]["len"] > 0
     for field in ("x", "y", "base"):
         assert np.isfinite(np.frombuffer(buffers[trace[field]["buf"]], dtype=np.float32)).all()
+
+
+def test_flat_area_uses_one_m4_scan_on_build_and_zoom(monkeypatch):
+    from xy import kernels
+
+    def unexpected_second_scan(*args):
+        pytest.fail("constant baselines have no independent extrema")
+
+    monkeypatch.setattr(kernels, "m4_area_indices", unexpected_second_scan)
+    x = np.arange(100_000, dtype=float)
+    fig = Figure().area(x, np.sin(x), base=np.zeros_like(x))
+    spec, _ = fig.build_payload_split(1024)
+    assert spec["traces"][0]["tier"] == "decimated"
+    update, _ = fig.decimate_view(0.0, 99999.0, 1024)
+    assert update["traces"][0]["base"]["len"] > 0
