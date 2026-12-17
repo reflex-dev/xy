@@ -56,6 +56,7 @@ jobs:
     if: needs.prepare.outputs.should_build == 'true'
     permissions:
       contents: read
+      id-token: write
     uses: ./.github/workflows/_build-docs-images.yml
     with:
       image_tag: ${{ needs.prepare.outputs.image_tag }}
