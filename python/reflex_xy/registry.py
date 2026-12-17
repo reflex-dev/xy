@@ -885,7 +885,13 @@ class FigureRegistry:
             if range is not None or polygon is not None:
                 msg = "pass rows= alone, or range=/polygon= without rows="
                 raise ValueError(msg)
-            self.push_view_message(token, lambda fig: fig.selection_rows_message(rows))
+
+            def build_rows(fig: "Figure") -> tuple[dict, list[bytes]]:
+                message, buffers = fig.selection_rows_message(rows)
+                fig._record_selection({"rows": True})
+                return fig._selection_push(message), buffers
+
+            self.push_view_message(token, build_rows)
             return
 
         def build(fig: "Figure") -> tuple[dict, list[bytes]]:
@@ -893,13 +899,28 @@ class FigureRegistry:
             if selection is None:
                 msg = "select() needs range=, polygon=, or rows="
                 raise ValueError(msg)
-            return fig.state_patch_message(selection=selection, history=history), []
+            return fig._selection_push(
+                fig.state_patch_message(selection=selection, history=history)
+            ), []
 
         self.push_view_message(token, build)
 
     def clear_selection(self, token: str) -> None:
-        """Room-wide selection clear."""
-        self.push_view_message(token, lambda fig: (fig.state_patch_message(selection=None), []))
+        """Room-wide selection clear.
+
+        Records the clear eagerly kernel-side so the durable ``view_state()``
+        cache tracks it even on clients whose ``select`` interaction flag
+        suppresses the ``select_clear`` echo (every polar chart, or
+        ``interaction.select=False``); mirrors ``FigureWidget.clear_selection``
+        and the ``rows=`` path in ``select`` — both record eagerly because no
+        unconditional echo exists for them (view-state.md §5.1).
+        """
+
+        def build(fig: "Figure") -> tuple[dict, list[bytes]]:
+            fig._record_selection(None)
+            return fig._selection_push(fig.state_patch_message(selection=None)), []
+
+        self.push_view_message(token, build)
 
     # -- TTL sweep -----------------------------------------------------------
 

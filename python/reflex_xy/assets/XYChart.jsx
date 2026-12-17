@@ -549,6 +549,7 @@ export function XYChart(props) {
 
     const withSelectionSeq = (m) => ({
       ...m,
+      selection_revision: view?._selectionRevision ?? 0,
       seq: `selection:${++selectionSeq}`,
     });
 

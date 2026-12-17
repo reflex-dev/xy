@@ -1895,3 +1895,29 @@ def test_custom_tooltip_mount_owns_content_and_placement(tmp_path: Path) -> None
         label="custom tooltip mount probe",
     )
     assert result == {key: True for key in result}
+
+
+def test_selection_reply_overtaken_by_clear(tmp_path: Path) -> None:
+    probe = """
+    const view = xy.renderStandalone(document.getElementById("chart"), spec, buf);
+    const sent = [];
+    view.comm = { send: msg => sent.push(msg) };
+    const patch = (selection, selection_revision) =>
+      view._onKernelMsg({ type: "state_patch", state: { v: 1, selection }, selection_revision }, []);
+    const box = { range: { x0: 0, x1: 2, y0: 0, y1: 4 } };
+    patch(box, 1);
+    patch(null, 2);
+    view._onKernelMsg({ type: "selection", traces: [], total: 3, selection_revision: 1 }, []);
+    const cleared = view._selectionCount === 0;
+    patch(box, 3);
+    document.body.setAttribute("data-revisions", JSON.stringify({
+      cleared, revisions: sent.filter(m => m.type === "select").map(m => m.selection_revision)
+    }));
+    """
+    result = _run(
+        tmp_path,
+        _chart_html(select=False).replace(_RENDER_CALL, probe),
+        "data-revisions",
+        "selection revisions",
+    )
+    assert result == {"cleared": True, "revisions": [1, 3]}

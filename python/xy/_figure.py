@@ -210,6 +210,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         # by the view/selection events the transports already deliver, so
         # `view_state()` never round-trips. Reads are eventually consistent.
         self._view_state_ranges: Optional[dict[str, list[float]]] = None
+        self._selection_revision = 0
         self._view_state_selection: Optional[dict[str, Any]] = None
         # Monotonic streaming-append counter; rides the spec as
         # `append.seq` so trait-transported hosts can detect the refresh
@@ -2241,6 +2242,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
         for axis_id, pair in ranges.items():
             if axis_id in self.axis_options:
                 self._view_state_ranges[axis_id] = [float(pair[0]), float(pair[1])]
+
+    def _selection_push(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Invalidate older client selections only when sending a new command."""
+        self._selection_revision += 1
+        message["selection_revision"] = self._selection_revision
+        return message
 
     def _record_selection(self, selection: Optional[dict[str, Any]]) -> None:
         """Fold a committed selection into the state cache; rows-selections

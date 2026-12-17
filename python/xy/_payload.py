@@ -410,6 +410,8 @@ class PayloadMixin(_Host):
         if mark_style:
             spec["mark_style"] = mark_style
         interaction = self._interaction_spec()
+        if self._selection_revision:
+            spec["selection_revision"] = self._selection_revision
         if interaction:
             spec["interaction"] = interaction
         if self.animation_options is not None:

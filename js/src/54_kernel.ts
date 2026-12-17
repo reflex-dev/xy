@@ -461,6 +461,7 @@ Object.assign(ChartView.prototype, {
     // Swap spec + retained payload together so GL context restore (§27)
     // rebuilds the streamed state, not the initial one.
     this.spec = spec;
+    this._selectionRevision = spec.selection_revision ?? 0;
     this.axes = this._normalizeAxes(spec);
     this._payload = payload;
     this.view0 = this._copyView({
@@ -753,6 +754,13 @@ Object.assign(ChartView.prototype, {
     if (this._destroyed) return;
     if (!msg) return;
     if (this._glLost && msg.type !== "append" && msg.type !== "pick_result") return;
+    if (msg.selection_revision != null) {
+      if (msg.type === "selection" && msg.selection_revision !== this._selectionRevision) return;
+      if (msg.type === "state_patch" || msg.type === "selection_rows") {
+        if (msg.selection_revision < this._selectionRevision) return;
+        this._selectionRevision = msg.selection_revision;
+      }
+    }
     if (msg.type === "tier_update") {
       if (msg.seq !== this.seq) return;
       let legendGeometryChanged = false;

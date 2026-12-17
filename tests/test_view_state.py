@@ -28,6 +28,15 @@ def _figure(**chart_kwargs):
     return chart.figure()
 
 
+def _polar_figure():
+    # Polar charts force the `select` interaction flag off universally
+    # (polar-axes.md §8), so the client never sends `select_clear` back to the
+    # kernel — the configuration the eager-record fix in clear_selection exists
+    # for. A small polar scatter stays under the polar direct-draw ceiling.
+    theta = np.linspace(0.0, 2.0 * math.pi, 10)
+    return xy.polar_chart(xy.scatter(theta, 1.0 + 0.5 * np.sin(5.0 * theta))).figure()
+
+
 def _dual_axis_figure():
     chart = xy.scatter_chart(
         xy.scatter(np.arange(10.0), np.arange(10.0)),
@@ -234,6 +243,47 @@ def test_view_state_tracks_selection_lifecycle() -> None:
     assert fig.view_state()["selection"] is None
 
 
+def test_clear_selection_records_eagerly_when_select_flag_disabled() -> None:
+    # interaction.select=False suppresses the client's `select_clear` comm
+    # message (the only thing that fed the durable cache on a clear), while
+    # the select-SET echo still arrives (it is un-gated). Without an eager
+    # kernel-side record, view_state()['selection'] would stay frozen at the
+    # last range forever (the reported bug). The eager record keeps it None.
+    pytest.importorskip("anywidget")
+    from xy.channel import handle_message
+    from xy.widget import FigureWidget
+
+    fig = _figure(select=False)
+    assert fig._interaction_spec()["select"] is False
+    widget = FigureWidget(fig)
+    widget.send = lambda msg, buffers=None: None
+    handle_message(fig, {"type": "select", "x0": 2.0, "x1": 6.0, "y0": 0.0, "y1": 9.0})
+    assert fig.view_state()["selection"] == {"range": {"x0": 2.0, "x1": 6.0, "y0": 0.0, "y1": 9.0}}
+
+    widget.clear_selection()
+    assert fig.view_state()["selection"] is None
+
+
+def test_clear_selection_records_eagerly_on_polar_chart() -> None:
+    # coords="polar" forces the select interaction flag off for every polar
+    # chart (polar-axes.md §8), so the `select_clear` echo is always
+    # suppressed — the eager record is the only writer that keeps the kernel
+    # cache consistent on the clear path.
+    pytest.importorskip("anywidget")
+    from xy.channel import handle_message
+    from xy.widget import FigureWidget
+
+    fig = _polar_figure()
+    assert fig.coords == "polar"
+    widget = FigureWidget(fig)
+    widget.send = lambda msg, buffers=None: None
+    handle_message(fig, {"type": "select", "x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 2.0})
+    assert fig.view_state()["selection"] == {"range": {"x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 2.0}}
+
+    widget.clear_selection()
+    assert fig.view_state()["selection"] is None
+
+
 def test_view_state_reports_rows_marker_not_indices() -> None:
     # §2: an arbitrary per-trace index set can be arbitrarily large; the
     # cache records only the opaque marker.
@@ -342,3 +392,48 @@ def test_interaction_history_switch_serializes() -> None:
         xy.interaction_config(history=True),
     ).figure()
     assert enabled._interaction_spec()["history"] is True
+
+
+def test_delayed_selection_cannot_undo_clear():
+    pytest.importorskip("anywidget")
+    from xy.widget import FigureWidget
+
+    fig = _figure(select=False)
+    widget = FigureWidget(fig)
+    sent = []
+    widget.send = lambda msg, buffers=None: sent.append(msg)
+    widget.select(range=(0, 2, 0, 2))
+    old = sent[-1]["selection_revision"]
+    widget.clear_selection()
+    current = sent[-1]["selection_revision"]
+    calls = []
+    callbacks = ChannelCallbacks(on_select=calls.append)
+    box = {"type": "select", "x0": 0, "x1": 2, "y0": 0, "y1": 2}
+    polygon = {"type": "select_polygon", "points": [[0, 0], [2, 0], [0, 2]]}
+    for event in (box, polygon):
+        assert handle_message(fig, dict(event, selection_revision=old), callbacks=callbacks) is None
+    assert not calls
+    assert fig.view_state()["selection"] is None
+    assert fig.build_payload()[0]["selection_revision"] == current
+    reply = handle_message(fig, dict(box, selection_revision=current), callbacks=callbacks)
+    assert reply is not None and reply[0]["selection_revision"] == current
+    assert len(calls) == 1
+    handle_message(fig, {"type": "select_clear", "selection_revision": old})
+    assert fig.view_state()["selection"] is not None
+
+
+def test_widget_replies_do_not_advance_selection_revision():
+    pytest.importorskip("anywidget")
+    from xy.widget import FigureWidget
+
+    fig = _figure()
+    widget = FigureWidget(fig)
+    sent = []
+    widget.send = lambda msg, buffers=None: sent.append(msg)
+    widget.clear_selection()
+    revision = sent[-1]["selection_revision"]
+    for x in [1, 2]:
+        box = {"type": "select", "x0": 0, "x1": x, "y0": 0, "y1": 2, "selection_revision": revision}
+        widget._on_custom_msg(widget, box, [])
+        assert sent[-1]["selection_revision"] == revision
+        assert fig.view_state()["selection"]["range"]["x1"] == x

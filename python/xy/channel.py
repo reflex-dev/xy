@@ -118,6 +118,7 @@ def _selection_reply(
     include_rows: bool = False,
     kind: Optional[str] = None,
     seq: Any = None,
+    revision: Optional[int] = None,
 ) -> Reply:
     if callbacks.on_brush is not None:
         callbacks.on_brush(brush)
@@ -141,6 +142,8 @@ def _selection_reply(
     if callbacks.on_select is not None:
         callbacks.on_select(Selection(fig, selected))
     message: dict[str, Any] = {"type": "selection", "traces": traces, "total": total}
+    if revision is not None:
+        message["selection_revision"] = revision
     if seq is not None:
         message["seq"] = seq
     if include_rows:
@@ -355,6 +358,14 @@ def handle_message(
         if callbacks.on_view_change is not None:
             callbacks.on_view_change(view)
         return None
+    revision = content.get("selection_revision")
+    if (
+        kind in {"select", "select_polygon", "select_clear"}
+        and revision is not None
+        and revision != fig._selection_revision
+    ):
+        # The browser sent this before it saw a newer selection command.
+        return None
     if kind == "select":
         # Box-select → range predicate (§34 Tier A). Ship a selection mask
         # per trace so the client dims unselected marks; call on_select with
@@ -383,6 +394,7 @@ def handle_message(
             {"x0": x0, "x1": x1, "y0": y0, "y1": y1},
             include_rows=bool(content.get("include_rows")),
             kind="box",
+            revision=revision,
             seq=content.get("seq"),
         )
     if kind == "select_polygon":
@@ -400,6 +412,7 @@ def handle_message(
             {"polygon": polygon},
             include_rows=bool(content.get("include_rows")),
             kind="lasso",
+            revision=revision,
             seq=content.get("seq"),
         )
     if kind == "select_clear":
@@ -407,6 +420,8 @@ def handle_message(
         if callbacks.on_select is not None:
             callbacks.on_select(Selection(fig, {}))
         message: dict[str, Any] = {"type": "selection", "traces": [], "total": 0}
+        if revision is not None:
+            message["selection_revision"] = revision
         if content.get("seq") is not None:
             message["seq"] = content["seq"]
         if content.get("include_rows"):
