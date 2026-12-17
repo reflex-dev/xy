@@ -99,16 +99,17 @@ async def rebuild_plan_figure(app: Any, composite: ParsedPlanToken) -> Optional[
     state) + bind. Raises PlanMissError / PlanBindError for spec-aware `err`
     frames; anything else fails closed in the namespace."""
     plan = require_plan(composite.digest)
-    entry = registry.get_columns(composite.data_token)
-    if entry is not None:
+    token = composite.data_token
+    with registry.column_fill(token) as guard:
+        entry = registry.get_columns(token)
+        if entry is None:
+            rebuilt = await rebuild_data(app, composite.data)
+            if rebuilt is None:
+                return None
+            entry = registry.publish_columns_if_absent(token, rebuilt, guard=guard)
+            if entry is None:
+                return None
         columns = entry.columns
-    else:
-        columns = await rebuild_data(app, composite.data)
-        if columns is None:
-            return None
-        # Future binds (other plans over the same data var) hit the cache;
-        # bind_plan below is the subscribe path's job, not the rebuild's.
-        registry.publish_columns(composite.data_token, columns)
     # Same label the registry's republish path builds in _rebuild_dependent:
     # one mismatch, one err frame, whichever path hits it first.
     source = f"{composite.data.state_full_name}.{composite.data.var_name}"
