@@ -35,9 +35,11 @@ interactive CPU fallback through SwiftShader. Each successful cell is the mean
 of three complete cold-process runs; interactive samples also use a fresh
 browser. Terminal 1B failures are attempted once and are not averaged.
 
-Reproduce the launch environment with its exact dependency versions. Both
-baseline directories carry the same competitor pins, so either one reproduces
-the comparison environment; use the newest for a fresh run:
+Both baseline directories use the same dependency pins for new runs. We
+updated Tornado to 6.6.2 for security after recording the
+published results. Commit `fc3fc62100e193bc0e160f7d9771764b3cfca87a` preserves
+the original `pyproject.toml` and `uv.lock` files for both runs. Use the
+updated environment below for new measurements.
 
 ```bash
 BASELINE=benchmarks/launch_baselines/xy-main-2026-07-26/macos-arm64-m5-pro

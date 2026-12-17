@@ -17,7 +17,7 @@
     "@radix-ui/react-dialog": "1.1.23",
     "@radix-ui/react-form": "0.1.16",
     "@radix-ui/themes": "3.3.0",
-    "@react-router/node": "8.4.0",
+    "@react-router/node": "8.5.3",
     "clsx": "2.1.1",
     "clsx-for-tailwind": "1.0.0",
     "es-toolkit": "1.46.1",
@@ -28,7 +28,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-helmet": "6.1.0",
-    "react-router": "8.4.0",
+    "react-router": "8.5.3",
     "shiki": "4.5.0",
     "socket.io-client": "4.8.4",
     "sonner": "2.0.8",
@@ -40,16 +40,17 @@
   },
   "devDependencies": {
     "@emotion/react": "11.14.0",
-    "@react-router/dev": "8.4.0",
-    "@react-router/fs-routes": "8.4.0",
+    "@react-router/dev": "8.5.3",
+    "@react-router/fs-routes": "8.5.3",
     "@tailwindcss/postcss": "4.3.0",
     "autoprefixer": "10.6.1",
     "postcss": "8.5.29",
     "postcss-import": "17.0.0",
     "tailwindcss": "4.3.0",
-    "vite": "8.3.5"
+    "vite": "8.3.7"
   },
   "overrides": {
-    "cookie": "1.1.1"
+    "cookie": "1.1.1",
+    "minimatch": "6.2.3"
   }
 }
