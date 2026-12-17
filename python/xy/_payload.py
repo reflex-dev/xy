@@ -6,7 +6,7 @@ concrete `Figure` via the MRO (§29: data moves as typed binary buffers)."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Self
 
 import numpy as np
 
@@ -286,12 +286,20 @@ class PayloadMixin(_Host):
         spec["buffer_layout"] = "split"
         return spec, pw.buffers()
 
+    def _export_copy(self) -> Self:
+        """Share source columns but isolate per-trace interaction state from static builds."""
+        from copy import copy
+
+        snapshot = copy(self)
+        snapshot.traces = [copy(trace) for trace in self.traces]
+        return snapshot
+
     def _build_raster_payload(
         self, px_width: Optional[int] = None
     ) -> tuple[dict[str, Any], bytes, tuple[np.ndarray, ...]]:
         """Private static-export payload with borrowed canonical heatmap spans."""
         pw = _PayloadWriter(borrow_heatmaps=True, point_overlay=False)
-        spec = self._payload_spec(pw, self._resolve_px_width(px_width))
+        spec = self._export_copy()._payload_spec(pw, self._resolve_px_width(px_width))
         return spec, pw.blob(), tuple(pw.borrowed)
 
     def _resolve_px_width(self, px_width: Optional[int]) -> int:

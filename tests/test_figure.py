@@ -2584,13 +2584,14 @@ def test_memory_report_counts_growth_buffer_capacity() -> None:
 
 
 @pytest.mark.parametrize("kind", ["line", "area"])
-def test_svg_export_preserves_live_hover_rows(kind):
+@pytest.mark.parametrize("fmt", ["svg", "png", "jpeg", "webp"])
+def test_export_preserves_live_hover_rows(kind, fmt):
     x = np.arange(50_000, dtype=float)
     fig = Figure().line(x, x) if kind == "line" else Figure().area(x, x, base=np.zeros_like(x))
-    fig.to_svg(width=640)
+    fig.to_image(fmt, width=640, scale=1)
     assert fig.pick(0, 850) is None
     fig.build_payload(px_width=2048)
     before = fig.pick(0, 850)
     assert before is not None and before["index"] == 10999
-    fig.to_svg(width=640)
+    fig.to_image(fmt, width=640, scale=1)
     assert fig.pick(0, 850) == before

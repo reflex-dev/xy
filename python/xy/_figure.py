@@ -2430,11 +2430,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         )
 
     def _export_payload(self, px_width: Optional[int] = None) -> tuple[dict[str, Any], bytes]:
-        """Share source columns but isolate per-trace interaction state from static builds."""
-        from copy import copy
-
-        snapshot = copy(self)
-        snapshot.traces = [copy(trace) for trace in self.traces]
+        snapshot = self._export_copy()
         return (
             snapshot.build_payload()
             if px_width is None
