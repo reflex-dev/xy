@@ -223,8 +223,9 @@ class Artist:
         for companion in self._companion_entries():
             if companion is not self._entry:
                 move(companion)
+        companions = self._companion_entries()
         for marker_entry in self._marker_entries():
-            if marker_entry is not self._entry:
+            if marker_entry is not self._entry and not any(marker_entry is c for c in companions):
                 marker_entry["x"], marker_entry["y"] = convert(marker_entry["x"], marker_entry["y"])
         self._transform = transform
         self._touch()
@@ -319,7 +320,54 @@ class Artist:
 
 
 class Line2D(Artist):
-    """Handle for plt.plot lines (and their marker overlays)."""
+    """A line owns its optional scatter overlay even on a twin axis."""
+
+    _overlay: Optional[dict[str, Any]] = None
+    _inherit_face = True
+    _inherit_edge = True
+
+    def _companion_entries(self) -> list[dict[str, Any]]:
+        return [] if self._overlay is None else [self._overlay]
+
+    def _marker_entries(self) -> list[dict[str, Any]]:
+        if self._entry.get("kind") == "scatter":
+            return [self._entry]
+        return self._companion_entries()
+
+    def set_color(self, color: Any) -> None:
+        resolved = resolve_color(color)
+        if self._entry.get("kind") != "scatter":
+            self._entry["kwargs"]["color"] = resolved
+        for marker in self._marker_entries():
+            props = marker["kwargs"]
+            if self._inherit_face:
+                props["color"] = resolved
+            if self._inherit_edge and "stroke" in props:
+                props["stroke"] = resolved
+        self._touch()
+
+    def set_markerfacecolor(self, color: Any) -> None:
+        super().set_markerfacecolor(color)
+        self._inherit_face = False
+
+    set_mfc = set_markerfacecolor
+
+    def set_markeredgecolor(self, color: Any) -> None:
+        super().set_markeredgecolor(color)
+        self._inherit_edge = False
+
+    set_mec = set_markeredgecolor
+
+    def set_zorder(self, level: float) -> None:
+        for entry in self._companion_entries():
+            entry["_zorder"] = float(level)
+        super().set_zorder(level)
+
+    def remove(self) -> None:
+        # Overlays are located by adjacency, so drop them before the line.
+        for entry in self._companion_entries():
+            self._axes._remove_entry(entry)
+        super().remove()
 
     @staticmethod
     def _segment_args_from_xy(x: Any, y: Any) -> tuple[Any, Any, Any, Any]:
