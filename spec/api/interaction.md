@@ -819,6 +819,8 @@ projections, but not kernel-less standalone HTML. An aggregated density
 surface has no rows to identify; once it drills into points, every exact pick
 carries the identity again. Bars record `shipped_sel` like scatter, so a pick after a
 dropped NaN segment (§19) still resolves to the right canonical row and key.
+Before the first payload build, picks use the same rectangle filter. Arrow
+table keys preserve row order across chunks.
 
 ### 11.3 Links: `href=`, `href_target=`
 

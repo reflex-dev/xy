@@ -103,6 +103,8 @@ class Trace:
     # speak in *shipped* indices; canonical readouts must translate through this
     # or hover/selection silently report the wrong rows.
     shipped_sel: Optional[Any] = None
+    # An identity mapping (None) after filtering needs no rescan on each pick.
+    row_mapping_ready: bool = False
     # Tier-2 drill state (§5: tier follows the *visible* count): True while the
     # current view ships real points instead of the density grid. Kernel-side
     # only — the per-view decision itself rides each update (§28).

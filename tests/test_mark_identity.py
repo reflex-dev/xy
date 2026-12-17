@@ -123,11 +123,19 @@ def test_click_dispatch_returns_identity_to_on_click() -> None:
     assert clicked[0]["key"] == "t-d" and clicked[0]["fields"] == {"owner": "Di"}
 
 
+def test_arrow_table_key_preserves_row_identity() -> None:
+    pa = pytest.importorskip("pyarrow")
+    data = pa.table({"x": [1, 2], "y": [3, 4], "id": pa.chunked_array([[11], [22]])})
+    fig = xy.scatter_chart(xy.scatter("x", "y", key="id", data=data)).figure()
+    assert fig.pick(0, 1)["key"] == 22
+
+
 def test_a_dropped_nan_segment_does_not_shift_later_keys() -> None:
     # NaN segments never reach a vertex buffer (§19): the shipped index of
     # Delta is 2, and its pick must still name Delta.
     chart = xy.bar_chart(xy.bar(TEAMS, [1.0, 2.0, float("nan"), 4.0], key=DATA["team_id"]))
     fig = chart.figure()
+    assert fig.pick(0, 2)["key"] == "t-d"
     spec = fig.build_payload()[0]
     assert spec["traces"][0]["n_marks"] == 3
     assert fig.pick(0, 2)["key"] == "t-d"

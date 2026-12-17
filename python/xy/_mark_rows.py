@@ -133,6 +133,8 @@ def cell_text(value: Any, number_format: Optional[str] = None) -> Optional[str]:
 
 
 def _row_list(raw: Any) -> list[Any]:
+    if hasattr(raw, "to_pylist"):
+        return raw.to_pylist()
     if hasattr(raw, "to_list"):
         return list(raw.to_list())
     dtype = getattr(raw, "dtype", None)

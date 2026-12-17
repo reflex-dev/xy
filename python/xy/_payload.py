@@ -1112,6 +1112,7 @@ class PayloadMixin(_Host):
         # Shipped rect → canonical row, so a pick (and its `key`) after a
         # dropped NaN segment names the right row (§17).
         t.shipped_sel = sel_arg
+        t.row_mapping_ready = True
         return self._transition_entry(entry, t, pw, sel_arg)
 
     def _emit_bar_compact(
@@ -1189,6 +1190,7 @@ class PayloadMixin(_Host):
         self._ship_trace_styles(entry, t, sel_arg, pw)
         self._ship_row_text(entry, t, sel_arg)
         t.shipped_sel = sel_arg
+        t.row_mapping_ready = True
         return self._transition_entry(entry, t, pw, sel_arg)
 
     @staticmethod
