@@ -2116,6 +2116,7 @@ class Axes(PlotTypeMixin):
             if marker_edge_visible
             else {}
         )
+        overlay = None
         if dash == "none":
             entry = self._add(
                 "scatter",
@@ -2235,6 +2236,9 @@ class Axes(PlotTypeMixin):
                 # legend slot when labels are assigned positionally.
                 overlay["_legend_skip"] = True
         handle = Line2D(self, entry)
+        handle._overlay = overlay
+        handle._inherit_face = markerfacecolor in (None, "auto")
+        handle._inherit_edge = markeredgecolor in (None, "auto")
         if transform is not None:
             handle._transform = transform
         return handle
