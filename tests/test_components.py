@@ -1816,6 +1816,7 @@ def test_component_axis_tick_layout_controls_emit_to_payload():
         ([float("-inf")], "[0]"),
         (np.array([0.0, np.inf]), "[1]"),
         (["not-a-number"], "[0]"),
+        ([10**400], "[0]"),
         ([0.0, "bad"], "[1]"),
     ],
 )

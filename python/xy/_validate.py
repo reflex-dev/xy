@@ -58,7 +58,7 @@ def finite_scalar(value: Any, label: str) -> float:
         raise ValueError(f"{label} must be a finite real number")
     try:
         out = float(value)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError(f"{label} must be a finite real number") from e
     if not np.isfinite(out):
         raise ValueError(f"{label} must be finite")
