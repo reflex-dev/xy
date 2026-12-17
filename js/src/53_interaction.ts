@@ -1080,7 +1080,7 @@ Object.assign(ChartView.prototype, {
     if (opts.dispatch !== false) {
       this._dispatchChartEvent("brush", { range, view: this._eventView("brush") });
       if (this.comm) {
-        this.comm.send({ type: "select", x0, x1, y0, y1 });
+        this.comm.send({ type: "select", selection_revision: this._selectionRevision, x0, x1, y0, y1 });
       } else {
         this._selectLocal(x0, x1, y0, y1); // standalone: compute from resident f32
       }
@@ -1108,7 +1108,7 @@ Object.assign(ChartView.prototype, {
         view: this._eventView("brush"),
       });
       if (this.comm) {
-        this.comm.send({ type: "select_polygon", points: polygon });
+        this.comm.send({ type: "select_polygon", selection_revision: this._selectionRevision, points: polygon });
       } else {
         this._selectLocalPolygon(polygon);
       }
@@ -1274,7 +1274,7 @@ Object.assign(ChartView.prototype, {
     if (opts.broadcast !== false) this._broadcastLinkedSelection({ clear: true });
     if (opts.dispatch !== false) {
       if (this._interactionFlag("select", true)) {
-        if (this.comm) this.comm.send({ type: "select_clear" });
+        if (this.comm) this.comm.send({ type: "select_clear", selection_revision: this._selectionRevision });
         this._dispatchChartEvent("select", { total: 0, view: this._eventView("select_clear") });
       }
     }

@@ -681,6 +681,7 @@ export class ChartView {
       throw new Error("protocol mismatch");
     }
     this.spec = spec;
+    this._selectionRevision = spec.selection_revision ?? 0;
     // Title y/pad placement is a binary geometry column, so it must be
     // available before the constructor's first layout pass.
     this._payload = buffer;

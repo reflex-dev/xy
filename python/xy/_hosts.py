@@ -22,6 +22,7 @@ class FigureHost(Protocol):
     # -- state --
     store: ColumnStore
     traces: list[Any]
+    _selection_revision: int
     annotations: list[dict[str, Any]]
     axis_options: dict[str, dict[str, Any]]
     _axis_categories: dict[str, list[str]]

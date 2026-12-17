@@ -354,6 +354,13 @@ handshake:
 | `view_nav` | `{"op": "reset", "axes": […]}` | navigation to home ranges |
 | `selection_rows` | per-trace index buffers (binary attachments) | kernel-resolved mask, same buffers the selection path ships today; applies as a non-durable selection (§5.1) |
 
+Selection pushes carry a figure-local `selection_revision` outside the durable
+state. Clients start at the payload revision (default zero) and echo it on
+box, polygon and clear events. The kernel ignores obsolete events before
+changing the cache or firing callbacks. Mask replies echo the same revision
+so clients can discard replies overtaken by a newer push. Untagged messages
+remain valid for compatibility with earlier clients.
+
 History back/forward have **no wire message**: stacks and their navigation
 are client-local (§4, §5.2). `view_nav` carries only `reset`, which is
 well-defined for every receiver because home ranges are client-known.

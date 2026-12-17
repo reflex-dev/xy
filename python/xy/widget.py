@@ -167,16 +167,30 @@ class FigureWidget(anywidget.AnyWidget):
                 raise ValueError("pass rows= alone, or range=/polygon= without rows=")
             msg, buffers = self._figure.selection_rows_message(rows)
             self._figure._record_selection({"rows": True})
-            self.send(msg, buffers=buffers)
+            self.send(self._figure._selection_push(msg), buffers=buffers)
             return
         selection = self._figure._validated_state_selection(range=range, polygon=polygon)
         if selection is None:
             raise ValueError("select() needs range=, polygon=, or rows=")
-        self.send(self._figure.state_patch_message(selection=selection, history=history))
+        self.send(
+            self._figure._selection_push(
+                self._figure.state_patch_message(selection=selection, history=history)
+            )
+        )
 
     def clear_selection(self) -> None:
-        """Clear any selection (durable: history records it)."""
-        self.send(self._figure.state_patch_message(selection=None))
+        """Clear any selection (durable: history records it).
+
+        Records the clear eagerly kernel-side: the client's ``select_clear``
+        echo (the only other writer of the durable cache on this path) is
+        suppressed when the ``select`` interaction flag is off — including
+        every polar chart — so without an eager record the kernel cache
+        would stay frozen at the last selection range (view-state.md §5.1).
+        Mirrors the ``rows=`` path in ``select``, which records eagerly for
+        the same reason (no echo exists).
+        """
+        self._figure._record_selection(None)
+        self.send(self._figure._selection_push(self._figure.state_patch_message(selection=None)))
 
     def view_state(self) -> dict[str, Any]:
         """Last committed durable view state (kernel-side cache, §5.1)."""
