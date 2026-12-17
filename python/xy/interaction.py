@@ -203,7 +203,7 @@ def pick(
         if shipped_sel is None:
             return None
     else:
-        shipped_sel = _point_shipped_sel(t)
+        shipped_sel = _point_shipped_sel(fig, t)
     if shipped_sel is not None:
         if idx < 0 or idx >= len(shipped_sel):
             return None
@@ -468,7 +468,7 @@ def to_shipped_indices(fig: "Figure", trace_id: int, canonical: np.ndarray) -> n
     """Translate canonical row indices to *shipped* vertex positions for a
     trace — the coordinate space the client's per-vertex selection mask uses.
     Identity when nothing was dropped at ship time."""
-    sel = _point_shipped_sel(_trace(fig, trace_id))
+    sel = _point_shipped_sel(fig, _trace(fig, trace_id))
     if sel is None:
         return np.asarray(canonical, dtype=np.uint32)
     # `sel` is sorted ascending (flatnonzero/m4 output); membership maps each
@@ -506,16 +506,28 @@ def _expand_zone_chunks(col: Any, chunks: np.ndarray) -> np.ndarray:
     return rows
 
 
-def _point_shipped_sel(t: Any) -> Optional[np.ndarray]:
+def link_rows(x0: np.ndarray, x1: np.ndarray, y0: np.ndarray, y1: np.ndarray) -> np.ndarray:
+    """Canonical rows whose four transformed endpoints can be drawn."""
+    return np.flatnonzero(np.isfinite(x0) & np.isfinite(x1) & np.isfinite(y0) & np.isfinite(y1))
+
+
+def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
     """Shipped point vertices → canonical rows, even before first payload build.
 
     `build_payload` records this on the Trace for the widget path. Direct public
     calls to pick()/to_shipped_indices() still deserve the same coordinate-space
-    contract, so derive the direct-scatter mapping lazily when it has not been
+    contract, so derive the row mapping lazily when it has not been
     established yet. Density full-view has no point vertices until drill-in.
     """
-    if t.shipped_sel is not None:
+    if t.shipped_sel is not None or t.row_mapping_ready:
         return t.shipped_sel
+    if t.kind == "links":
+        return link_rows(
+            fig._axis_coord(t.x_axis, t.x0.values),
+            fig._axis_coord(t.x_axis, t.x1.values),
+            fig._axis_coord(t.y_axis, t.y0.values),
+            fig._axis_coord(t.y_axis, t.y1.values),
+        )
     if t.kind != "scatter":
         return None
     if t.use_density() and not t.drill_mode:

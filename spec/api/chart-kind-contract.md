@@ -183,7 +183,8 @@ the chords; a straight link ships one chord (`steps = 1`). Per-row channels
 (`color`, `width`, `opacity`) are expanded to their row's chords through the
 same `source_sel` the segment emitter uses. `tier` is always `direct` (one
 stroke per row, no reduction, §28). Non-finite rows are dropped and recorded
-in `shipped_sel`, exactly as for points. The four chord columns encode against
+in `shipped_sel`, exactly as for points. Before the first payload build,
+picks apply the same finite endpoint check in transformed space. The four chord columns encode against
 their own derived bounds (`ship_values`), not the endpoint columns': a curve
 spans values neither endpoint column holds, and an extreme span (`x0=0`,
 `x1=1e40`) must still encode finitely (§19).

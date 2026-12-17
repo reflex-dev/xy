@@ -132,6 +132,8 @@ def test_links_hover_index_is_the_link_row():
     fig = xy.links_chart(
         xy.links([0.0, np.nan, 2.0], [0.0, 1.0, 0.0], [1.0, 2.0, 3.0], [1.0, 2.0, 1.0])
     ).figure()
+    before = fig.pick(0, 1)
+    assert before is not None and before["x"] == 2.0
     spec, _blob = fig.build_payload()
     t = _trace(spec, "links")
     assert t["link"]["rows"] == 2

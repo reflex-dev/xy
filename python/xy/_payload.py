@@ -1078,9 +1078,8 @@ class PayloadMixin(_Host):
         self._link_dodge_anchors(t, [x0v, x1v], [y0v, y1v], px_width)
         cx0, cx1 = self._axis_coord(t.x_axis, x0v), self._axis_coord(t.x_axis, x1v)
         cy0, cy1 = self._axis_coord(t.y_axis, y0v), self._axis_coord(t.y_axis, y1v)
-        finite = np.isfinite(cx0) & np.isfinite(cx1) & np.isfinite(cy0) & np.isfinite(cy1)
-        rows = np.flatnonzero(finite)
-        sel = None if len(rows) == len(finite) else rows
+        rows = interaction.link_rows(cx0, cx1, cy0, cy1)
+        sel = None if len(rows) == len(cx0) else rows
         curve = str(t.style.get("curve", "vertical"))
         bend = float(t.style.get("bend", 0.5))
         steps = 1 if curve == "straight" else _linkgeom.LINK_STEPS
@@ -1121,6 +1120,7 @@ class PayloadMixin(_Host):
         # Hover reports link rows, never flattened sub-segments; translate
         # those through the dropped non-finite rows like any shipped index.
         t.shipped_sel = sel
+        t.row_mapping_ready = True
         if t.animation is not None:
             entry["animation"] = dict(t.animation)
         return entry
