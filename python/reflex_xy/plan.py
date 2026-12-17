@@ -119,6 +119,32 @@ class _ProbeTable(Mapping):
         return len(self.seen)
 
 
+def _canonical_bytes(value: Any, parents: tuple[int, ...] = ()) -> bytes:
+    """Normalize unordered members of callable defaults without losing types.
+
+    Sequence positions and dictionary insertion order are observable to a
+    reducer. Only sets and frozen sets are unordered. Preserve the original
+    repr for ordinary defaults so those plans keep their existing addresses.
+    """
+    if not isinstance(value, (tuple, list, dict, set, frozenset)):
+        return repr(value).encode()
+    if id(value) in parents:
+        raise PlanError("Cyclic callable defaults cannot be used in a chart plan.")
+    path = (*parents, id(value))
+    if isinstance(value, dict):
+        entries = [
+            _canonical_bytes(k, path) + b": " + _canonical_bytes(v, path) for k, v in value.items()
+        ]
+        return b"{" + b", ".join(entries) + b"}"
+    parts = [_canonical_bytes(item, path) for item in value]
+    if isinstance(value, tuple):
+        return b"(" + b", ".join(parts) + (b",)" if len(parts) == 1 else b")")
+    if isinstance(value, list):
+        return b"[" + b", ".join(parts) + b"]"
+    tag = b"frozenset" if isinstance(value, frozenset) else b"set"
+    return tag + b"(" + b", ".join(sorted(parts)) + b")"
+
+
 def _code_fingerprint(fn: Any) -> str:
     """Content hash of a pure-Python function's behavior.
 
@@ -139,16 +165,14 @@ def _code_fingerprint(fn: Any) -> str:
         for const in code.co_consts:
             if isinstance(const, types.CodeType):
                 feed(const)
-            elif isinstance(const, frozenset):
-                # frozenset repr order follows per-process string hashing;
-                # sort for a process-independent byte stream.
-                h.update(",".join(sorted(map(repr, const))).encode())
             else:
-                h.update(repr(const).encode())
+                # canonicalize: a tuple/dict constant nesting a set/frozenset
+                # would otherwise repr in per-process hash order.
+                h.update(_canonical_bytes(const))
 
     feed(fn.__code__)
-    h.update(repr(getattr(fn, "__defaults__", None)).encode())
-    h.update(repr(getattr(fn, "__kwdefaults__", None)).encode())
+    h.update(_canonical_bytes(getattr(fn, "__defaults__", None)))
+    h.update(_canonical_bytes(getattr(fn, "__kwdefaults__", None)))
     return h.hexdigest()[:16]
 
 
