@@ -59,6 +59,7 @@ _axis_tick_label_strategy = _validate.axis_tick_label_strategy
 _axis_tick_label_anchor = _validate.axis_tick_label_anchor
 _axis_label_position = _validate.axis_label_position
 _optional_finite_number = _validate.optional_finite_scalar
+_optional_finite_number_sequence = _validate.optional_finite_scalar_sequence
 _optional_nonnegative_number = _validate.optional_nonnegative_scalar
 
 __all__ = [
@@ -2738,8 +2739,8 @@ def x_axis(
             ``"clip"`` or ``"mask"``.
     """
     _validate_axis_type(type_)
-    values = None if tick_values is None else [float(v) for v in tick_values]
-    minor_values = None if minor_tick_values is None else [float(v) for v in minor_tick_values]
+    values = _optional_finite_number_sequence(tick_values, "x_axis tick_values")
+    minor_values = _optional_finite_number_sequence(minor_tick_values, "x_axis minor_tick_values")
     if nonpositive is not None and (type_ != "log" or nonpositive not in {"clip", "mask"}):
         raise ValueError("x_axis nonpositive must be 'clip' or 'mask' on a log axis")
     labels = None if tick_labels is None else [str(v) for v in tick_labels]
@@ -2867,8 +2868,8 @@ def y_axis(
             ``"clip"`` or ``"mask"``.
     """
     _validate_axis_type(type_)
-    values = None if tick_values is None else [float(v) for v in tick_values]
-    minor_values = None if minor_tick_values is None else [float(v) for v in minor_tick_values]
+    values = _optional_finite_number_sequence(tick_values, "y_axis tick_values")
+    minor_values = _optional_finite_number_sequence(minor_tick_values, "y_axis minor_tick_values")
     if nonpositive is not None and (type_ != "log" or nonpositive not in {"clip", "mask"}):
         raise ValueError("y_axis nonpositive must be 'clip' or 'mask' on a log axis")
     labels = None if tick_labels is None else [str(v) for v in tick_labels]

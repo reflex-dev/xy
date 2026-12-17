@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -57,7 +58,7 @@ def finite_scalar(value: Any, label: str) -> float:
         raise ValueError(f"{label} must be a finite real number")
     try:
         out = float(value)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError(f"{label} must be a finite real number") from e
     if not np.isfinite(out):
         raise ValueError(f"{label} must be finite")
@@ -95,6 +96,25 @@ def optional_finite_scalar(value: Any, label: str) -> Optional[float]:
     if value is None:
         return None
     return finite_scalar(value, label)
+
+
+def finite_scalar_sequence(value: Any, label: str) -> list[float]:
+    """A sequence/iterable of finite real numbers (rejects bool and non-finite)."""
+    if isinstance(value, (str, bytes, Mapping)) or (
+        isinstance(value, np.ndarray) and value.ndim == 0
+    ):
+        raise ValueError(f"{label} must be a sequence of finite real numbers")
+    try:
+        iterator = iter(value)
+    except TypeError as e:
+        raise ValueError(f"{label} must be a sequence of finite real numbers") from e
+    return [finite_scalar(item, f"{label}[{index}]") for index, item in enumerate(iterator)]
+
+
+def optional_finite_scalar_sequence(value: Any, label: str) -> Optional[list[float]]:
+    if value is None:
+        return None
+    return finite_scalar_sequence(value, label)
 
 
 def optional_nonnegative_scalar(value: Any, label: str) -> Optional[float]:
