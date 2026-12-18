@@ -3110,7 +3110,12 @@ def hexbin(
         raw_metric = metric
         metric = np.log(metric)
     else:
-        raw_metric = None
+        # The normalized f32 has spacing at most 2**-24 in [0, 1].
+        # For small integer counts, rounding back to the nearest integer
+        # after decoding is exact. Arbitrary reductions need full precision.
+        raw_metric = (
+            metric if cv is not None or (n_points > 2**23 and metric.max() > 2**23) else None
+        )
         colorbar_domain = None
     color_ch = channels.resolve_color(
         metric, len(metric), colormap=colormap, default_constant=DEFAULT_PALETTE[0]

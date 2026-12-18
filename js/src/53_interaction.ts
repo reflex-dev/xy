@@ -2752,7 +2752,8 @@ Object.assign(ChartView.prototype, {
             : values && trace.color?.mode === "continuous"
               ? this._denormalizeUnit(values[i], trace.color.domain) : undefined;
           rows.push([...prefix, i, clean(this._decodeValue(cx, xMeta, i)),
-            clean(this._decodeValue(cy, yMeta, i)), "", "", "", "", clean(value)]);
+            clean(this._decodeValue(cy, yMeta, i)), "", "", "", "",
+            clean(trace.hexbin_counts && value != null ? Math.round(value) : value)]);
         }
         continue;
       }

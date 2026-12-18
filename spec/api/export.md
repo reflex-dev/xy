@@ -53,10 +53,12 @@ omitted dimension to the current layout size. The client scales the complete
 snapshot to those dimensions and multiplies by the export scale. SVG preserves
 the live layout. CSV describes data resident in the browser. Segments and links
 export both endpoints. Hexbin rows give the center and aggregate of each cell.
-Both linear and logarithmic color scales ship exact counts or reductions as
-little-endian doubles in one byte column (eight bytes per visible cell).
-CSV reads this column directly, before color normalization. Linear color
-reuses the existing scalar values without retaining a second array.
+Linear counts through 2²³ use the existing normalized float32 and a
+`hexbin_counts` flag. Nearest-integer decoding recovers each count exactly
+because half a float32 step over this range is at most a quarter of a count.
+This keeps the payload at 12 bytes per cell. Larger counts, arbitrary
+reductions and log color use a column of original little-endian doubles
+(eight extra bytes per visible cell). CSV reads those values directly.
 Ribbons add `target_y0` and `target_y1` to the source interval. Funnels add
 `stage` and use `value` for the original quantity. These additional columns
 appear only when the chart contains the corresponding geometry.
