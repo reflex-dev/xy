@@ -6761,6 +6761,8 @@ def _apply_heatmap(fig: Figure, m: Mark, data: Any) -> None:
 
 
 def _bar_color(m: Mark, data: Any) -> Any:
+    if m.props["colors"] is not None:
+        return None
     if m.style:
         css = styles.compile_mark_style(m.kind, m.style)
         if "color" in css:
