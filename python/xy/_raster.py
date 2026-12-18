@@ -49,7 +49,9 @@ from ._svg import (
     _css,
     _decode_title_geometry,
     _density_column,
+    _density_rgba,
     _estimated_text_width,
+    _grid_pixels,
     _heatmap_rgba_grid,
     _legend_layout,
     _lut,
@@ -3119,48 +3121,50 @@ def _emit_grid(
     borrowed: tuple[np.ndarray, ...] = (),
     polar: "Optional[_PolarProjection]" = None,
 ) -> None:
+    if kind == "heatmap" and polar is not None:
+        rgba = np.ascontiguousarray(
+            polar_heatmap_rgba(
+                g,
+                blob,
+                cols,
+                style,
+                polar,
+                borrowed,
+                output_scale=cmd.s,
+            )
+        )
+        out_h, out_w = rgba.shape[:2]
+        plot = polar.plot
+        cmd.image(
+            plot["x"],
+            plot["y"],
+            plot["w"],
+            plot["h"],
+            out_w,
+            out_h,
+            rgba.tobytes(),
+            nearest=True,
+        )
+        return
+    xr, yr = g["x_range"], g["y_range"]
+    reversed_grid = sx(xr[0]) > sx(xr[1]) or sy(yr[0]) < sy(yr[1])
+    if kind == "density" and reversed_grid:
+        rgba = _density_rgba(g, blob, cols, style)
+        h, w = rgba.shape[:2]
+        dx, dy, dw, dh = _scene.grid_dest_rect(xr, yr, sx, sy)
+        cmd.image(dx, dy, dw, dh, w, h, _grid_pixels(rgba, g, sx, sy), nearest=False)
+        return
     if kind == "heatmap":
-        if polar is not None:
-            rgba = np.ascontiguousarray(
-                polar_heatmap_rgba(
-                    g,
-                    blob,
-                    cols,
-                    style,
-                    polar,
-                    borrowed,
-                    output_scale=cmd.s,
-                )
-            )
-            out_h, out_w = rgba.shape[:2]
-            plot = polar.plot
-            cmd.image(
-                plot["x"],
-                plot["y"],
-                plot["w"],
-                plot["h"],
-                out_w,
-                out_h,
-                rgba.tobytes(),
-                nearest=True,
-            )
-            return
         w, h = int(g["w"]), int(g["h"])
-        if not (sx.affine and sy.affine):
-            # Heatmap cells are uniform in *data* space, but the native image
-            # ops stretch linearly across the dest rect — on a nonlinear axis
-            # the grid must first be resampled to scale coordinates (the same
-            # `_svg.warp_grid_rgba` the SVG exporter uses). Density grids are
-            # already scale-coordinate-uniform (§28) and skip this.
-            xr, yr = g["x_range"], g["y_range"]
+        if reversed_grid or "x_centers" in g or "y_centers" in g or not (sx.affine and sy.affine):
+            # The native image op stretches uniformly across the destination.
+            # Resolve cell boundaries and orientation before that stretch.
             rgba = warp_grid_rgba(
-                _heatmap_rgba_grid(g, blob, cols, style, borrowed), xr, yr, sx, sy
+                _heatmap_rgba_grid(g, blob, cols, style, borrowed), xr, yr, sx, sy, g
             )
             oh, ow = rgba.shape[:2]
             dx, dy, dw, dh = _scene.grid_dest_rect(xr, yr, sx, sy)
-            cmd.image(
-                dx, dy, dw, dh, ow, oh, np.ascontiguousarray(rgba[::-1]).tobytes(), nearest=True
-            )
+            cmd.image(dx, dy, dw, dh, ow, oh, _grid_pixels(rgba, g, sx, sy), nearest=True)
             return
         if "rgba_bufs" in g:
             channels = [_column(blob, cols[index]) for index in g["rgba_bufs"]]

@@ -484,12 +484,12 @@ def _heatmap_span(entry: dict[str, Any], axis: str) -> Optional[np.ndarray]:
     if positions.size != count or not np.all(np.isfinite(positions)):
         return None
     try:
-        edges = Figure._cell_edges(positions, f"heatmap {axis}")
+        edges, _ = Figure._cell_bounds(positions, f"heatmap {axis}")
     except ValueError:
         # A build with these centers will raise for the same reason; leave the
         # decision to the core instead of guessing a span here.
         return None
-    return np.asarray([edges[0], edges[-1]], dtype=np.float64)
+    return edges
 
 
 def _box_spans(entry: dict[str, Any], axis: str) -> Iterator[np.ndarray]:
@@ -3356,6 +3356,11 @@ class Axes(PlotTypeMixin):
         ``transform``; unsupported keywords or values raise loudly. Returns
         an `AxesImage`.
         """
+        return self._prepare_axes_image(z, cmap, kwargs, update_view=True)
+
+    def _prepare_axes_image(
+        self, z: ArrayLike, cmap: Any, kwargs: dict[str, Any], *, update_view: bool
+    ) -> AxesImage:
         vmin = kwargs.pop("vmin", None)
         vmax = kwargs.pop("vmax", None)
         origin = kwargs.pop("origin", rcParams["image.origin"])
@@ -3419,9 +3424,10 @@ class Axes(PlotTypeMixin):
         truecolor = grid.ndim == 3 and grid.shape[-1] in (3, 4)
         if not truecolor and grid.ndim != 2:
             raise ValueError(f"imshow image data must be 2-D or RGB(A), got shape {grid.shape}")
-        truecolor_ceiling = (
-            255.0 if truecolor and np.issubdtype(np.asanyarray(z).dtype, np.integer) else 1.0
-        )
+        if truecolor and np.issubdtype(source_grid.dtype, np.integer):
+            # Convert before interpolation while integer byte alpha is still
+            # distinguishable from fractional opacity, including 0 and 1.
+            grid = np.clip(grid, 0.0, 255.0) / 255.0
         source_rows, source_cols = grid.shape[:2]
         effective_interpolation = (
             rcParams["image.interpolation"] if interpolation is None else interpolation
@@ -3592,7 +3598,7 @@ class Axes(PlotTypeMixin):
                 # can expose under/over colors, but RGBA output is bounded
                 # channel data in Matplotlib and must be saturated before
                 # static uint conversion instead of wrapping to black.
-                grid = np.clip(grid, 0.0, truecolor_ceiling)
+                grid = np.clip(grid, 0.0, 1.0)
         if transform == self.transAxes and extent is not None:
             xlo, xhi = self._axis_props("x").get("domain", self._entry_extent("x"))
             ylo, yhi = self._axis_props("y").get("domain", self._entry_extent("y"))
@@ -3603,18 +3609,9 @@ class Axes(PlotTypeMixin):
                 ylo + bottom * (yhi - ylo),
                 ylo + top * (yhi - ylo),
             )
-        if origin == "upper":
-            if extent is None:
-                # Matplotlib's default image coordinates put row zero at the
-                # top and reverse the y axis.  The engine's image buffer is
-                # bottom-up, so both the pixel rows and the coordinate scale
-                # must be reversed.
-                grid = grid[::-1]
-                self._axis_props("y")["reverse"] = True
-            else:
-                # An explicit extent owns the axis direction; only the array's
-                # row-to-pixel mapping follows ``origin='upper'``.
-                grid = grid[::-1]  # engine rows are bottom-up (GL convention)
+        if extent is not None and origin == "upper":
+            # The explicit extent owns the direction, so only flip the pixels.
+            grid = grid[::-1]
         # A one-row/one-column heatmap has no spacing from which the core can
         # infer its explicit image extent.  Duplicate singleton dimensions so
         # BboxImage strips keep their requested thin bounding boxes.
@@ -3633,14 +3630,13 @@ class Axes(PlotTypeMixin):
             if not np.isfinite([left, right, bottom, top]).all() or left == right or bottom == top:
                 raise ValueError("imshow extent must contain finite, non-zero x and y spans")
             rows, cols = grid.shape[:2]
-            if left > right:
+            reverse_x, reverse_y = left > right, bottom > top
+            if reverse_x:
                 left, right = right, left
                 grid = grid[:, ::-1]
-                self._axis_props("x")["reverse"] = True
-            if bottom > top:
+            if reverse_y:
                 bottom, top = top, bottom
                 grid = grid[::-1]
-                self._axis_props("y")["reverse"] = True
             entry_kwargs["x"] = np.linspace(
                 left + (right - left) / (2 * cols),
                 right - (right - left) / (2 * cols),
@@ -3654,6 +3650,7 @@ class Axes(PlotTypeMixin):
             bounds = (left, right, bottom, top)
         else:
             rows, cols = grid.shape[:2]
+            reverse_x, reverse_y = False, origin == "upper"
             bounds = (-0.5, source_cols - 0.5, -0.5, source_rows - 0.5)
             # Resampling changes texture resolution, never the image's data
             # coordinates. Give the intermediate samples explicit centers so
@@ -3671,6 +3668,13 @@ class Axes(PlotTypeMixin):
                     top - (top - bottom) / (2 * rows),
                     rows,
                 )
+        # Only a newly added image determines autoscaled direction. Updating
+        # a lower layer with set_data must leave the current view alone.
+        if update_view:
+            if not self._has_explicit_shared_domain("x"):
+                self._axis_props("x")["reverse"] = reverse_x
+            if not self._has_explicit_shared_domain("y"):
+                self._axis_props("y")["reverse"] = reverse_y
         if self._aspect_bounds is None:
             self._aspect_bounds = bounds
         else:
@@ -3737,7 +3741,9 @@ class Axes(PlotTypeMixin):
             entry["z"] = np.asanyarray(z).copy()
             self._invalidate()
             return
-        replacement = self.imshow(z, state["cmap"], **state["kwargs"])
+        replacement = self._prepare_axes_image(
+            z, state["cmap"], state["kwargs"].copy(), update_view=False
+        )
         prepared = replacement._entry
         self._remove_entry(prepared)
         self._unregister_artist(replacement)

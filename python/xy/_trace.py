@@ -32,6 +32,7 @@ class Trace:
     grid: Optional[Column] = None
     rgba_grid: Optional[tuple[Column, Column, Column, Column]] = None
     grid_shape: Optional[tuple[int, int]] = None  # (rows, columns)
+    grid_centers: dict[str, list[float]] = field(default_factory=dict)
     count: Optional[int] = None
     # Rect-like marks ship four geometry columns. `x`/`y` remain conventional
     # center/value columns for bars; independent-segment traces may alias x0/y0
