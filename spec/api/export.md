@@ -48,6 +48,24 @@ and are skipped in the browser menu (`js/src/53_interaction.ts:1020-1038`, where
 configured name with no entry). With no `export` spec the menu falls back to
 `["png", "svg", "csv"]`; an explicit empty list hides the download items.
 
+Browser raster downloads use configured width and height, defaulting each
+omitted dimension to the current layout size. The client scales the complete
+snapshot to those dimensions and multiplies by the export scale. SVG preserves
+the live layout. CSV describes data resident in the browser. Segments and links
+export both endpoints. Hexbin rows give the center and aggregate of each cell.
+Linear counts through 2²³ use the existing normalized float32 and a
+`hexbin_counts` flag. Nearest-integer decoding recovers each count exactly
+because half a float32 step over this range is at most a quarter of a count.
+This keeps the payload at 12 bytes per cell. Larger counts, arbitrary
+reductions and log color use a column of original little-endian doubles
+(eight extra bytes per visible cell). CSV reads those values directly.
+Ribbons add `target_y0` and `target_y1` to the source interval. Funnels add
+`stage` and use `value` for the original quantity. These additional columns
+appear only when the chart contains the corresponding geometry.
+
+Native facet raster exports clamp each rounded dimension to at least one
+pixel, including small positive scales passed to batch export.
+
 There is no Reflex-side export API. `python/reflex_xy/` renders without a kernel in
 the browser; export runs on the composed chart object in Python.
 
@@ -219,9 +237,15 @@ are keyword aliases for the positional pair, and composed charts (anything with
 a `.figure()`) are accepted directly, with their `export_config` defaults
 filling that chart's omitted options.
 
+Facet charts and compiled facet grids share this pipeline, including the same
+browser session as ordinary charts. Set dimensions when creating the grid.
+A batch width or height override on a facet image fails during planning.
+Each panel needs at least 120 CSS pixels. The grid expands to fit all columns
+and gaps when the requested width is smaller. Use scale for raster density.
+
 Two properties are the point of the API:
 
-- **Plan-then-write.** The whole plan — engine resolution, quality, background,
+- **Plan-then-write.** The whole plan — engine resolution, dimensions, scale, quality, background,
   per-chart defaults — is resolved before any I/O, so a bad argument fails the
   batch up front instead of after a partial export.
 - **One browser.** Every browser-resolved file in the batch shares a single
