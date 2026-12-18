@@ -225,3 +225,50 @@ def test_large_selection_reply_and_push_pack_all_traces(_fresh_registry):
         check("selection_rows")
 
     asyncio.run(run())
+
+
+def test_repeating_inline_keeps_original_mount_live(_fresh_registry):
+    async def run():
+        chart = _chart([1, 2], [3, 4])
+        token = rxy.inline(chart).token
+        ns = XYNamespace(_fresh_registry)
+        ns.get_session = AsyncMock(return_value={"client_token": "client"})
+        ns._is_connected = lambda sid: True
+        ns.enter_room = AsyncMock()
+        ns.emit = AsyncMock()
+        await ns.on_sub("tab", {"fig": token, "mid": "first"})
+        version = ns.emit.await_args.args[1]["version"]
+        ns.emit.reset_mock()
+        assert rxy.inline(_chart([1, 2], [3, 4])).token == token
+        request = dict(type="pick", trace=0, index=1)
+        await ns.on_msg("tab", dict(fig=token, mid="first", v=version, m=request))
+        ns.emit.assert_awaited_once()
+        event, reply = ns.emit.await_args.args
+        assert event == "msg" and reply["version"] == version
+        assert reply["mid"] == "first" and reply["message"]["row"]["y"] == 4
+
+    asyncio.run(run())
+
+
+def test_fixed_registration_does_not_inherit_a_callers_drill_epoch(_fresh_registry):
+    x = np.arange(300000.0)
+    fig = xy.chart(xy.scatter(x, np.sin(x), density=True)).figure()
+    initial = rxy.inline(fig)
+
+    def first_drill(figure):
+        update, _ = figure.density_view(0, 100, 200, -1, 1, 512, 384)
+        return update["traces"][0]["drill_seq"]
+
+    first = first_drill(fig)
+    assert rxy.inline(fig) == initial
+    fresh = _fresh_registry.get(rxy.register(fig).token).figure
+    assert first_drill(fresh) == first
+
+
+def test_inline_address_is_independent_of_past_m4_views():
+    x = np.arange(12000.0)
+    fig = xy.chart(xy.line(x, x)).figure()
+    initial = rxy.inline(fig)
+    fig.build_payload(8192)
+    fig.decimate_view(0, 100, 320)
+    assert rxy.inline(fig) == initial
