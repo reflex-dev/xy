@@ -4406,7 +4406,7 @@ class Chart(Component):
                     else (dict(fig.colorbar_options) if fig.colorbar_options else None)
                 )
                 if options is not None:
-                    fig._colorbar_trace = options.pop("_source_trace", None)
+                    fig._colorbar_trace = options.pop(_COLORBAR_SOURCE_TRACE, None)
                     options["orientation"] = node_orientation
                     if node_title is not None:
                         options["label"] = node_title
@@ -5470,6 +5470,9 @@ def _colorbar_source_title(mark: Mark) -> Optional[str]:
     return mark.name
 
 
+_COLORBAR_SOURCE_TRACE = "_source_trace"
+
+
 def _declarative_colorbar_options(mark: Mark, traces: list[Any]) -> Optional[dict[str, Any]]:
     """Infer built-in colorbar metadata from the mark's compiled scalar channel.
 
@@ -5498,7 +5501,7 @@ def _declarative_colorbar_options(mark: Mark, traces: list[Any]) -> Optional[dic
         if domain is None or colormap is None:
             continue
         options = {
-            "_source_trace": trace.id,
+            _COLORBAR_SOURCE_TRACE: trace.id,
             "domain": [float(domain[0]), float(domain[1])],
             # A built-in name or resolved stops (channels.resolve_colormap) —
             # pass the channel's value through, never a str() of it, or a

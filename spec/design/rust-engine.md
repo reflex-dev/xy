@@ -408,6 +408,9 @@ are rebuilt from the first changed chunk. Appends to categorical coordinates
 accept only integer positions already represented in the axis dictionary.
 
 A declarative colorbar follows its own continuous channel when its inferred
-domain grows. Fixed domains remain fixed. Memory reports count direct RGBA,
+domain grows. The browser rebuilds its tick labels, positions and title
+when either endpoint changes on a direct or animated append. During context
+loss, the guide updates with the first restored frame. Fixed domains remain
+fixed. Memory reports count direct RGBA,
 stroke, secondary paint and per-point style arrays once, excluding borrowed
 columns and deduplicating backing allocations.
