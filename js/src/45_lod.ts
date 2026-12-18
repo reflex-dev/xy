@@ -1044,15 +1044,9 @@ function lodRestoreBrushMask(view, d, xs, ys) {
       if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) mask[i] = 1;
     }
   } else if (b.mode === "poly" && Array.isArray(b.points) && b.points.length >= 3) {
-    const pts = b.points;
+    const inside = view._lassoPredicate(b.points);
     for (let i = 0; i < d.n; i++) {
-      const x = xs[i] / sx + ox, y = ys[i] / sy + oy;
-      let hit = false;
-      for (let a = 0, z = pts.length - 1; a < pts.length; z = a++) {
-        const [xa, ya] = pts[a], [xz, yz] = pts[z];
-        if ((ya > y) !== (yz > y) && x < ((xz - xa) * (y - ya)) / (yz - ya) + xa) hit = !hit;
-      }
-      if (hit) mask[i] = 1;
+      if (inside(xs[i] / sx + ox, ys[i] / sy + oy)) mask[i] = 1;
     }
   } else {
     return;

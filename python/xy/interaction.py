@@ -502,15 +502,34 @@ def select_polygon(
         float(polygon[:, 1].max()),
         trace_id,
     )
+    # The lasso is drawn with straight edges on the primary axes. The raw
+    # bounding box still prunes candidates because the scales are monotone.
+    nonlinear = fig._axis_scale("x") != "linear" or fig._axis_scale("y") != "linear"
     poly_x = np.ascontiguousarray(polygon[:, 0])
     poly_y = np.ascontiguousarray(polygon[:, 1])
+    if nonlinear:
+        poly_x = fig._axis_coord("x", poly_x)
+        poly_y = fig._axis_coord("y", poly_y)
+        if not np.isfinite(poly_x).all() or not np.isfinite(poly_y).all():
+            raise ValueError("selection polygon must be finite in axis coordinates")
     out: dict[int, np.ndarray] = {}
     for tid, rows in candidates.items():
         if len(rows) == 0:
             out[tid] = rows
             continue
         trace = fig.traces[tid]
-        out[tid] = kernels.polygon_select(trace.x.values, trace.y.values, rows, poly_x, poly_y)
+        if not nonlinear:
+            out[tid] = kernels.polygon_select(trace.x.values, trace.y.values, rows, poly_x, poly_y)
+            continue
+        # Bound the transformed scratch arrays even for a full-domain lasso.
+        selected = []
+        for start in range(0, len(rows), columns.ZONE_CHUNK):
+            chunk = rows[start : start + columns.ZONE_CHUNK]
+            x = fig._axis_coord("x", trace.x.values[chunk])
+            y = fig._axis_coord("y", trace.y.values[chunk])
+            local = np.arange(len(chunk), dtype=np.uint32)
+            selected.append(chunk[kernels.polygon_select(x, y, local, poly_x, poly_y)])
+        out[tid] = np.concatenate(selected)
     return out
 
 

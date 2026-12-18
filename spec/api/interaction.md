@@ -328,6 +328,10 @@ A box gesture counts as moved past 3 px in either axis; a lasso needs at
 least 3 sampled vertices, sampled at 3 px spacing and capped at 2048. In
 `select-x` the y bounds are replaced with the full current view and in
 `select-y` the x bounds are, so those modes brush one axis.
+Polygon vertices stay in data coordinates for callbacks and view state.
+Both hosts test point membership against straight edges in primary axis
+coordinates, including on log and symlog scales. The kernel filters the
+data-space bounding box first and transforms candidates in bounded chunks.
 An existing lasso remains rendered until a replacement selection gesture
 crosses that movement threshold; a plain click or sub-threshold pointer jitter
 does not temporarily hide or replace it.

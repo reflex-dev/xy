@@ -1156,19 +1156,35 @@ Object.assign(ChartView.prototype, {
     return false;
   },
 
-  _selectLocalPolygon(points, opts: any = {}) {
+  _lassoPredicate(points) {
     const xs = points.map((point) => point[0]);
     const ys = points.map((point) => point[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs);
     const minY = Math.min(...ys), maxY = Math.max(...ys);
-    const inside = (x, y) => {
+    // Match the straight edges drawn by _renderLassoSelection. Keep the
+    // original data coordinates for bounds, events and durable view state.
+    const xAxis = this._axis("x"), yAxis = this._axis("y");
+    const nonlinear = this._axisMode("x") || this._axisMode("y");
+    const edges = nonlinear ? points.map(([x, y]) => [
+      this._axisCoord(xAxis, x), this._axisCoord(yAxis, y),
+    ]) : points;
+    return (x, y) => {
+      if (!(x >= minX && x <= maxX && y >= minY && y <= maxY)) return false;
+      if (nonlinear) {
+        x = this._axisCoord(xAxis, x);
+        y = this._axisCoord(yAxis, y);
+      }
       let hit = false;
-      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-        const [xi, yi] = points[i], [xj, yj] = points[j];
+      for (let i = 0, j = edges.length - 1; i < edges.length; j = i++) {
+        const [xi, yi] = edges[i], [xj, yj] = edges[j];
         if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
       }
       return hit;
     };
+  },
+
+  _selectLocalPolygon(points, opts: any = {}) {
+    const inside = this._lassoPredicate(points);
     let total = 0;
     for (const g of this.gpuTraces) {
       if (!g._cpu || g.tier === "density") continue;
@@ -1189,7 +1205,7 @@ Object.assign(ChartView.prototype, {
         const row = g._visMap ? g._visMap[i] : i;
         const x = cx[row] / sx + ox;
         const y = cy[row] / sy + oy;
-        if (x >= minX && x <= maxX && y >= minY && y <= maxY && inside(x, y)) {
+        if (inside(x, y)) {
           mask[i] = 1;
           count++;
         }
