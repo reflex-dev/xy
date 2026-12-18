@@ -109,6 +109,14 @@ def test_append_supplies_required_opacity(host):
             c._widget.close()
 
 
+def test_chart_append_forwards_only_supplied_tails(chart, monkeypatch):
+    calls = []
+    monkeypatch.setattr(chart.widget(), "append", lambda *args, **kw: calls.append(kw))
+    chart.append(0, [3], [5])
+    chart.append(0, [4], [6], color=["blue"], stroke_width=[0])
+    assert calls == [{}, {"color": ["blue"], "stroke_width": [0]}]
+
+
 @pytest.mark.parametrize("mode", ["x", "y"])
 def test_axis_brush_mode_round_trip(chart, mode):
     box = dict(x0=0, x1=2, y0=0, y1=2, mode=mode)

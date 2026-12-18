@@ -178,7 +178,8 @@ widget records the opaque rows marker only after its send returns.
 A chart caches a notebook widget until that widget is closed. Reopening it
 creates a fresh communication channel using the current figure. Chart.append
 accepts the same optional style tails as FigureWidget.append, including
-stroke, opacity, alpha, stroke_width and symbol.
+stroke, opacity, alpha, stroke_width and symbol. It forwards only supplied
+channel tails so widgets supporting a subset can accept ordinary appends.
 
 ```python
 fig.set_view(ranges={"x": (0, 100)}, *, animate=True, history=True)

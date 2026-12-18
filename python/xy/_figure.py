@@ -2453,7 +2453,14 @@ class Figure(AnnotationsMixin, PayloadMixin):
         """Every byte class itemized; if it isn't in the report it isn't real."""
         from . import interaction  # method-local: no load-time cycle
 
-        spec, blob = self._export_copy().build_payload()
+        snapshot = self._export_copy()
+        _, blob = snapshot.build_payload()
+        # Measure first paint without replacing live picks or a drill window.
+        # The full-column color cache depends only on shared canonical data,
+        # so retain what this build resolved and account for its owned bytes.
+        for live, built in zip(self.traces, snapshot.traces, strict=True):
+            if live._bin_colors is None:
+                live._bin_colors = built._bin_colors
         report = self.store.memory_report()
         channel_arrays: list[np.ndarray] = []
         store_arrays = [column.values for column in self.store.columns]

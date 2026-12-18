@@ -145,6 +145,23 @@ def test_export_and_inspection_preserve_drill_and_custom_width_overview():
     assert fig.pick(0, 0, seq) == point
 
 
+def test_memory_report_populates_the_color_cache_without_resetting_drill():
+    x = np.arange(300000.0)
+    fig = xy.chart(xy.scatter(x, np.sin(x), color=x, density=True)).figure()
+    update, _ = fig.density_view(0, 100123, 100223, -1, 1, 512, 384)
+    seq = update["traces"][0]["drill_seq"]
+    active = fig.pick(0, 0, seq)
+    trace = fig.traces[0]
+    assert active and trace._bin_colors is None
+    report = fig.memory_report()
+    cache = trace._bin_colors
+    assert cache is not None
+    assert report["bin_color_bytes"] == len(x) + 256 * 4
+    assert fig.memory_report()["bin_color_bytes"] == report["bin_color_bytes"]
+    assert trace._bin_colors is cache
+    assert fig.pick(0, 0, seq) == active
+
+
 def test_only_wire_projections_stringify_wide_integer_keys_and_fields():
     ids = [2**53 - 1, 2**53, 2**53 + 1, -(2**53)]
     wire = [ids[0], *map(str, ids[1:])]
