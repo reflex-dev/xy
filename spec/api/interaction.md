@@ -393,6 +393,8 @@ all axes. Empty policies remain invalid outside selection-only linking.
 Facets subset row-aligned one-dimensional columns, including Python
 sequences such as `range`, in chart and mark tables. A timezone-aware
 Series in a mapping retains UTC instants and missing dates when subset.
+Only axis values convert to milliseconds. Timestamp keys and event fields
+keep their original precision and timezone offset.
 Faceted plugin marks must bind full-length declared columns by name so
 each panel resolves only its rows. Raw full-length inputs raise the same
 error as on built-in marks. Other plugin options pass through. Panel copies retain

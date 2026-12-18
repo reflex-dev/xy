@@ -3886,6 +3886,8 @@ def _resolve_axis_values(fig: Figure, data: Any, key: Any, axis: str, context: s
     if dtype is not None:
         if getattr(dtype, "kind", "") in "fiu":
             return values
+        if getattr(dtype, "tz", None) is not None and hasattr(values, "to_numpy"):
+            return values.to_numpy(dtype="datetime64[ms]")
     elif isinstance(values, (list, tuple)):
         values = np.asarray(values)
         if values.dtype.kind in "fiu":

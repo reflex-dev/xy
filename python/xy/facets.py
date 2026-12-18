@@ -36,11 +36,9 @@ def _subset_data(data: Any, mask: np.ndarray, n: int) -> Any:
         for key, value in data.items():
             if hasattr(value, "to_numpy"):
                 if getattr(getattr(value, "dtype", None), "tz", None) is not None:
-                    # A default object conversion mixes zoned timestamps and
-                    # pandas NaT. Select first, then preserve the UTC instants.
-                    out[key] = (
-                        value[mask].to_numpy(dtype="datetime64[ms]") if len(value) == n else value
-                    )
+                    # Keep the original instants and offsets for keys and event
+                    # fields. Only plot coordinates need millisecond conversion.
+                    out[key] = value[mask] if len(value) == n else value
                     continue
                 arr = value.to_numpy()
             elif isinstance(value, np.ndarray):
