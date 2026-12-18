@@ -196,8 +196,9 @@ fig.view_state()                       # -> last committed durable state
   into the existing binary selection-mask buffers. `range=`/`polygon=` ship
   the geometric forms and let the client resolve, exactly like a gesture.
   Indices are validated against the trace's canonical row count before the
-  uint32 wire encoding — negative, non-integral, or out-of-range input
-  raises; duplicates deduplicate, and `total` reports validated unique
+  uint32 wire encoding. Negative, non-integral, out-of-range, boolean
+  (including mixed lists), timedelta and masked indices raise. Duplicates
+  deduplicate, and `total` reports validated unique
   rows. A rows document *replaces* the whole selection: traces omitted
   from it are cleared, not left holding stale masks.
   Rows-selections are **non-durable and non-undoable**: `history=` is
