@@ -160,3 +160,10 @@ def test_hexbin_split_keeps_full_precision_reductions(bins):
     spec, buffers = xy.chart(mark).figure().build_payload_split()
     column = spec["columns"][spec["traces"][0]["hexbin_values"]]
     assert sorted(struct.unpack("<dd", buffers[column["buf"]])) == [1e-120, 2.123456789012345]
+
+
+def test_linear_hexbin_counts_fit_three_float32_values_per_cell():
+    x = [0, 1, 1, 2, 2, 2, 2]
+    chart = xy.chart(xy.hexbin(x, x, gridsize=8, mincnt=1))
+    spec, blob = chart.figure().build_payload()
+    assert len(blob) == 12 * spec["traces"][0]["n_marks"]
