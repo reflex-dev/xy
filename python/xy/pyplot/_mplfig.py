@@ -2191,11 +2191,17 @@ class Figure:
             figures = [chart.figure() for chart in charts]
             linked: list[str] = []
             shared_domains: list[dict[str, tuple[float, float]]] = [{} for _figure in figures]
+            partitions: list[dict[str, int]] = [{} for _figure in figures]
             for dim, shared in (("x", self._sharex), ("y", self._sharey)):
                 if not shared:
                     continue
                 linked.append(dim)
-                for group in self._share_groups(shared, len(figures)):
+                for partition, group in enumerate(self._share_groups(shared, len(figures))):
+                    if not group:
+                        continue
+                    if shared in ("row", "col"):
+                        for index in group:
+                            partitions[index][dim] = partition
                     members = [figures[i] for i in group]
                     source_ax = self._axes[group[0]]
                     if dim in source_ax._explicit_domains:
@@ -2241,8 +2247,14 @@ class Figure:
             for figure, domains in zip(figures, shared_domains, strict=True):
                 for dim, domain in domains.items():
                     figure._set_axis_domain(dim, domain)
-            for figure in figures:
+            for figure, groups in zip(figures, partitions, strict=True):
                 figure.set_interaction(link_group=self._link_group, link_axes=tuple(linked))
+                # Keep one BroadcastChannel but constrain each dimension to
+                # the same panel group that supplied its shared limits.
+                if groups:
+                    figure.interaction["link_partitions"] = groups
+                else:
+                    figure.interaction.pop("link_partitions", None)
         return charts
 
     def _share_groups(self, mode: Any, count: int) -> list[list[int]]:

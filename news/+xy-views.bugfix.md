@@ -1,0 +1,1 @@
+Keep zoom, linked axes, selections and hover readouts consistent across live data changes. Refresh every appended trace in a notebook batch, preserve secondary-axis zoom and follow the live edge during animation. Reopen closed notebook widgets, accept per-point style tails in Chart.append, and reject ambiguous selection IDs and oversized lassos before sending.

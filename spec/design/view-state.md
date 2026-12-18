@@ -167,6 +167,19 @@ history works in notebooks, Reflex, and standalone HTML export identically.
 
 ### 5.1 Core figure API (kernel-connected: notebook widget, live Reflex)
 
+The Python view-state result is an independent snapshot, including polygons
+and range dictionaries. A callback can edit its arguments without changing
+the serialized selection response or the committed geometry. The brush
+callback still runs before the selection callback. Row selections accept
+integer trace IDs and their decimal JSON spelling. Boolean, fractional and
+duplicate normalized trace IDs are rejected before sending. The notebook
+widget records the opaque rows marker only after its send returns.
+
+A chart caches a notebook widget until that widget is closed. Reopening it
+creates a fresh communication channel using the current figure. Chart.append
+accepts the same optional style tails as FigureWidget.append, including
+stroke, opacity, alpha, stroke_width and symbol.
+
 ```python
 fig.set_view(ranges={"x": (0, 100)}, *, animate=True, history=True)
 fig.reset_view(axes=None)              # None = the configured reset_axes

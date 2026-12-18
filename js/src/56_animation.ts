@@ -208,12 +208,13 @@ Object.assign(ChartView.prototype, {
       if (this._transitionView) {
         const p = xyAnimationEase(maxRaw, (this.spec.animation || {}).easing);
         const from = this._transitionView.from, to = this._transitionView.to;
-        this.view = {
-          x0: from.x0 + (to.x0 - from.x0) * p,
-          x1: from.x1 + (to.x1 - from.x1) * p,
-          y0: from.y0 + (to.y0 - from.y0) * p,
-          y1: from.y1 + (to.y1 - from.y1) * p,
-        };
+        const ranges = {};
+        for (const id of this._axisIds()) {
+          const start = this._axisRange(id, from);
+          const end = this._axisRange(id, to);
+          ranges[id] = start.map((v, i) => v + (end[i] - v) * p);
+        }
+        this.view = this._copyView({ ranges });
       }
       this.draw();
       if (active) {
@@ -238,7 +239,9 @@ Object.assign(ChartView.prototype, {
   _finishDataAnimation(phase) {
     this._dataAnim = null;
     if (this._transitionView) {
+      const moved = this._transitionView.moved;
       this.view = { ...this._transitionView.to };
+      if (moved?.length) this._emitViewChange("append", { axes: moved });
       this._transitionView = null;
     }
     this._destroyTransitionOldTraces();
@@ -515,8 +518,21 @@ Object.assign(ChartView.prototype, {
     return true;
   },
 
-  updatePayload(spec, buffer) {
+  updatePayload(spec, buffer, append = null) {
     if (this._destroyed || !spec || spec.protocol !== PROTOCOL) return false;
+    // Invalidate old frame callbacks, worker results and pending kernel
+    // refinements before replacing their traces, even under context loss.
+    this._cancelViewAnimation();
+    this._retireHover();
+    if (this._viewEventRaf && !append) {
+      cancelAnimationFrame(this._viewEventRaf);
+      this._viewEventRaf = null;
+      this._pendingViewEvent = null;
+    }
+    this.seq++;
+    clearTimeout(this._viewTimer);
+    clearTimeout(this._rebinTimer);
+    this._rebinInit?.clear();
     if (this._dataAnimRaf) cancelAnimationFrame(this._dataAnimRaf);
     this._dataAnimRaf = null;
     if (this._dataAnim) {
@@ -554,23 +570,15 @@ Object.assign(ChartView.prototype, {
         Object.entries(this.axes).map(([id, axis]: any) => [id, [...axis.range]]),
       ),
     });
-    const target = { ...this.view0 };
+    const target = this._copyView(append?.nextView || this.view0);
     if (this._glLost || !this.gl) {
-      // The retained spec and payload have already been replaced above, and
-      // the restore path rebuilds every GPU trace from them without touching
-      // hover state. The band would then hold retired trace objects across the
-      // recovery, exactly as it would on the live path below.
-      this._clearBandHover?.();
       this.view = { ...target };
       this._markBestLegendsDirty?.();
       return true;
     }
-    // The band holds GPU trace objects and rows resolved from them. Every one
-    // is about to be replaced, so a draw before the next pointer move would
-    // paint active dots and tooltip rows from the old data against the new
-    // axes. The band is rebuilt by the next hover; it cannot survive this.
-    this._clearBandHover?.();
     this.gpuTraces = spec.traces.map((trace) => this._buildTrace(buffer, trace));
+    this._reapplyLegendVisibility();
+    this._restoreSelectionLocalMask(this._stateSelection, { localMask: true });
     // The legend DOM is unchanged on updatePayload, but every rendered mark
     // underneath it was replaced. Keep this pending through `_dataAnim`; the
     // completion draw is the single settled raster score.
@@ -596,12 +604,15 @@ Object.assign(ChartView.prototype, {
       return this._animationEnabled(config) && config.update === "interpolate" &&
         (config.interpolate || []).includes("domain");
     });
-    this._transitionView = animateDomain ? { from: fromView, to: target } : null;
+    this._transitionView = animateDomain ? { from: fromView, to: target, moved: append?.moved } : null;
     if (!animateDomain) this.view = { ...target };
     this._updatePickable();
     if (!this._runDataAnimation("update", this.gpuTraces, previous)) {
       this.view = { ...target };
       this._transitionView = null;
+    }
+    if (!this._transitionView && append?.moved.length) {
+      this._emitViewChange("append", { axes: append.moved });
     }
     return true;
   },
