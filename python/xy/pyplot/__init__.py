@@ -370,7 +370,8 @@ def subplots(
         tight-layout pass; ``None`` and ``"none"`` leave layout unchanged.
     **kwargs
         Remaining keywords are forwarded to `figure` (e.g.
-        ``facecolor``, ``toolbar``).
+        ``facecolor``, ``toolbar``). Reusing an existing figure number or
+        label requires ``clear=True`` and replaces its contents.
 
     Returns
     -------
@@ -381,6 +382,12 @@ def subplots(
     gridspec_kw = kwargs.pop("gridspec_kw", None) or {}
     subplot_kw = kwargs.pop("subplot_kw", None) or {}
     toolbar = kwargs.pop("toolbar", None)
+    num = kwargs.get("num")
+    if num is not None and not kwargs.get("clear") and fignum_exists(num):
+        raise ValueError(
+            f"Figure {num!r} already exists. Use plt.figure({num!r}) to activate it "
+            "or pass clear=True to subplots() to replace its contents."
+        )
     # Remaining kwargs are matplotlib's **fig_kw, forwarded to figure().
     fig = _native_figure(figsize=figsize, dpi=dpi, toolbar=toolbar, **kwargs)
     axes = fig.subplots(

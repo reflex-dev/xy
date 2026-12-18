@@ -1778,7 +1778,7 @@ class Legend:
     def _set_frame_option(self, name: str, value: Any) -> None:
         self._kwargs[name] = value
         self._attach(self._parent)
-        host = self._parent._y2_of or self._parent
+        host = self._parent
         if host._legend_handle is self:
             host._legend_options = dict(self._options)
             if host._legend_items is not None:

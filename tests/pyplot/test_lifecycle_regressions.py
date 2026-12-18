@@ -210,3 +210,54 @@ def test_scatter_offsets_are_atomic_and_copied(bad):
     points.set_offsets(pair)
     pair[:] = 0
     np.testing.assert_array_equal(points.get_offsets(), [[5, 6]])
+
+
+@pytest.mark.parametrize("num", [7, "report"])
+@pytest.mark.parametrize("shape", [(1, 1), (1, 2)])
+def test_existing_figure_requires_clear_before_creating_numbered_subplots(num, shape):
+    fig, old = plt.subplots(num=num)
+    old.plot([1, 2])
+    current = plt.figure(8)
+    with pytest.raises(ValueError, match="clear=True"):
+        plt.subplots(*shape, num=num)
+    assert plt.gcf() is current
+    assert fig.axes == [old] and len(old.lines) == 1
+    reused, axes = plt.subplots(*shape, num=num, clear=True)
+    assert reused is fig and old.figure is None
+    assert fig.axes == list(np.atleast_1d(axes))
+    assert not any(ax.lines for ax in fig.axes)
+
+
+def test_figure_legend_collects_twin_labels_in_creation_order():
+    fig, (left, right) = plt.subplots(1, 2)
+    twin = left.twinx()
+    left.plot([1, 2], label="Primary")
+    twin.plot([20, 10], label="Secondary")
+    right.plot([2, 3], label="Adjacent")
+    legend = fig.legend()
+    assert [item["name"] for item in legend.spec()["items"]] == ["Primary", "Adjacent", "Secondary"]
+    assert b"Secondary" in _export(fig)
+    twin.remove()
+    assert [item["name"] for item in fig.legend().spec()["items"]] == ["Primary", "Adjacent"]
+
+
+def test_twin_legends_are_owned_and_exported_independently():
+    fig, host = plt.subplots()
+    host.plot([1, 2], label="Primary")
+    twin = host.twinx()
+    twin.plot([20, 10], label="Secondary")
+    secondary = twin.legend(loc="upper right")
+    assert [item["name"] for item in secondary.spec()["items"]] == ["Secondary"]
+    assert host.get_legend() is None
+    svg = _export(fig)
+    assert b"Secondary" in svg and b"Primary" not in svg
+    primary = host.legend(loc="upper left")
+    assert host.get_legend() is primary and twin.get_legend() is secondary
+    svg = _export(fig)
+    assert svg.count(b"Primary") == svg.count(b"Secondary") == 1
+    twin.legend(["Revised"])
+    assert host.get_legend_handles_labels()[1] == ["Primary"]
+    assert twin.get_legend_handles_labels()[1] == ["Revised"]
+    twin.clear()
+    svg = _export(fig)
+    assert b"Primary" in svg and b"Revised" not in svg

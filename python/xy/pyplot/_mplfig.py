@@ -1111,7 +1111,10 @@ class Figure:
         axes = self.axes or [self.gca()]
         detected_handles: list[Any] = []
         detected_labels: list[str] = []
-        for ax in axes:
+        for node in self._tree.nodes:
+            ax = node.owner
+            if not isinstance(ax, Axes):
+                continue
             handles, labels = ax.get_legend_handles_labels()
             detected_handles.extend(handles)
             detected_labels.extend(labels)

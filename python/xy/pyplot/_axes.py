@@ -5499,8 +5499,13 @@ class Axes(PlotTypeMixin):
 
     def get_legend(self) -> Any:
         """Return the current legend artist, or ``None`` when hidden."""
+        return self._legend_handle if self._legend else None
+
+    def _legend_entries(self) -> Iterator[dict[str, Any]]:
         host = self._y2_of or self
-        return host._legend_handle if host._legend else None
+        for entry in host._entries:
+            if (entry.get("y_axis") == "y2") == (self._y2_of is not None):
+                yield entry
 
     def get_legend_handles_labels(self) -> tuple[list[Any], list[str]]:
         """Handles and labels of the entries that would appear in the legend.
@@ -5510,7 +5515,6 @@ class Axes(PlotTypeMixin):
         """
         from ._artists import ErrorbarContainer
 
-        host = self._y2_of or self
         errorbar_containers = {
             id(container._artist._entry): container
             for container in self._containers
@@ -5523,9 +5527,7 @@ class Axes(PlotTypeMixin):
         }
         handles: list[Any] = []
         labels: list[str] = []
-        for entry in host._entries:
-            if (entry.get("y_axis") == "y2") != (self._y2_of is not None):
-                continue
+        for entry in self._legend_entries():
             patch_labels = entry.get("patch_labels")
             if patch_labels is not None:
                 container = bar_containers.get(id(entry))
@@ -5917,12 +5919,11 @@ class Axes(PlotTypeMixin):
         ``add_patch()``/``add_collection()``.
         """
         if isinstance(artist, Legend):
-            host = self._y2_of or self
-            artist._attach(host)
-            host._extra_legends.append(artist)
-            if artist is host._legend_artist:
-                host._legend_artist = None
-            host._invalidate()
+            artist._attach(self)
+            self._extra_legends.append(artist)
+            if artist is self._legend_artist:
+                self._legend_artist = None
+            self._invalidate()
             return artist
         if hasattr(artist, "get_array"):
             data = artist.get_array()
@@ -7146,7 +7147,6 @@ class Axes(PlotTypeMixin):
         raise loudly. ``reverse=True`` reverses the resolved handle/label
         order. ``loc="best"`` picks the least occupied corner.
         """
-        host = self._y2_of or self
         reverse = bool(kwargs.pop("reverse", False))
         if len(args) >= 2:
             handles = list(args[0])
@@ -7154,57 +7154,39 @@ class Axes(PlotTypeMixin):
             if reverse:
                 handles.reverse()
                 labels.reverse()
-            legend_artist = Legend(host, handles, labels, **kwargs)
-            host._legend_handle = legend_artist
+            legend_artist = Legend(self, handles, labels, **kwargs)
+            self._legend_handle = legend_artist
             # An explicit handles/labels call defines the primary legend even
             # when the handles are proxy artists rather than plotted entries.
             # Freeze those items without renaming the underlying traces:
             # subsequent legend calls and secondary ``add_artist`` legends
             # must remain independent.
-            host._legend_options = dict(legend_artist._options)
-            if host._extra_legends:
+            self._legend_options = dict(legend_artist._options)
+            if self._extra_legends:
                 # Once a prior legend has been retained with add_artist(),
                 # keep the replacement primary legend in the same explicit
                 # artist layer so both boxes preserve their independent items.
-                host._legend_artist = legend_artist
-                host._legend_items = None
+                self._legend_artist = legend_artist
+                self._legend_items = None
             else:
-                host._legend_artist = None
-                host._legend_items = list(legend_artist.spec()["items"])
-        elif len(args) == 1:
-            # legend(labels): assign labels positionally to the plotted artists,
-            # skipping marker overlays that share their line's legend slot.
-            labels = args[0]
-            eligible = [entry for entry in host._entries if not entry.get("_legend_skip")]
-            for entry, label in zip(eligible, labels, strict=False):
-                entry.setdefault("kwargs", {})["name"] = _plain_text(label)
-            host._legend_artist = None
-            host._legend_items = None
-            handles, labels = host.get_legend_handles_labels()
-            if reverse:
-                handles.reverse()
-                labels.reverse()
-            host._legend_handle = Legend(host, handles, labels, **kwargs)
-            host._legend_options = dict(host._legend_handle._options)
-            if reverse:
-                # Automatic legends ordinarily let the renderer derive items
-                # from trace order. Freeze the reversed result so this call's
-                # explicit ordering survives materialization.
-                host._legend_items = list(host._legend_handle.spec()["items"])
+                self._legend_artist = None
+                self._legend_items = list(legend_artist.spec()["items"])
         else:
-            host._legend_artist = None
-            host._legend_items = None
-            handles, labels = host.get_legend_handles_labels()
+            if len(args) == 1:
+                eligible = (e for e in self._legend_entries() if not e.get("_legend_skip"))
+                for entry, label in zip(eligible, args[0], strict=False):
+                    entry.setdefault("kwargs", {})["name"] = _plain_text(label)
+            handles, labels = self.get_legend_handles_labels()
             if reverse:
                 handles.reverse()
                 labels.reverse()
-            host._legend_handle = Legend(host, handles, labels, **kwargs)
-            host._legend_options = dict(host._legend_handle._options)
-            if reverse:
-                host._legend_items = list(host._legend_handle.spec()["items"])
-        host._legend = True
-        host._invalidate()
-        return host._legend_handle
+            self._legend_handle = Legend(self, handles, labels, **kwargs)
+            self._legend_options = dict(self._legend_handle._options)
+            self._legend_artist = None
+            self._legend_items = list(self._legend_handle.spec()["items"]) if reverse else None
+        self._legend = True
+        self._invalidate()
+        return self._legend_handle
 
     def _compose_legend_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Translate legend() keyword styling into the engine's option dict.
@@ -8743,6 +8725,11 @@ class Axes(PlotTypeMixin):
         extra_legend_artists = list(self._extra_legends)
         if self._legend_artist is not None:
             extra_legend_artists.append(self._legend_artist)
+        if self._twin is not None:
+            extra_legend_artists.extend(self._twin._extra_legends)
+            secondary = self._twin.get_legend()
+            if secondary is not None and secondary not in extra_legend_artists:
+                extra_legend_artists.append(secondary)
         for legend_artist in extra_legend_artists:
             legend_spec = legend_artist.spec()
             if legend_spec.get("anchor") and legend_spec.get("items"):
@@ -8968,7 +8955,9 @@ class Axes(PlotTypeMixin):
             component_legend_options.pop("handlelength", None)
             component_legend_options.pop("handletextpad", None)
             children.append(xy.legend(**component_legend_options))
-        elif not any(entry.get("kwargs", {}).get("name") for entry in self._entries):
+        elif self._twin is not None or not any(
+            entry.get("kwargs", {}).get("name") for entry in self._entries
+        ):
             # Core XY can auto-create a continuous-color "value" legend.
             # An unlabeled Matplotlib collection must not acquire one.
             children.append(xy.legend(show=False))
@@ -9038,6 +9027,12 @@ class Axes(PlotTypeMixin):
             core_figure.legend_options["border_pad"] = self._legend_options["border_pad"]
         if self._legend_items is not None:
             core_figure.legend_options["items"] = list(self._legend_items)
+        elif (
+            self._twin is not None
+            and self._legend_handle is not None
+            and self._legend_artist is None
+        ):
+            core_figure.legend_options["items"] = list(self._legend_handle.spec()["items"])
         best_ranges: Optional[
             tuple[Optional[tuple[float, float]], Optional[tuple[float, float]]]
         ] = None
@@ -9078,16 +9073,13 @@ class Axes(PlotTypeMixin):
                 if derived is not None:
                     options["domain"] = [derived[0], derived[1]]
             figure.colorbar_options = options
-        legends = list(self._extra_legends)
-        if self._legend_artist is not None:
-            legends.append(self._legend_artist)
-        if legends:
+        if extra_legend_artists:
             if best_ranges is None:
                 best_ranges = self._displayed_ranges(core_figure, x_props, y_props)
             if best_plot_size is None:
                 best_plot_size = self._displayed_plot_size(core_figure, best_ranges)
             extras = []
-            for leg in legends:
+            for leg in extra_legend_artists:
                 spec = leg.spec()
                 automatic = spec.get("loc") in (None, "best")
                 if automatic:

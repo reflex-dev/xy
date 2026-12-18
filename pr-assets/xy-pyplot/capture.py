@@ -2,6 +2,7 @@
 
 Each example exports the live XY Figure as SVG. Chromium renders four exports,
 their observed return values and any raised exceptions on each page.
+Use --review to compare the original PR head 1b775b1 with its follow-up.
 """
 
 import base64
@@ -142,7 +143,35 @@ def card(title, example):
     return f"<section><b>{html.escape(title)}</b>{content}</section>"
 
 
-def capture(stage):
+def legend_owners(figure=False):
+    fig, ax = plt.subplots(figsize=SIZE)
+    ax.plot([2, 4, 3], color=BLUE, label="Primary")
+    right = ax.twinx()
+    right.plot([15, 14, 13], color=RED, label="Secondary")
+    ax.set_ylim(1, 6)
+    right.set_ylim(12, 18)
+    if figure:
+        fig.subplots_adjust(top=0.72)
+        legend = fig.legend(loc="upper center")
+    else:
+        ax.legend(loc="upper left")
+        legend = right.legend(loc="upper right")
+    labels = ", ".join(item["name"] for item in legend.spec()["items"])
+    return fig, f"Returned labels = {labels}"
+
+
+def reuse_numbered(shape):
+    fig, old = plt.subplots(num=7, figsize=SIZE)
+    old.plot([1, 2, 1], color=BLUE)
+    try:
+        current, new = plt.subplots(*shape, num=7)
+    except ValueError as exc:
+        return fig, "Requires clear=True" if "clear=True" in str(exc) else str(exc)
+    new.plot([3, 1, 2], color=RED)
+    return current, f"New lines on the old axes = {len(old.lines) - 1}"
+
+
+def capture(stage, *, review=False):
     pages = {
         "figures": [
             ("Close an old figure after reusing 7", stale_close),
@@ -163,6 +192,15 @@ def capture(stage):
             ("Export after removing the left panel", grid),
         ],
     }
+    if review:
+        pages = {
+            "legends": [
+                ("Left and right legends", legend_owners),
+                ("Figure legend with both owners", lambda: legend_owners(True)),
+                ("Reuse figure 7 without clearing", lambda: reuse_numbered((1, 1))),
+                ("Request two panels on figure 7", lambda: reuse_numbered((1, 2))),
+            ],
+        }
     style = """<style>
     body{background:#e5e7eb;margin:0;padding:1px;display:grid;grid-template-columns:1fr 1fr;
          gap:1px;font:17px Arial;color:#162536;text-align:center}
@@ -201,6 +239,6 @@ const renders = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["before"], ["after"]):
-        raise SystemExit("Pass before or after")
-    capture(sys.argv[1])
+    if sys.argv[1:2] not in (["before"], ["after"]) or sys.argv[2:] not in ([], ["--review"]):
+        raise SystemExit("Pass before or after, optionally followed by --review")
+    capture(sys.argv[1], review="--review" in sys.argv)
