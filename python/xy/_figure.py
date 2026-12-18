@@ -1612,27 +1612,23 @@ class Figure(AnnotationsMixin, PayloadMixin):
         return (out_hi, out_lo) if opts.get("reverse") else (out_lo, out_hi)
 
     def _zero_baseline_anchor(self, axis_id: str) -> Optional[str]:
-        """Pin zero to the plot edge for positive/negative rectangle charts.
-
-        Histograms and bars encode their baseline as a rectangle edge. Padding
-        away from that edge makes the bars visually float above the axis, so the
-        value axis keeps zero flush when every mark extends in one direction.
-        """
+        """Keep a zero baseline flush when every mark extends in one direction."""
         axis = self._axis_dim(axis_id)
         for t in self.traces:
-            # Only rectangle families have a sticky zero edge. Segment-based
-            # marks such as stem/errorbar also carry x0/x1/y0/y1 columns, but
-            # Matplotlib pads their baseline like ordinary line data.
-            if t.kind not in {"bar", "column", "histogram"}:
-                continue
             if axis == "x" and t.x_axis != axis_id:
                 continue
             if axis == "y" and t.y_axis != axis_id:
                 continue
-            if t.x0 is None or t.x1 is None or t.y0 is None or t.y1 is None:
+            if t.kind == "area" and axis == "y" and t.base is not None:
+                base, value = t.base.values, t.y.values
+            elif t.kind in {"bar", "column", "histogram"}:
+                if t.x0 is None or t.x1 is None or t.y0 is None or t.y1 is None:
+                    continue
+                base = t.x0.values if axis == "x" else t.y0.values
+                value = t.x1.values if axis == "x" else t.y1.values
+            else:
+                # Stems and error bars pad their baseline like line data.
                 continue
-            base = t.x0.values if axis == "x" else t.y0.values
-            value = t.x1.values if axis == "x" else t.y1.values
             # Ask the questions as masked predicates rather than compacting
             # `base`/`value` down to their finite rows first: the compaction
             # allocates and copies two full columns per axis per build, and

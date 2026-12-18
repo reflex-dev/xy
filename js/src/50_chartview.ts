@@ -1,7 +1,7 @@
 import { FUNNEL_SLOTS, PROTOCOL, TRACE_GPU_BUFFERS, xyByteSpan } from "./00_header";
 import { buildLutData, colormapKey, colormapStops } from "./10_colormaps";
 import { chartBackdrop, cssColor, ensureChromeStylesheet, hexColor, parseColor, readTheme, safeCssPaint } from "./20_theme";
-import { angularTicks, categoryTicks, fmtAxis, fmtGeneral, fmtLinear, fmtLog, fmtValue, linearTicks, logTicks, timeTicks } from "./30_ticks";
+import { angularTicks, categoryTicks, colorbarPrecision, fmtAxis, fmtGeneral, fmtLinear, fmtLog, fmtValue, linearTicks, logTicks, timeTicks } from "./30_ticks";
 import { AREA_FS, AREA_VS, ATTR_SLOTS, BAR_VS, DENSITY_FS, FUNNEL_VS, GRID_VS, HEATMAP_FS, LINE_CAP_MODES, LINE_FS, LINE_VS, MESH_FS, MESH_VS, PICK_FS, PICK_VS, POINT_FS, POINT_SIMPLE_FS, POINT_SIMPLE_VS, POINT_VS, RECT_FS, RECT_VS, RIBBON_FS, RIBBON_STEPS, RIBBON_VS, SEGMENT_FS, SEGMENT_VS, makeProgram, uniformOf, xySmoothResample } from "./40_gl";
 import { acquireGLHost } from "./42_glhost";
 import { lodCopyGrid, lodDecodeLogU8, lodDrawDensityTier, lodDropDensityCache, lodDropPointCache, lodRememberDensity, lodSampleForView, lodWriteGridTexture } from "./45_lod";
@@ -4859,6 +4859,7 @@ export class ChartView {
       ? cb.ticks
       : (logScale ? (tickResult as any).labels : tickResult.ticks);
     const tickStep = tickResult.step;
+    const precision = hasExplicitTicks ? colorbarPrecision(tickValues) : 6;
     const fractionFor = (value) => logScale
       ? (hi === lo ? 0 : Math.log(value / lo) / Math.log(hi / lo))
       : (value - lo) / span;
@@ -4875,7 +4876,7 @@ export class ChartView {
           cb.tick_labels.length === tickValues.length
           ? String(cb.tick_labels[tickIndex])
           : hasExplicitTicks
-            ? fmtGeneral(value)
+            ? fmtGeneral(value, precision)
             : logScale
               ? fmtLog(value)
               : fmtLinear(value, tickStep);

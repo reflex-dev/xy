@@ -1,0 +1,1 @@
+Preserve fractional ticks, deep zoom labels and close colorbar endpoints. Match browser and native rounding on exact ties, and handle the last calendar year and largest finite log decade. Restore clipped log fills, keep zero-baseline areas flush with the axis and omit masked SVG geometry.

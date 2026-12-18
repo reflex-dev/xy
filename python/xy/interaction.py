@@ -607,7 +607,7 @@ def decimate_view(
             xv, yv = t.x.values[idx], t.y.values[idx]
             bv = t.base.values[idx] if t.kind == "area" and t.base is not None else None
             if bv is not None:
-                sel = np.flatnonzero(np.isfinite(bv))
+                sel = np.flatnonzero(fig._log_visible_mask(t, xv, yv, bv))
                 if len(sel) != len(xv):
                     xv, yv, bv = xv[sel], yv[sel], bv[sel]
         else:
