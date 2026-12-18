@@ -31,7 +31,7 @@ import numpy as np
 
 from . import _fontmetrics, _native, _paint, _png, _textblock, _validate
 from ._arrowgeom import arrow_shapes as _arrow_shapes
-from .config import DEFAULT_PALETTE, polar_bar_segments
+from .config import DEFAULT_PALETTE, LEGEND_COLOR_KEY, polar_bar_segments
 
 
 def escape(data: str, entities: dict[str, str] | None = None) -> str:
@@ -6861,8 +6861,8 @@ def legend_items(traces: list[dict], palette: Sequence[str] = DEFAULT_PALETTE) -
                     {"name": str(category), "kind": trace.get("kind"), "style": item_style}
                 )
         elif trace.get("name"):
-            if trace.get("legend_color"):
-                style["color"] = trace["legend_color"]
+            if legend_color := trace.get(LEGEND_COLOR_KEY):
+                style["color"] = legend_color
             item = dict(trace)
             item["style"] = style
             items.append(item)

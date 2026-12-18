@@ -18,6 +18,7 @@ from .config import (
     DENSITY_GRID,
     DENSITY_SAMPLE_SEED,
     DENSITY_SAMPLE_TARGET,
+    LEGEND_COLOR_KEY,
     MAX_ANIMATION_MATCH_ROWS,
     PROTOCOL_VERSION,
 )
@@ -485,13 +486,13 @@ class PayloadMixin(_Host):
             # Record a representative swatch without changing the mark paint.
             channel = t.color_ch
             if channel.mode == "constant" and channel.constant:
-                entry["legend_color"] = channel.constant
+                entry[LEGEND_COLOR_KEY] = channel.constant
             elif channel.mode == "direct_rgba" and channel.rgba is not None and len(channel.rgba):
                 rgb = np.rint(np.clip(channel.rgba[0, :3], 0, 1) * 255).astype(np.uint8)
-                entry["legend_color"] = "#" + rgb.tobytes().hex()
+                entry[LEGEND_COLOR_KEY] = "#" + rgb.tobytes().hex()
             elif channel.mode == "continuous":
                 rgb = channels.colormap_lut_rgba8(channel.colormap)[128, :3]
-                entry["legend_color"] = "#" + rgb.tobytes().hex()
+                entry[LEGEND_COLOR_KEY] = "#" + rgb.tobytes().hex()
         return entry
 
     def _base_entry(

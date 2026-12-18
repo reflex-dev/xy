@@ -42,6 +42,7 @@ def test_scatter_swatch_uses_series_paint(color, density: bool) -> None:
         xy.scatter([1, 2], [1, 2], color=color, name="A", density=density, colormap=["red", "red"]),
         xy.legend(),
     )
+    assert chart.figure().build_payload()[0]["traces"][0]["legend_color"] == "#ff0000"
     svg = ET.fromstring(chart.to_svg())
     legend = next(
         g for g in svg.findall(".//{*}g") if any(n.text == "A" for n in g.findall("./{*}text"))
