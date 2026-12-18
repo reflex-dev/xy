@@ -28,7 +28,14 @@ def fixed_figure(figure: Figure) -> Figure:
     # replace() resets init=False fields including pyramid handles, finalizers
     # and selection caches. A new mount starts with every series visible.
     snapshot.traces = [
-        replace(t, hidden=False, hidden_categories=set(), shipped_sel=None, drill_mode=False)
+        replace(
+            t,
+            hidden=False,
+            hidden_categories=set(),
+            shipped_sel=None,
+            drill_mode=False,
+            drill_seq=0,
+        )
         for t in figure.traces
     ]
     # A single memo preserves the aliases between a trace and its ColumnStore.

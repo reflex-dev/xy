@@ -367,7 +367,8 @@ def inline(chart_or_figure: Any) -> "FigureHandle":
     derives the same one, so the frontend's baked-in token resolves
     everywhere without state or rebuild hooks. The entry is pinned (exempt
     from the TTL sweep): there is no recipe to rebuild it from, so it lives
-    with the process.
+    with the process. Registering the same content again keeps the existing
+    entry, including its version and live subscriptions.
 
     Shared by design: one figure object serves every viewer, so kernel-side
     drill state is shared too (like N notebook views of one widget). Data
@@ -375,16 +376,13 @@ def inline(chart_or_figure: Any) -> "FigureHandle":
     no kernel at all can be passed straight to `reflex_xy.chart()` (static
     payload tier).
     """
-    from ._snapshot import fixed_figure, inline_digest
+    from ._snapshot import fixed_figure
     from .handles import FigureHandle
     from .registry import _figure_of, registry
 
     globals()["registry"] = registry
 
-    fig = fixed_figure(_figure_of(chart_or_figure))
-    token = f"xyin-{inline_digest(fig)}"
-    registry.publish(token, fig, broadcast=False, pinned=True)
-    return FigureHandle(token)
+    return FigureHandle(registry.register_inline(fixed_figure(_figure_of(chart_or_figure))))
 
 
 def release(token: "str | FigureHandle") -> None:

@@ -506,8 +506,11 @@ and categorical channels, canonical keys and event fields. Distinct f64 rows
 can otherwise collapse to the same displayed coordinates and return another
 chart’s event fields. The digest changes require recompiling the frontend
 when upgrading. Both fixed-data registration functions snapshot the caller’s
-figure without native pyramid handles or a notebook widget. The retained
-canonical arrays cost one copy per registration. Entries are **pinned**
+figure without native pyramid handles, a notebook widget or prior drill
+sequence IDs. Each registration copies the canonical arrays to compute a
+stable snapshot. For an inline token, the registry atomically keeps the
+first snapshot until release. A repeated registration leaves its version,
+in-flight operations and subscribers intact. Entries are **pinned**
 (exempt from the TTL sweep) because no rebuild
 recipe exists. Shared by design: one figure serves every viewer, so
 kernel-side drill state is shared too — same shape as N notebook views of

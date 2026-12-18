@@ -26,7 +26,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
-from ._snapshot import copy_input
+from ._snapshot import copy_input, inline_digest
 
 if TYPE_CHECKING:
     from xy._figure import Figure
@@ -462,6 +462,14 @@ class FigureRegistry:
             entry = FigureEntry(figure=figure, token=token, version=version, pinned=pinned)
             self._entries[token] = entry
             return entry, True
+
+    def register_inline(self, figure: "Figure") -> str:
+        """Pin the first snapshot for this content without retiring existing mounts."""
+        token = f"xyin-{inline_digest(figure)}"
+        with self._mutex:
+            if token not in self._entries:
+                self._publish_locked(token, figure, pinned=True)
+        return token
 
     def register(self, figure: "Figure") -> str:
         """Imperative registration: mint an opaque token for a figure.
