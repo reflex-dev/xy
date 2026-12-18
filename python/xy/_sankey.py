@@ -300,6 +300,14 @@ def _place(
     node's height means the same thing everywhere in the diagram. That is the
     whole point of a Sankey: area is comparable.
     """
+    if node_width * layers >= 1.0:
+        raise ValueError(
+            f"sankey node_width {node_width:g} leaves no room for links across "
+            f"{layers} layers. Use a width below {1.0 / layers:g}."
+        )
+    # Keep semantic node and tooltip values in their original units. Scale
+    # only the layout arithmetic to avoid overflow and subnormal reciprocals.
+    peak = max(node.value for node in nodes) or 1.0
     spans = []
     for layer, column in enumerate(columns):
         if not column:
@@ -314,7 +322,7 @@ def _place(
                 f"layer {layer} holds {len(column)} of them, so node_padding must "
                 f"stay below {1.0 / (len(column) - 1):g}"
             )
-        total = sum(nodes[i].value for i in column)
+        total = sum(nodes[i].value / peak for i in column)
         spans.append((total, len(column)))
     if not spans:
         return
@@ -330,7 +338,7 @@ def _place(
     for layer, column in enumerate(columns):
         if not column:
             continue
-        heights = [nodes[i].value * scale for i in column]
+        heights = [(nodes[i].value / peak) * scale for i in column]
         extent = sum(heights) + node_padding * (len(column) - 1)
         cursor = (1.0 - extent) / 2.0
         for index, height in zip(column, heights, strict=True):
@@ -442,6 +450,8 @@ def compute_layout(
             sum(placed_links[i].value for i in node.incoming),
             sum(placed_links[i].value for i in node.outgoing),
         )
+        if not math.isfinite(node.value):
+            raise ValueError(f"sankey node {node.name!r} has a nonfinite total flow")
     columns = _order_layers(placed_nodes, placed_links, layers, iterations)
     _place(placed_nodes, columns, layers, node_width, node_padding)
     _stack_endpoints(placed_nodes, placed_links)

@@ -11,8 +11,10 @@ axis-position helpers — through it.
 
 from __future__ import annotations
 
+import typing
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from functools import wraps
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -29,6 +31,30 @@ from .config import (
 
 if TYPE_CHECKING:
     from ._figure import Figure
+
+
+_P = typing.ParamSpec("_P")
+
+
+def _preserve_palette(
+    mark: Callable[typing.Concatenate["Figure", _P], "Figure"],
+) -> Callable[typing.Concatenate["Figure", _P], "Figure"]:
+    """Undo default color allocation if validation or ingestion rejects a mark.
+
+    Some marks resolve colors before their column-store checkpoint, including
+    multi-series bars which can reserve several slots in one call.
+    """
+
+    @wraps(mark)
+    def build(self: "Figure", /, *args: _P.args, **kwargs: _P.kwargs) -> "Figure":
+        cursor = self._series_cursor
+        try:
+            return mark(self, *args, **kwargs)
+        except Exception:
+            self._series_cursor = cursor
+            raise
+
+    return build
 
 
 _SYMBOL_CODES = {
@@ -397,6 +423,7 @@ def _append_segment_trace(
         raise
 
 
+@_preserve_palette
 def segments(
     self: "Figure",
     x0: ArrayLike,
@@ -456,6 +483,7 @@ def segments(
 LINK_CURVES = ("vertical", "horizontal", "straight")
 
 
+@_preserve_palette
 def links(
     self: "Figure",
     x0: ArrayLike,
@@ -533,6 +561,7 @@ def links(
     return self
 
 
+@_preserve_palette
 def ribbon(
     self: "Figure",
     x0: ArrayLike,
@@ -803,6 +832,7 @@ def sankey(
         raise
 
 
+@_preserve_palette
 def funnel(
     self: "Figure",
     stage: ArrayLike,
@@ -1192,6 +1222,7 @@ def _funnel_label_color(css: str) -> Optional[str]:
     return "#1f2430" if luminance > 0.45 else "#f7f8fa"
 
 
+@_preserve_palette
 def triangle_mesh(
     self: "Figure",
     x0: ArrayLike,
@@ -1376,6 +1407,7 @@ def _distribution_groups(
     x: Optional[ArrayLike],
     group: Optional[ArrayLike],
     kind: str,
+    axis: str,
 ) -> tuple[list[np.ndarray], np.ndarray]:
     """Return finite value groups and their category/position coordinates.
 
@@ -1407,7 +1439,7 @@ def _distribution_groups(
             return groups, np.arange(len(groups), dtype=np.float64)
         if np.ndim(x) == 0:
             raise ValueError(f"{kind} x must be 1-D with one label per group")
-        positions = self._axis_positions(x, "x", commit=False)
+        positions = self._axis_positions(x, axis, commit=False)
         if len(positions) != len(groups):
             raise ValueError(f"{kind} x must have one label per group")
         return groups, positions
@@ -1415,7 +1447,7 @@ def _distribution_groups(
     key, key_name = (group, "group") if group is not None else (x, "x")
     if key is None:
         return [vals], np.array([0.0])
-    positions = self._axis_positions(key, "x", commit=False)
+    positions = self._axis_positions(key, axis, commit=False)
     if len(positions) != len(vals):
         raise ValueError(f"{kind} {key_name} must have length {len(vals)}, got {len(positions)}")
     return _split_by_positions(vals, positions)
@@ -1451,6 +1483,7 @@ def _contour_segments(
     return kernels.marching_squares(z, x_coords, y_coords, levels, corner_mask=corner_mask)
 
 
+@_preserve_palette
 def _bar_like(
     self: "Figure",
     kind: str,
@@ -1535,6 +1568,9 @@ def _bar_like(
             raise ValueError(f"{kind} width values must be finite and non-negative")
     vals = self._bar_value_matrix(y, len(pos), kind)
     n_series, n_items = vals.shape
+    if mode in {"normalized", "stacked"} and not np.isfinite(vals).all():
+        # Missing segments take no part in either sign's running baseline.
+        vals = np.where(np.isfinite(vals), vals, np.nan)
     if mode == "normalized":
         if np.any(vals < 0):
             raise ValueError(
@@ -1544,6 +1580,9 @@ def _bar_like(
         # Per-category fractions of the finite total (NaN = missing segment).
         # Zero-total categories stay empty instead of emitting NaN, which
         # must never reach vertex buffers (§19).
+        # Scale first to avoid overflowing a sum of finite weights.
+        peaks = np.nanmax(vals, axis=0, initial=0.0)
+        vals = vals / np.where(peaks > 0, peaks, 1.0)
         totals = np.nansum(vals, axis=0)
         vals = vals / np.where(totals > 0.0, totals, 1.0)
     base_vals = self._broadcast_base(base, len(pos), kind)
@@ -1640,7 +1679,7 @@ def _bar_like(
                 pos + half,
                 base_vals,
                 base_vals + vals[0],
-                name=name,
+                name=series_names[0] if series is not None else name,
                 color=series_colors[0],
                 opacity=opacity_values[0],
                 # grouped/stacked are no-ops for one series, but normalized
@@ -1701,6 +1740,7 @@ def _bar_like(
     return self
 
 
+@_preserve_palette
 def line(
     self: "Figure",
     x: ArrayLike,
@@ -1774,6 +1814,7 @@ def line(
         raise
 
 
+@_preserve_palette
 def area(
     self: "Figure",
     x: ArrayLike,
@@ -1868,6 +1909,7 @@ def area(
         raise
 
 
+@_preserve_palette
 def error_band(
     self: "Figure",
     x: ArrayLike,
@@ -1964,6 +2006,7 @@ def _auto_cap_size(positions: np.ndarray) -> float:
     return 0.25 * float(np.median(np.diff(distinct)))
 
 
+@_preserve_palette
 def errorbar(
     self: "Figure",
     x: ArrayLike,
@@ -2223,6 +2266,7 @@ def ecdf(
     )
 
 
+@_preserve_palette
 def stem(
     self: "Figure",
     x: ArrayLike,
@@ -2286,6 +2330,7 @@ def stem(
         raise
 
 
+@_preserve_palette
 def scatter(
     self: "Figure",
     x: ArrayLike,
@@ -2522,6 +2567,7 @@ def scatter(
         raise
 
 
+@_preserve_palette
 def histogram(
     self: "Figure",
     values: ArrayLike,
@@ -2702,6 +2748,7 @@ def hist(
     )
 
 
+@_preserve_palette
 def box(
     self: "Figure",
     values: ArrayLike,
@@ -2737,7 +2784,8 @@ def box(
     opacity = self._opacity(opacity, "box opacity")
     show_outliers = self._bool_param(show_outliers, "box show_outliers")
     outlier_size = self._nonnegative_scalar(outlier_size, "box outlier_size")
-    groups, positions = _distribution_groups(self, values, x, group, "box")
+    position_axis = "x" if orientation == "vertical" else "y"
+    groups, positions = _distribution_groups(self, values, x, group, "box", position_axis)
     if len(groups) != len(positions):
         raise ValueError("box groups and positions must have equal length")
     stats = [_distribution_stats(g) for g in groups]
@@ -2748,7 +2796,7 @@ def box(
         raise ValueError("box values must contain at least one finite group")
     checkpoint = self._checkpoint()
     try:
-        self._commit_axis_positions(x if x is not None else group, "x")
+        self._commit_axis_positions(x if x is not None else group, position_axis)
         q1 = np.asarray([s[0] for s in stats], dtype=np.float64)
         med = np.asarray([s[1] for s in stats], dtype=np.float64)
         q3 = np.asarray([s[2] for s in stats], dtype=np.float64)
@@ -2866,6 +2914,7 @@ def box(
         raise
 
 
+@_preserve_palette
 def violin(
     self: "Figure",
     values: ArrayLike,
@@ -2905,17 +2954,19 @@ def violin(
         color = self.next_series_color()
     width = self._positive_scalar(width, "violin width")
     opacity = self._opacity(opacity, "violin opacity")
-    groups, positions = _distribution_groups(self, values, x, group, "violin")
+    position_axis = "x" if orientation == "vertical" else "y"
+    groups, positions = _distribution_groups(self, values, x, group, "violin", position_axis)
     rect_x0: list[np.ndarray] = []
     rect_x1: list[np.ndarray] = []
     rect_y0: list[np.ndarray] = []
     rect_y1: list[np.ndarray] = []
     n_bins = int(bins)
     kernel = np.array([1.0, 2.0, 3.0, 2.0, 1.0])
-    # mode="same" truncates the kernel at the boundaries; dividing by the
-    # per-bin kernel coverage keeps edge bins at full weight instead of
-    # pinching violins whose data piles at the min/max.
-    coverage = np.convolve(np.ones(n_bins), kernel, mode="same")
+    # Keep exactly one sample per bin, even when the five-tap kernel
+    # is wider than the four-bin minimum. Normalize by edge coverage.
+    start = len(kernel) // 2
+    window = slice(start, start + n_bins)
+    coverage = np.convolve(np.ones(n_bins), kernel)[window]
     for center, group_values in zip(positions, groups, strict=True):
         finite = group_values[np.isfinite(group_values)]
         if len(finite) == 0:
@@ -2926,7 +2977,7 @@ def violin(
             hi += 0.5
         edges = np.linspace(lo, hi, n_bins + 1)
         counts, _ = np.histogram(finite, bins=edges)
-        smooth = np.convolve(counts.astype(np.float64), kernel, mode="same") / coverage
+        smooth = np.convolve(counts, kernel)[window] / coverage
         peak = float(np.max(smooth)) or 1.0
         half_width = width * 0.5 * smooth / peak
         if orientation == "vertical":
@@ -2945,7 +2996,7 @@ def violin(
         raise ValueError("violin values must contain at least one finite group")
     checkpoint = self._checkpoint()
     try:
-        self._commit_axis_positions(x if x is not None else group, "x")
+        self._commit_axis_positions(x if x is not None else group, position_axis)
         self._append_rect_trace(
             "violin",
             np.concatenate(rect_x0),
@@ -2964,6 +3015,7 @@ def violin(
     return self
 
 
+@_preserve_palette
 def hexbin(
     self: "Figure",
     x: ArrayLike,
@@ -3710,6 +3762,7 @@ def column(
     )
 
 
+@_preserve_palette
 def heatmap(
     self: "Figure",
     z: Any,  # 2-D (rows, cols) or RGB(A) ArrayLike, or a DataFrame-like with .to_numpy()

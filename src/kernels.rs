@@ -4762,23 +4762,49 @@ fn histogram_threads(n: usize, n_bins: usize) -> usize {
 /// Per-bin u64 counting shared by the serial and parallel paths. Stays scalar
 /// deliberately: the blocked SIMD restructure measured ~8% slower — the
 /// scatter increment dominates and can't vectorize (see simd.rs rules).
-fn histogram_count(data: &[f64], lo: f64, hi: f64, bins: &mut [u64]) -> u64 {
+fn histogram_count(data: &[f64], lo: f64, hi: f64, edges: &[f64], bins: &mut [u64]) -> u64 {
     let n_bins = bins.len();
     let scale = n_bins as f64 / (hi - lo);
     let mut total = 0u64;
+    // At very large offsets, adjacent edges can coincide. In that case
+    // only a search of the actual edges can disambiguate the rounded bin.
+    let width = (hi - lo) / n_bins as f64;
+    if !scale.is_finite() || width <= 8.0 * f64::EPSILON * lo.abs().max(hi.abs()) {
+        for &v in data {
+            if (lo..=hi).contains(&v) {
+                let idx = edges[1..].partition_point(|&edge| edge <= v);
+                bins[idx] += 1;
+                total += 1;
+            }
+        }
+        return total;
+    }
     for &v in data {
-        if !v.is_finite() || v < lo || v > hi {
+        if !(lo..=hi).contains(&v) {
             continue;
         }
-        let idx = if v == hi {
-            n_bins - 1
-        } else {
-            (((v - lo) * scale) as usize).min(n_bins - 1)
-        };
+        // The estimate can round to either side of an edge. Locate the
+        // nearest boundary, then use one exact comparison to choose its
+        // left or right bin. Clamping keeps the final bin closed.
+        let k = (((v - lo) * scale + 0.5) as usize).min(n_bins - 1);
+        let idx = k - usize::from(v < edges[k]);
         bins[idx] += 1;
         total += 1;
     }
     total
+}
+
+/// The left boundaries emitted by np.linspace. NumPy divides the indices
+/// first when the nominal step underflows.
+pub(crate) fn histogram_left_edges(lo: f64, hi: f64, n: usize) -> impl Iterator<Item = f64> {
+    let width = (hi - lo) / n as f64;
+    (0..n).map(move |i| {
+        if width == 0.0 {
+            lo + (i as f64 / n as f64) * (hi - lo)
+        } else {
+            lo + i as f64 * width
+        }
+    })
 }
 
 /// Exact u64 counts merged then converted to f64 once — identical to the old
@@ -4786,9 +4812,11 @@ fn histogram_count(data: &[f64], lo: f64, hi: f64, bins: &mut [u64]) -> u64 {
 /// and bitwise deterministic for any thread count.
 fn histogram_uniform_impl(data: &[f64], lo: f64, hi: f64, threads: usize, out: &mut [f64]) -> u64 {
     let n = data.len();
+    let edges: Vec<_> = histogram_left_edges(lo, hi, out.len()).collect();
+    let edges = edges.as_slice();
     if threads <= 1 || n < threads {
         let mut bins = vec![0u64; out.len()];
-        let total = histogram_count(data, lo, hi, &mut bins);
+        let total = histogram_count(data, lo, hi, edges, &mut bins);
         for (o, c) in out.iter_mut().zip(bins) {
             *o = c as f64;
         }
@@ -4802,7 +4830,7 @@ fn histogram_uniform_impl(data: &[f64], lo: f64, hi: f64, threads: usize, out: &
                 let n_bins = out.len();
                 s.spawn(move || {
                     let mut bins = vec![0u64; n_bins];
-                    let total = histogram_count(seg, lo, hi, &mut bins);
+                    let total = histogram_count(seg, lo, hi, edges, &mut bins);
                     (bins, total)
                 })
             })
@@ -7649,6 +7677,22 @@ mod fuzz {
             };
             assert_eq!(norm[i].to_bits(), r.to_bits(), "normalize i={i}");
         }
+    }
+
+    #[test]
+    fn uniform_histogram_respects_emitted_edges() {
+        let edge = 0.29_f64;
+        let values = [
+            f64::from_bits(edge.to_bits() - 1),
+            edge,
+            f64::from_bits(edge.to_bits() + 1),
+            1.0,
+        ];
+        let mut counts = [0.0; 100];
+        assert_eq!(histogram_uniform(&values, 0., 1., &mut counts), 4);
+        assert_eq!(counts[28], 1.);
+        assert_eq!(counts[29], 2.);
+        assert_eq!(counts[99], 1.);
     }
 
     #[test]

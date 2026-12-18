@@ -1448,6 +1448,12 @@ of a curve — not reset per data point. `area` dashes its outline.
 
 ## Validation — loud errors, never a silently wrong chart
 
+A rejected mark restores the categorical palette cursor, including slots
+reserved before column ingestion and slots for multiple series. The next
+valid mark receives the same default colors as if the failed call had been
+omitted. The legacy `Figure.set_mark_style` hook validates all requested
+hover, selected and unselected styles before applying any of them.
+
 Every color, gradient stop, and `style`/`styles` declaration is validated at
 chart-build time by the native core's CSS grammar (`src/css.rs`, over
 `kernels.css_check`) — the same parser the built-in PNG rasterizer paints
