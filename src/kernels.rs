@@ -4762,24 +4762,32 @@ fn histogram_threads(n: usize, n_bins: usize) -> usize {
 /// Per-bin u64 counting shared by the serial and parallel paths. Stays scalar
 /// deliberately: the blocked SIMD restructure measured ~8% slower — the
 /// scatter increment dominates and can't vectorize (see simd.rs rules).
-fn histogram_count(data: &[f64], lo: f64, hi: f64, bins: &mut [u64]) -> u64 {
+fn histogram_count(data: &[f64], lo: f64, hi: f64, edges: &[f64], bins: &mut [u64]) -> u64 {
     let n_bins = bins.len();
-    let width = (hi - lo) / n_bins as f64;
     let scale = n_bins as f64 / (hi - lo);
     let mut total = 0u64;
+    // At very large offsets, adjacent edges can coincide. In that case
+    // only a search of the actual edges can disambiguate the rounded bin.
+    let width = (hi - lo) / n_bins as f64;
+    if !scale.is_finite() || width <= 8.0 * f64::EPSILON * lo.abs().max(hi.abs()) {
+        for &v in data {
+            if (lo..=hi).contains(&v) {
+                let idx = edges[1..].partition_point(|&edge| edge <= v);
+                bins[idx] += 1;
+                total += 1;
+            }
+        }
+        return total;
+    }
     for &v in data {
-        if !v.is_finite() || v < lo || v > hi {
+        if !(lo..=hi).contains(&v) {
             continue;
         }
-        // The scaled estimate can round across an edge, e.g. 0.29 * 100
-        // rounds below 29. Compare with the edges emitted by np.linspace
-        // before counting. The last bin includes the rightmost endpoint.
-        let mut idx = (((v - lo) * scale) as usize).min(n_bins - 1);
-        if idx > 0 && v < lo + idx as f64 * width {
-            idx -= 1;
-        } else if idx + 1 < n_bins && v >= lo + (idx + 1) as f64 * width {
-            idx += 1;
-        }
+        // The estimate can round to either side of an edge. Locate the
+        // nearest boundary, then use one exact comparison to choose its
+        // left or right bin. Clamping keeps the final bin closed.
+        let k = (((v - lo) * scale + 0.5) as usize).min(n_bins - 1);
+        let idx = k - usize::from(v < edges[k]);
         bins[idx] += 1;
         total += 1;
     }
@@ -4791,9 +4799,22 @@ fn histogram_count(data: &[f64], lo: f64, hi: f64, bins: &mut [u64]) -> u64 {
 /// and bitwise deterministic for any thread count.
 fn histogram_uniform_impl(data: &[f64], lo: f64, hi: f64, threads: usize, out: &mut [f64]) -> u64 {
     let n = data.len();
+    // Share the exact left boundaries emitted by np.linspace across
+    // workers. NumPy divides the indices first when the step underflows.
+    let width = (hi - lo) / out.len() as f64;
+    let edges: Vec<_> = (0..out.len())
+        .map(|i| {
+            if width == 0.0 {
+                lo + (i as f64 / out.len() as f64) * (hi - lo)
+            } else {
+                lo + i as f64 * width
+            }
+        })
+        .collect();
+    let edges = edges.as_slice();
     if threads <= 1 || n < threads {
         let mut bins = vec![0u64; out.len()];
-        let total = histogram_count(data, lo, hi, &mut bins);
+        let total = histogram_count(data, lo, hi, edges, &mut bins);
         for (o, c) in out.iter_mut().zip(bins) {
             *o = c as f64;
         }
@@ -4807,7 +4828,7 @@ fn histogram_uniform_impl(data: &[f64], lo: f64, hi: f64, threads: usize, out: &
                 let n_bins = out.len();
                 s.spawn(move || {
                     let mut bins = vec![0u64; n_bins];
-                    let total = histogram_count(seg, lo, hi, &mut bins);
+                    let total = histogram_count(seg, lo, hi, edges, &mut bins);
                     (bins, total)
                 })
             })

@@ -1229,7 +1229,10 @@ def test_native_m4_points_matches_index_gather():
     np.testing.assert_array_equal(selected_y, y[idx])
 
 
-@pytest.mark.parametrize("lo,hi,n", [(0, 1, 100), (-13, 7, 99), (101, 105, 37)])
+@pytest.mark.parametrize(
+    "lo,hi,n",
+    [(0, 1, 100), (-13, 7, 99), (101, 105, 37), (1e16, 1e16 + 8, 32), (0, 1e-323, 10), (-1, 1, 1)],
+)
 def test_histogram_uniform_matches_the_emitted_edges_and_neighbors(impl, lo, hi, n):
     edges = np.linspace(lo, hi, n + 1)
     for direction in [np.inf, -np.inf, None]:
