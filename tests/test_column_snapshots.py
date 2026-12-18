@@ -146,3 +146,42 @@ def test_writable_array_snapshot_keeps_coordinate_color_and_size_together():
     immutable = np.arange(3.0)
     immutable.flags.writeable = False
     assert fig.store.ingest(immutable).ingest_copies == 0
+
+
+@pytest.mark.parametrize("n", [9, 2 * columns.ZONE_CHUNK + 9])
+@pytest.mark.parametrize("write_x", [True, False])
+@pytest.mark.parametrize("write_y", [True, False])
+def test_pair_snapshots_preserve_bits_ranges_and_borrowing(n, write_x, write_y):
+    x = np.arange(n, dtype=np.float64)
+    y = np.sin(x)
+    x[:3] = [-0.0, np.inf, -np.inf]
+    y.view(np.uint64)[-1] = 0x7FF8000000000123
+    x.flags.writeable = write_x
+    y.flags.writeable = write_y
+    store = columns.ColumnStore()
+    x_col, y_col = store.ingest_pair(x, y)
+    for src, col in ((x, x_col), (y, y_col)):
+        assert col.ingest_copies == int(src.flags.writeable)
+        assert np.shares_memory(src, col.values) == (not src.flags.writeable)
+        assert store.ingest(src) is col
+        original = src.tobytes()
+        expected = columns.ZoneMaps(*columns.kernels.zone_maps(src))
+        if src.flags.writeable:
+            src[:] = 0
+            assert store.ingest(src) is not col
+        assert col.values.tobytes() == original
+        for field, values in vars(expected).items():
+            assert getattr(col.zone, field).tobytes() == values.tobytes()
+
+
+def test_unaligned_byte_view_becomes_one_aligned_owned_column():
+    data = np.ndarray(4, np.float64, buffer=bytearray(33), offset=1)
+    data[:] = [0, 1, 2, 3]
+    assert not data.flags.aligned
+    x, y = columns.ColumnStore().ingest_pair(data, np.arange(4, dtype=np.int32))
+    data[:] = 99
+    for col in (x, y):
+        assert col.values.flags.aligned
+        assert col.ingest_copies == 1
+        assert col.values.tolist() == [0, 1, 2, 3]
+        assert col.zone.max == 3

@@ -410,6 +410,10 @@ class ColumnStore:
         column = self._lookup(values, self._array_key(values)) if values.ndim == 1 else None
         return column.values if column is not None else values.copy()
 
+    @staticmethod
+    def _needs_snapshot(arr: np.ndarray, copies: int) -> bool:
+        return copies == 0 and arr.flags.writeable and not _ooc.is_memmapped(arr)
+
     def _append_canonical(
         self,
         arr: npt.NDArray[np.float64],
@@ -417,13 +421,14 @@ class ColumnStore:
         copies: int,
         key: tuple[int, int, int],
         zone: ZoneMaps | None,
+        snapshot: npt.NDArray[np.float64] | None = None,
     ) -> Column:
         source = None
-        if copies == 0 and arr.flags.writeable and not _ooc.is_memmapped(arr):
+        if snapshot is not None or self._needs_snapshot(arr, copies):
             owner = arr.base if arr.base is not None else arr
             if isinstance(owner, np.ndarray):
                 source = weakref.ref(owner)
-            arr = arr.copy()
+            arr = arr.copy() if snapshot is None else snapshot
             copies += 1
         col = Column(
             id=len(self._columns),
@@ -509,8 +514,15 @@ class ColumnStore:
         # does both columns in a single pass, and each result is cached.
         x_zone = _load_zone_cache(x_arr) if _ooc.is_memmapped(x_arr) else None
         y_zone = _load_zone_cache(y_arr) if _ooc.is_memmapped(y_arr) else None
+        x_snapshot = y_snapshot = None
         if x_zone is None or y_zone is None:
-            x_zone_raw, y_zone_raw = kernels.zone_maps_pair(x_arr, y_arr)
+            # Populate owned snapshots from the same loads as the statistics.
+            x_zone_raw, y_zone_raw, x_snapshot, y_snapshot = kernels._zone_maps_pair_snapshot(
+                x_arr,
+                y_arr,
+                copy_x=self._needs_snapshot(x_arr, x_copies),
+                copy_y=self._needs_snapshot(y_arr, y_copies),
+            )
             if x_zone is None:
                 x_zone = ZoneMaps(*x_zone_raw)
                 if _ooc.is_memmapped(x_arr):
@@ -519,8 +531,8 @@ class ColumnStore:
                 y_zone = ZoneMaps(*y_zone_raw)
                 if _ooc.is_memmapped(y_arr):
                     _store_zone_cache(y_arr, y_zone)
-        x_col = self._append_canonical(x_arr, x_kind, x_copies, x_key, x_zone)
-        y_col = self._append_canonical(y_arr, y_kind, y_copies, y_key, y_zone)
+        x_col = self._append_canonical(x_arr, x_kind, x_copies, x_key, x_zone, x_snapshot)
+        y_col = self._append_canonical(y_arr, y_kind, y_copies, y_key, y_zone, y_snapshot)
         return x_col, y_col
 
     def memory_report(self) -> dict[str, Any]:
@@ -671,8 +683,8 @@ def _canonicalize(data: Any) -> tuple[npt.NDArray[np.float64], str, int]:
             arr, copies = _astype_counted(arr, np.float64, copies)
         except (TypeError, ValueError) as e:
             raise ValueError("columns must be real numeric or datetime-like") from e
-    if not arr.flags.c_contiguous:
-        arr = np.ascontiguousarray(arr)
+    if not arr.flags.c_contiguous or not arr.flags.aligned:
+        arr = arr.copy(order="C")
         copies += 1
     return arr, kind, copies
 

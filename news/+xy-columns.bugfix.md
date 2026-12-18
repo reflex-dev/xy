@@ -1,1 +1,1 @@
-Keep chart data consistent after a caller mutates a NumPy input or replaces a mapped file. Honor masked values and missing timedeltas, normalize timezone-aware dates and align datetime bars with lines.
+Keep chart data consistent after a caller mutates a NumPy input or replaces a mapped file. Honor masked values and missing timedeltas, normalize timezone-aware dates and align datetime bars with lines. Paired columns capture writable inputs during the range scan, and unaligned views are copied into aligned storage before native use.

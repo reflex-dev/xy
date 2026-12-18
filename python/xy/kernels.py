@@ -38,6 +38,7 @@ density_log_u8 = _impl.density_log_u8
 delaunay_triangles = _impl.delaunay_triangles
 zone_maps = _impl.zone_maps
 zone_maps_pair = _impl.zone_maps_pair
+_zone_maps_pair_snapshot = _impl._zone_maps_pair_snapshot
 encode_f32 = _impl.encode_f32
 factorize_fixed = _impl.factorize_fixed
 factorize_fixed_u8 = _impl.factorize_fixed_u8

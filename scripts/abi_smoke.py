@@ -150,6 +150,8 @@ def load() -> ctypes.CDLL:
         ctypes.POINTER(CZoneMap),
         ctypes.POINTER(CZoneMap),
     ]
+    lib.xy_zone_maps_pair_snapshot.restype = ctypes.c_size_t
+    lib.xy_zone_maps_pair_snapshot.argtypes = [*lib.xy_zone_maps_pair.argtypes, F64P, F64P]
     lib.xy_min_max.restype = ctypes.c_int32
     lib.xy_min_max.argtypes = [F64P, ctypes.c_size_t, F64P, F64P]
     lib.xy_is_sorted.restype = ctypes.c_int32
@@ -1264,6 +1266,28 @@ def main() -> None:
     ok(
         pair_y_out[0].min == 0.0 and pair_y_out[0].max == 9.0 and pair_y_out[0].count == 10,
         "zone_maps_pair y statistics",
+    )
+
+    snapshot = array("d", [0.0]) * len(data)
+    wrote = lib.xy_zone_maps_pair_snapshot(
+        _ptr(data, ctypes.c_double),
+        _ptr(pair_y, ctypes.c_double),
+        len(data),
+        65536,
+        pair_x_out,
+        pair_y_out,
+        _ptr(snapshot, ctypes.c_double),
+        None,
+    )
+    ok(wrote == 1 and data.tobytes() == snapshot.tobytes(), "paired snapshot with borrowed y")
+    ok(
+        lib.xy_zone_maps_pair_snapshot(None, None, 0, 1, None, None, None, None) == 0,
+        "empty paired snapshot accepts null pointers",
+    )
+    ok(
+        lib.xy_zone_maps_pair_snapshot(None, None, 1, 1, None, None, None, None)
+        == ctypes.c_size_t(-1).value,
+        "invalid paired snapshot returns sentinel",
     )
 
     # inf must be treated as null too (§19 hardening): min/max stay finite.

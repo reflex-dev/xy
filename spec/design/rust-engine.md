@@ -2,7 +2,7 @@
 
 **Status:** design. Decides what lives in Rust vs Python and how the FFI seam
 evolves without rewrites. Grounded in the shipped engine: two-dependency
-cdylib (`src/lib.rs`, ABI v44; `png` for static export, `argminmax` for M4's
+cdylib (`src/lib.rs`, ABI v48; `png` for static export, `argminmax` for M4's
 SIMD argmin/argmax),
 ctypes binding (`_native.py`), and
 dispatch in `kernels.py`. The native core is required — `kernels.py` raises a
@@ -26,7 +26,7 @@ clear ImportError when it can't load, with no pure-Python fallback.
 
 | Concern | Today | Verdict |
 |---|---|---|
-| zone maps, encode_f32, m4, bin_2d, bin_2d_mean_color, min_max, histogram_uniform, normalize_f32, range/validity indices, polygon (lasso) selection, local_log_density | Rust (ABI v41) | correct — new equal-length x/y columns use a paired zone-map call with bit-identical per-column reductions; lasso ray casting (`xy_polygon_select`, §34) walks edges inside the point loop instead of one NumPy pass per edge, and buckets edges by y so a point tests only those spanning its row — the answer is the same crossing parity, without the per-edge full-length temporaries that made a 2048-vertex lasso cost ~370 ms over 160k candidates. Bucketing is declined below 16 vertices (the build outweighs the scans it saves) and for a non-finite polygon (slab bounds stop meaning anything); above 16 the slab count tracks the vertex count, capped at 256 and shed further so the CSR never exceeds 2²⁰ entries, which bounds both the allocation and its u32 cursors independently of what a caller passes; full-domain density first paint fuses binning with uniform or counted-u8 overlay sampling while retaining exact standalone outputs; mean-color binning (LOD doc §2) is an integer-only pipeline (checked-in sRGB⇄linear-u16 tables, alpha-weighted u64 sums) so grids are bitwise deterministic across thread counts and platforms; mesh/rectangle validity scans consume only columns not already proven finite by zone metadata |
+| zone maps, encode_f32, m4, bin_2d, bin_2d_mean_color, min_max, histogram_uniform, normalize_f32, range/validity indices, polygon (lasso) selection, local_log_density | Rust (ABI v48) | correct — new equal-length x/y columns use a paired zone-map call with bit-identical per-column reductions; lasso ray casting (`xy_polygon_select`, §34) walks edges inside the point loop instead of one NumPy pass per edge, and buckets edges by y so a point tests only those spanning its row — the answer is the same crossing parity, without the per-edge full-length temporaries that made a 2048-vertex lasso cost ~370 ms over 160k candidates. Bucketing is declined below 16 vertices (the build outweighs the scans it saves) and for a non-finite polygon (slab bounds stop meaning anything); above 16 the slab count tracks the vertex count, capped at 256 and shed further so the CSR never exceeds 2²⁰ entries, which bounds both the allocation and its u32 cursors independently of what a caller passes; full-domain density first paint fuses binning with uniform or counted-u8 overlay sampling while retaining exact standalone outputs; mean-color binning (LOD doc §2) is an integer-only pipeline (checked-in sRGB⇄linear-u16 tables, alpha-weighted u64 sums) so grids are bitwise deterministic across thread counts and platforms; mesh/rectangle validity scans consume only columns not already proven finite by zone metadata |
 | fixed-width string/bytes/bool factorization | Rust (ABI v36) | correct — compact palettes use a bounded L1-resident codebook with full-record collision checks and emit exact counts; U1 uses a direct Unicode-scalar table with endian support; ≥512k rows probe a prefix then encode disjoint chunks in parallel, merging late labels by canonical first-row order before any retry; Python sees only unique labels and retains display-label ordering policy |
 | stable animation-key encoding for homogeneous fixed-width string/bytes/bool/integer/float columns | Rust (ABI v43) | correct — one borrowed row scan emits the two caller-owned u32 identity planes and reports the first duplicate pair; f16/f32 widen exactly to the f64 token contract and non-native arrays carry an explicit endian flag; Python validates shape/length, unwraps `to_numpy` columns and homogeneous object storage so a DataFrame key column routes at all, bounds padded temporaries for skewed string/bytes sequences, assembles exact public errors, and retains the reference encoder for mixed objects, trailing-NUL Python sequences, dates, and non-finite row diagnostics. Declined *data* (status 1) falls back; an out-of-contract *layout* (status 4) raises, so the two cannot be confused into a silent slow path |
 | static display-list raster, row-banded polyline/point/segment paint, batched fill+stroke triangle meshes, affine scatter projection plus typed color/size resolution, density/heatmap colormap and sampling | Rust (ABI v36) | correct — commands borrow f32/u8 payload or canonical spans synchronously; compact stratified sampling reuses factorization counts; batched/banded output is byte-identical |
@@ -64,6 +64,22 @@ including a scatter channel sourced from that coordinate array. Non-writable
 arrays and memory maps can be borrowed. Keep their backing storage unchanged
 while the chart uses it. Copy counts appear in the memory report. Rebuild or
 append through chart APIs to publish new values.
+
+For two new, distinct coordinates, ABI v48 adds
+`xy_zone_maps_pair_snapshot`. Either output snapshot pointer may be null.
+Each non-null pointer addresses a separate caller-owned f64 destination,
+disjoint from both inputs and all other outputs. Each worker writes its own
+consecutive range. Each value feeds the snapshot and the unchanged per-chunk
+statistics in the same pass. The call returns the chunk count, or
+`usize::MAX` on error, in which case all outputs must be discarded. The
+original `xy_zone_maps_pair` symbol requests no snapshots and retains its
+signature. The Python public kernel also retains its result shape.
+
+The single pass avoids a second read of each writable source. Each snapshot
+still needs one allocation and one write per row. Unaligned f64 views and
+non-contiguous inputs become aligned, contiguous arrays before the native
+call, and that conversion counts as their copy. Never modify source buffers
+while ingestion is running.
 
 Only full read-only mappings opened by the XY f64 loader or builder use a
 persistent sidecar. The loader records the file identity and timestamps from
@@ -248,8 +264,8 @@ formats only; the SVG and PDF export paths have their own text contracts.
 - **E4 — errors are return codes, never panics across FFI.** The panic shield
   has landed: `lib.rs` defines `ffi_guard(sentinel, body)` —
   `catch_unwind(AssertUnwindSafe(body)).unwrap_or(sentinel)` — and wraps every
-  entry point that does work in it (63 call sites across 61 of the 62
-  `extern "C" fn`s; `xy_abi_version` returns a constant and needs no shield),
+  entry point that does work in it, directly or through another guarded entry
+  point (such as `xy_zone_maps_pair_snapshot` for `xy_zone_maps_pair`),
   so any panic becomes that entry point's error sentinel instead of unwinding
   across `extern "C"`. Output buffers may be partially written on that path,
   exactly like the existing invalid-argument paths. Still outstanding:

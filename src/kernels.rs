@@ -12,6 +12,7 @@
 //!   al., VLDB 2014). NaN-aware: buckets never span invalid values silently (§19).
 
 use std::collections::{BinaryHeap, HashMap};
+use std::mem::MaybeUninit;
 
 const MAX_ROW_THREADS: usize = 18;
 
@@ -779,15 +780,57 @@ fn zone_map_update(zm: &mut ZoneMap, value: f64) {
     }
 }
 
-fn zone_map_pair_one(x: &[f64], y: &[f64]) -> (ZoneMap, ZoneMap) {
-    debug_assert_eq!(x.len(), y.len());
-    let mut x_map = ZoneMap::empty();
-    let mut y_map = ZoneMap::empty();
-    for (&x_value, &y_value) in x.iter().zip(y) {
-        zone_map_update(&mut x_map, x_value);
-        zone_map_update(&mut y_map, y_value);
+type Snapshot<'a> = Option<&'a mut [MaybeUninit<f64>]>;
+
+/// Give each worker (and then each chunk) exclusive output for its rows.
+fn take_snapshot<'a>(remaining: &mut Snapshot<'a>, count: usize) -> Snapshot<'a> {
+    let (head, tail) = remaining.take()?.split_at_mut(count);
+    *remaining = Some(tail);
+    Some(head)
+}
+
+fn zone_map_pairs<'a>(
+    x: &'a [f64],
+    y: &'a [f64],
+    chunk_size: usize,
+    mut x_out: Snapshot<'a>,
+    mut y_out: Snapshot<'a>,
+) -> impl Iterator<Item = (ZoneMap, ZoneMap)> + 'a {
+    fn fold(x: impl Iterator<Item = f64>, y: impl Iterator<Item = f64>) -> (ZoneMap, ZoneMap) {
+        let mut x_map = ZoneMap::empty();
+        let mut y_map = ZoneMap::empty();
+        for (x_value, y_value) in x.zip(y) {
+            zone_map_update(&mut x_map, x_value);
+            zone_map_update(&mut y_map, y_value);
+        }
+        (x_map, y_map)
     }
-    (x_map, y_map)
+    // Select the copy policy per chunk, outside the reduction loop. The
+    // exact same value feeds each destination and its statistics.
+    x.chunks(chunk_size)
+        .zip(y.chunks(chunk_size))
+        .map(move |(x, y)| {
+            let sx = take_snapshot(&mut x_out, x.len());
+            let sy = take_snapshot(&mut y_out, y.len());
+            let x = x.iter().copied();
+            let y = y.iter().copied();
+            match (sx, sy) {
+                (None, None) => fold(x, y),
+                (Some(sx), None) => fold(snapshot_values(x, sx), y),
+                (None, Some(sy)) => fold(x, snapshot_values(y, sy)),
+                (Some(sx), Some(sy)) => fold(snapshot_values(x, sx), snapshot_values(y, sy)),
+            }
+        })
+}
+
+fn snapshot_values<'a>(
+    input: impl Iterator<Item = f64> + 'a,
+    output: &'a mut [MaybeUninit<f64>],
+) -> impl Iterator<Item = f64> + 'a {
+    input.zip(output).map(|(value, slot)| {
+        slot.write(value);
+        value
+    })
 }
 
 /// Compute two equal-length columns' independent zone maps in one scoped
@@ -799,18 +842,29 @@ pub fn zone_maps_pair(
     y: &[f64],
     chunk_size: usize,
 ) -> Option<(Vec<ZoneMap>, Vec<ZoneMap>)> {
-    if x.len() != y.len() || chunk_size == 0 {
+    zone_maps_pair_snapshot(x, y, chunk_size, None, None)
+}
+
+/// Compute paired maps and fill either or both caller-owned snapshots in
+/// row order. A successful call initializes every requested output element.
+pub fn zone_maps_pair_snapshot(
+    x: &[f64],
+    y: &[f64],
+    chunk_size: usize,
+    mut x_out: Snapshot<'_>,
+    mut y_out: Snapshot<'_>,
+) -> Option<(Vec<ZoneMap>, Vec<ZoneMap>)> {
+    if x.len() != y.len()
+        || chunk_size == 0
+        || x_out.as_ref().is_some_and(|dst| dst.len() != x.len())
+        || y_out.as_ref().is_some_and(|dst| dst.len() != y.len())
+    {
         return None;
     }
     let n_chunks = x.len().div_ceil(chunk_size);
     let threads = zone_map_threads(x.len(), chunk_size);
     if threads <= 1 || n_chunks < 2 {
-        let (x_maps, y_maps): (Vec<_>, Vec<_>) = x
-            .chunks(chunk_size)
-            .zip(y.chunks(chunk_size))
-            .map(|(x_chunk, y_chunk)| zone_map_pair_one(x_chunk, y_chunk))
-            .unzip();
-        return Some((x_maps, y_maps));
+        return Some(zone_map_pairs(x, y, chunk_size, x_out, y_out).unzip());
     }
     let per = n_chunks.div_ceil(threads);
     let parts = std::thread::scope(|scope| {
@@ -820,12 +874,10 @@ pub fn zone_maps_pair(
                 let hi = ((thread + 1) * per * chunk_size).min(x.len());
                 let x_segment = &x[lo..hi];
                 let y_segment = &y[lo..hi];
+                let sx = take_snapshot(&mut x_out, hi - lo);
+                let sy = take_snapshot(&mut y_out, hi - lo);
                 scope.spawn(move || {
-                    x_segment
-                        .chunks(chunk_size)
-                        .zip(y_segment.chunks(chunk_size))
-                        .map(|(x_chunk, y_chunk)| zone_map_pair_one(x_chunk, y_chunk))
-                        .collect::<Vec<_>>()
+                    zone_map_pairs(x_segment, y_segment, chunk_size, sx, sy).collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -6822,6 +6874,25 @@ mod tests {
         assert_eq!(y_actual, y_expected);
         assert!(zone_maps_pair(&x, &y[..n - 1], DEFAULT_CHUNK).is_none());
         assert!(zone_maps_pair(&x, &y, 0).is_none());
+    }
+
+    #[test]
+    fn zone_map_snapshots_validate_lengths_and_write_each_chunk_in_order() {
+        let x = [1.0, -0.0, f64::from_bits(0x7ff8_0000_0000_0123), -2.0, 4.0];
+        let y = [f64::INFINITY, 5.0, 0.0, f64::NEG_INFINITY, 1.0];
+        // Initialize even the test sentinels, so a missed write fails safely.
+        let mut sx = [MaybeUninit::new(9.0); 5];
+        let mut sy = [MaybeUninit::new(9.0); 5];
+        assert!(zone_maps_pair_snapshot(&x, &y, 2, Some(&mut sx[..4]), None).is_none());
+        assert!(zone_maps_pair_snapshot(&x, &y, 2, None, Some(&mut sy[..4])).is_none());
+        let maps = zone_maps_pair_snapshot(&x, &y, 2, Some(&mut sx), Some(&mut sy)).unwrap();
+        assert_eq!(maps, (zone_maps(&x, 2), zone_maps(&y, 2)));
+        for (copy, original) in [(sx, x), (sy, y)] {
+            assert_eq!(
+                copy.map(|v| unsafe { v.assume_init() }.to_bits()),
+                original.map(f64::to_bits)
+            );
+        }
     }
 
     #[test]
