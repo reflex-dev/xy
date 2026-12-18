@@ -50,6 +50,11 @@ SIGKILL to the group (falling back to the worker PID if no group exists),
 even if the worker has exited, to stop any renderer descendants. Only then
 may `join` reap the worker.
 
+The timeout tests observe the budget passed to the worker result pipe,
+the interval from the start of that wait to the stop request, and the
+reaped exit status. The interval excludes process startup and cleanup.
+The slow fixture has to terminate by SIGTERM and larger sizes must be skipped.
+
 The unreaped leader pins its PID/PGID until the final sweep finishes.
 Neither `is_alive` nor `exitcode` may be read before that sweep; an already
 reaped worker is never signalled by numeric group ID. On macOS, a group

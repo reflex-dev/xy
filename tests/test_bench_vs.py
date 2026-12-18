@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import signal
 import time
+from multiprocessing.connection import Connection
 
 import benchmarks.bench_vs as bench_vs
 
@@ -17,6 +18,35 @@ def test_run_marks_sizes_above_max_n_as_skipped(monkeypatch) -> None:
     ]
 
 
+def _observe_deadline(monkeypatch):
+    """Observe the real wait, stop request and worker exit independently of fork latency."""
+    waits = []
+    stops = []
+    poll = Connection.poll
+    stop = bench_vs._stop_process_tree
+
+    def recording_poll(receiver, timeout=0.0):
+        waits.append((timeout, time.monotonic()))
+        return poll(receiver, timeout)
+
+    def recording_stop(process):
+        requested = time.monotonic()
+        stop(process)
+        stops.append((requested, process.exitcode))
+
+    monkeypatch.setattr(Connection, "poll", recording_poll)
+    monkeypatch.setattr(bench_vs, "_stop_process_tree", recording_stop)
+
+    def check():
+        [(budget, started)] = waits
+        [(requested, exitcode)] = stops
+        assert budget == 0.02
+        assert requested - started < 0.5
+        assert exitcode == -signal.SIGTERM
+
+    return check
+
+
 def test_run_enforces_budget_as_hard_measurement_timeout(monkeypatch) -> None:
     monkeypatch.setattr(
         bench_vs,
@@ -30,15 +60,14 @@ def test_run_enforces_budget_as_hard_measurement_timeout(monkeypatch) -> None:
 
     monkeypatch.setattr(bench_vs, "_measure", slow_measure)
 
-    started = time.perf_counter()
+    check_deadline = _observe_deadline(monkeypatch)
     report = bench_vs.run([10, 100], 0.02, libraries=["slow"])
-    elapsed = time.perf_counter() - started
 
     assert [row["status"] for row in report["results"]["slow"]] == [
         "skipped(hard timeout after 0.02s budget)",
         "skipped(over budget)",
     ]
-    assert elapsed < 0.5
+    check_deadline()
 
 
 def test_hard_timeout_stops_a_worker_that_has_not_yet_made_its_group(monkeypatch) -> None:
@@ -64,23 +93,11 @@ def test_hard_timeout_stops_a_worker_that_has_not_yet_made_its_group(monkeypatch
         raise AssertionError("the hard deadline did not interrupt the measurement")
 
     monkeypatch.setattr(bench_vs, "_measure", slow_measure)
-    exitcodes = []
-    real_stop = bench_vs._stop_process_tree
-
-    def recording_stop(process):
-        real_stop(process)
-        exitcodes.append(process.exitcode)
-
-    monkeypatch.setattr(bench_vs, "_stop_process_tree", recording_stop)
-
-    started = time.perf_counter()
+    check_deadline = _observe_deadline(monkeypatch)
     report = bench_vs.run([10], 0.02, libraries=["slow"])
-    elapsed = time.perf_counter() - started
 
     assert report["results"]["slow"][0]["status"] == "skipped(hard timeout after 0.02s budget)"
-    assert elapsed < 0.5
-    # Stopped by the SIGTERM fallback, not by the later SIGKILL escalation.
-    assert exitcodes == [-signal.SIGTERM], exitcodes
+    check_deadline()
 
 
 def test_hard_timeout_includes_browser_ttfr(monkeypatch) -> None:
