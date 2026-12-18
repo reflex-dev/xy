@@ -1240,3 +1240,16 @@ def test_histogram_uniform_matches_the_emitted_edges_and_neighbors(impl, lo, hi,
         counts, reported = impl.histogram_uniform(data, lo, hi, n)
         np.testing.assert_array_equal(reported, edges)
         np.testing.assert_array_equal(counts, np.histogram(data, bins=edges)[0])
+
+
+def test_uniform_density_uses_emitted_widths(impl):
+    lo, hi = 1.7e18, 1.7e18 + 1024
+    values = lo + np.array([0, 256, 256, 1024])
+    density, edges = impl.histogram_uniform(values, lo, hi, 3, density=True)
+    np.testing.assert_allclose(density * np.diff(edges), [0.25, 0.5, 0.25])
+
+
+def test_uniform_density_rejects_coincident_edges(impl):
+    lo, hi = 1e16, 1e16 + 8
+    with pytest.raises(ValueError):
+        impl.histogram_uniform(np.array([lo, hi]), lo, hi, 32, density=True)

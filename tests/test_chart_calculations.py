@@ -144,3 +144,13 @@ def test_rejected_style_update_is_atomic():
         assert fig.mark_style["hover"]["color"] == "blue"
     fig.set_mark_style(hover={"color": "red"}, selected={"color": "#ff9731"})
     assert fig.mark_style["hover"]["color"] == "red"
+
+
+def test_cdf_with_rounded_bin_widths_matches_explicit_edges():
+    lo, hi = 1.7e18, 1.7e18 + 1024
+    data = [lo + 256] * 3
+    edges = np.linspace(lo, hi, 4)
+    for bins in (3, edges):
+        layer = xy.histogram(data, bins=bins, range=(lo, hi), density=True, cumulative=True)
+        trace = xy.chart(layer).figure().traces[0]
+        np.testing.assert_array_equal(trace.y1.values, [0, 1, 1])
