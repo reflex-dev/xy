@@ -482,8 +482,11 @@ benchmark tracks this as part of the core 2D payload budget.
 
 - Fixed-width histograms compare the estimated bin with its actual adjacent
   edges. Bins include their left edge. Only the last includes its right edge.
-  A density requires at least one finite value inside the range. Counts for
-  an empty range are zero.
+  A density requires at least one finite value inside the range and positive
+  finite emitted widths. Each bin's probability mass is divided by its actual
+  width, including when rounding makes neighboring widths unequal. Integrating
+  the density over those edges gives a cumulative probability ending at one.
+  Counts for an empty range are zero.
 - Horizontal box and violin marks resolve and commit group categories on
   the y axis. Vertical marks use x. Violin smoothing returns one band per
   requested bin even at the minimum of four bins.

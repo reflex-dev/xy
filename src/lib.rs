@@ -2483,10 +2483,22 @@ pub unsafe extern "C" fn xy_histogram_uniform(
         None => return usize::MAX,
     };
     if density != 0 && total > 0 {
-        let bin_w = (hi - lo) / n_bins as f64;
-        let denom = total as f64 * bin_w;
-        for c in out.iter_mut() {
-            *c /= denom;
+        // Rounded widths can differ substantially at large offsets. The
+        // density must integrate to one over the same bins used to count.
+        let right_edges = kernels::histogram_left_edges(lo, hi, n_bins)
+            .skip(1)
+            .chain(std::iter::once(hi));
+        let mut left = lo;
+        for (count, right) in out.iter_mut().zip(right_edges) {
+            let width = right - left;
+            if !width.is_finite() || width <= 0.0 {
+                return usize::MAX;
+            }
+            *count = (*count / total as f64) / width;
+            if !count.is_finite() {
+                return usize::MAX;
+            }
+            left = right;
         }
     }
     total as usize

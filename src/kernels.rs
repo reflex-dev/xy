@@ -4794,23 +4794,25 @@ fn histogram_count(data: &[f64], lo: f64, hi: f64, edges: &[f64], bins: &mut [u6
     total
 }
 
+/// The left boundaries emitted by np.linspace. NumPy divides the indices
+/// first when the nominal step underflows.
+pub(crate) fn histogram_left_edges(lo: f64, hi: f64, n: usize) -> impl Iterator<Item = f64> {
+    let width = (hi - lo) / n as f64;
+    (0..n).map(move |i| {
+        if width == 0.0 {
+            lo + (i as f64 / n as f64) * (hi - lo)
+        } else {
+            lo + i as f64 * width
+        }
+    })
+}
+
 /// Exact u64 counts merged then converted to f64 once — identical to the old
 /// sequential `f64 += 1.0` (integers are exact in f64 far past any real N)
 /// and bitwise deterministic for any thread count.
 fn histogram_uniform_impl(data: &[f64], lo: f64, hi: f64, threads: usize, out: &mut [f64]) -> u64 {
     let n = data.len();
-    // Share the exact left boundaries emitted by np.linspace across
-    // workers. NumPy divides the indices first when the step underflows.
-    let width = (hi - lo) / out.len() as f64;
-    let edges: Vec<_> = (0..out.len())
-        .map(|i| {
-            if width == 0.0 {
-                lo + (i as f64 / out.len() as f64) * (hi - lo)
-            } else {
-                lo + i as f64 * width
-            }
-        })
-        .collect();
+    let edges: Vec<_> = histogram_left_edges(lo, hi, out.len()).collect();
     let edges = edges.as_slice();
     if threads <= 1 || n < threads {
         let mut bins = vec![0u64; out.len()];
