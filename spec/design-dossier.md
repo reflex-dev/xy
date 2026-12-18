@@ -1052,6 +1052,10 @@ Rules that make the mode targets in §2 real:
    `resident_array_bytes` is built from the capacity total — equal to `canonical_bytes`
    for any figure that never appended. Continuous channels already reported their own
    growth buffers this way; columns now match.
+   Measuring the first-paint payload isolates its row mappings from the live
+   view. A newly resolved full-column color cache stays with the canonical
+   trace and contributes its owned bytes to `bin_color_bytes`. Inspection
+   preserves the current overview and active drill picks.
 5. **Canonical may be out-of-core (native `mmap`).** The "mmap (native)" cell in the
    table above is realized: a canonical column may be backed by a disk `np.memmap`
    instead of RAM. Because a memmap is a transparent `ndarray` — same dedup key, same
