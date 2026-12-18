@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import xy
 from xy import kernels
 from xy._figure import SCATTER_DENSITY_THRESHOLD, Figure
 from xy.columns import ZONE_CHUNK, ColumnStore
@@ -420,3 +421,120 @@ def test_memory_report_itemizes_pyramid_bytes():
     assert fig.memory_report()["pyramid_bytes"] == 0  # not built yet
     assert _ensure_pyramid(fig.traces[0]) is not None
     assert fig.memory_report()["pyramid_bytes"] == _pyramid_resident_bytes()
+
+
+@pytest.mark.parametrize("kind", ["scatter", "line"])
+def test_append_separates_aliased_axes_after_validation(kind):
+    x = np.arange(3.0)
+    fig = getattr(Figure(), kind)(x, x)
+    trace = fig.traces[0]
+    assert trace.x is trace.y
+    fig.build_payload()
+    with pytest.raises(ValueError, match="equal length"):
+        fig.append(0, [3.0], [])
+    assert len(fig.store) == 1
+    _msg(fig, 0, [3.0], [42.0])
+    _msg(fig, 0, [4.0], [43.0])
+    assert len(fig.store) == 2
+    assert trace.x is not trace.y
+    np.testing.assert_array_equal(x, np.arange(3.0))
+    np.testing.assert_array_equal(trace.x.values, [0, 1, 2, 3, 4])
+    np.testing.assert_array_equal(trace.y.values, [0, 1, 2, 42, 43])
+    assert trace.x.max == 4 and trace.y.max == 43
+
+
+@pytest.mark.parametrize("kind", ["scatter", "line"])
+@pytest.mark.parametrize("date_axis", ["x", "y"])
+def test_append_preserves_time_kind(kind, date_axis):
+    dates = np.arange("2025-01-01", "2025-01-05", dtype="datetime64[D]")
+    numbers = np.arange(4.0)
+    x, y = (dates, numbers) if date_axis == "x" else (numbers, dates)
+    fig = getattr(Figure(), kind)(x[:3], y[:3])
+    _msg(fig, 0, x[3:], y[3:])
+    trace = fig.traces[0]
+    assert len(trace.x) == len(trace.y) == 4
+    column = getattr(trace, date_axis)
+    assert column.kind == "time_ms"
+    assert column.values[-1] - column.values[-2] == 86_400_000
+
+
+def test_append_respects_authored_domain():
+    fig = Figure().scatter([0, 1], [1, 2], color=[0.0, 1.0], color_domain=(0.0, 1.0))
+    _msg(fig, 0, [2], [4], color=[42.0])
+    assert fig.traces[0].color_ch.domain == (0.0, 1.0)
+    assert fig.pick(0, 2)["color_value"] == 42.0
+
+
+def test_append_key_fallback_precedes_filtering():
+    import xy
+
+    chart = xy.scatter_chart(
+        xy.scatter([0, 1], [1, np.nan], key=["a", "b"]), xy.animation(match="key")
+    )
+    chart.append(0, [2], [4])
+    entry = chart.figure().build_payload()[0]["traces"][0]
+    assert entry["animation_fallback"] == "index:key-count-mismatch"
+    assert "keys" not in entry
+    assert chart.pick(0, 1)["y"] == 4
+
+
+@pytest.mark.parametrize("kind", ["line", "area", "error_band"])
+def test_sort_keeps_time_units(kind):
+    dates = np.arange("2025-01-01", "2025-01-04", dtype="datetime64[D]")
+    order = [2, 0, 1]
+    y = np.array(order, dtype=float)
+    extra = [y + 1] if kind == "error_band" else []
+    chart = xy.chart(getattr(xy, kind)(dates[order], y, *extra))
+    assert chart.figure().build_payload()[0]["x_axis"]["kind"] == "time"
+    assert chart.pick(0, 0)["x_kind"] == "time_ms"
+
+
+def test_line_inserts_tail_before_missing_rows_across_zone_boundary():
+    n = ZONE_CHUNK + 1
+    x = np.arange(n, dtype=float)
+    x[-2:] = np.nan
+    chart = xy.chart(xy.line(x, np.arange(n, dtype=float), key=[str(i) for i in range(n)]))
+    for i in range(n, n + 2):
+        chart.append(0, [i], [i * 3])
+    fig = chart.figure()
+    trace = fig.traces[0]
+    assert trace.row_keys[-4:] == [None, None, str(n - 2), str(n - 1)]
+    np.testing.assert_array_equal(trace.x.values[-4:], [n, n + 1, np.nan, np.nan])
+    np.testing.assert_array_equal(trace.y.values[-4:], [3 * n, 3 * (n + 1), n - 2, n - 1])
+    assert trace.y.max == 3 * (n + 1)
+    assert trace.x.max == n + 1
+
+
+def test_colorbar_tracks_its_own_channel_without_rewriting_history():
+    chart = xy.chart(
+        xy.scatter([0, 1], [1, 2], color=[1, 2]),
+        xy.scatter([0, 1], [4, 5], color=[1, 2]),
+        xy.colorbar(),
+    )
+    fig = chart.figure()
+    original = fig.build_payload()[0]
+    chart.append(0, [2], [4], color=[50])
+    assert fig.build_payload()[0]["colorbar"]["domain"] == [1, 2]
+    chart.append(1, [2], [4], color=[100])
+    assert fig.build_payload()[0]["colorbar"]["domain"] == [1, 100]
+    assert original["colorbar"]["domain"] == [1, 2]
+
+
+@pytest.mark.parametrize("value", [-1, 1.25, 2, np.inf, np.nan])
+def test_unknown_category_position_rejected_before_append(value):
+    chart = xy.chart(xy.scatter(["red", "blue"], [1, 2]))
+    with pytest.raises(ValueError, match="category position"):
+        chart.append(0, [value], [3])
+    assert chart.figure().traces[0].n_points == 2
+    chart.append(0, [1], [3])
+    assert chart.figure().traces[0].n_points == 3
+
+
+def test_channel_report_includes_direct_rgba_and_style_arrays():
+    n = 128
+    chart = xy.chart(
+        xy.scatter(np.arange(n), np.arange(n), color=np.ones((n, 4)), opacity=np.ones(n))
+    )
+    trace = chart.figure().traces[0]
+    expected = trace.color_ch.rgba.nbytes + trace.style_channels["opacity"].values.nbytes
+    assert chart.memory_report()["channel_bytes"] == expected

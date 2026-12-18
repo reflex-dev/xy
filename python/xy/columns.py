@@ -281,6 +281,10 @@ class Column:
         arr, kind, _copies = _canonicalize(data)
         if kind != self.kind:
             raise ValueError(f"appended values are {kind!r}, column is {self.kind!r}")
+        self._append_canonical(arr)
+
+    def _append_canonical(self, arr: npt.NDArray[np.float64], *, before: int | None = None) -> None:
+        """Append a tail after its original kind and shape have been validated."""
         if len(arr) == 0:
             return
         n_old = len(self.values)
@@ -292,12 +296,17 @@ class Column:
             new_buf[:n_old] = self.values
             self._grow = new_buf
             self.ingest_copies += 1  # the migration is the O(N) event
-        self._grow[n_old:n_new] = arr
+        # Missing line coordinates sort last. Insert new finite rows just
+        # before that suffix, using the same position on both axes.
+        start = n_old if before is None else before
+        if start < n_old:
+            self._grow[start + len(arr) : n_new] = self._grow[start:n_old]
+        self._grow[start : start + len(arr)] = arr
         self.values = self._grow[:n_new]
         # Recompute only the tail: the last (possibly partial) old chunk plus
         # everything new. Slicing at a chunk boundary keeps alignment with a
         # full recompute, so autorange/pruning consumers see identical maps.
-        k = n_old // ZONE_CHUNK
+        k = start // ZONE_CHUNK
         tail = ZoneMaps(*kernels.zone_maps(self.values[k * ZONE_CHUNK :]))
         z = self.zone
         self._zone = ZoneMaps(
@@ -403,6 +412,10 @@ class ColumnStore:
             defer_zone_maps=defer_zone_maps,
         )
 
+    def reordered(self, column: Column, order: np.ndarray) -> Column:
+        """Permute canonical values without re-inferring the original dtype."""
+        return self._ingest_canonical(column.values[order], column.kind, 1, defer_zone_maps=False)
+
     def ingest_pair(self, x: Any, y: Any) -> tuple[Column, Column]:
         """Ingest equal-length x/y columns with one paired statistics call.
 
@@ -455,6 +468,24 @@ class ColumnStore:
         x_col = self._append_canonical(x_arr, x_kind, x_copies, x_key, x_zone)
         y_col = self._append_canonical(y_arr, y_kind, y_copies, y_key, y_zone)
         return x_col, y_col
+
+    def _fork_for_append(self, column: Column) -> Column:
+        """Give a second axis its own growth buffer on its first append.
+
+        The new column borrows the old prefix and zone maps until the imminent
+        tail write allocates private storage. Keep the encoding origin so the
+        client can still reuse the previously uploaded prefix.
+        """
+        fork = Column(
+            id=len(self._columns),
+            values=column.values,
+            kind=column.kind,
+            _zone=column.zone,
+            ingest_copies=column.ingest_copies,
+        )
+        fork._ship_offset = column._ship_offset
+        self._columns.append(fork)
+        return fork
 
     def memory_report(self) -> dict[str, Any]:
         """Canonical bytes per column — if a number isn't in the report, it

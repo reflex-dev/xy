@@ -359,7 +359,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
     return _with_row_identity(t, idx, out)
 
 
-def _pad_row_metadata(t: "Trace", rows: int) -> None:
+def _pad_row_metadata(t: "Trace", rows: int, before: int) -> None:
     """Keep per-row identity/text aligned with appended rows (§11).
 
     `append` carries no links, names, keys or text for its new rows, so they
@@ -371,10 +371,10 @@ def _pad_row_metadata(t: "Trace", rows: int) -> None:
     pad: list[Any] = [None] * rows
     for values in (t.row_keys, t.hrefs, t.aria_labels):
         if values is not None:
-            values.extend(pad)
+            values[before:before] = pad
     for table in (t.row_text, t.event_fields):
         for values in (table or {}).values():
-            values.extend(pad)
+            values[before:before] = pad
 
 
 def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:
@@ -1433,6 +1433,13 @@ def append_data(
     if len(ax) == 0:
         raise ValueError("append needs at least one row")
 
+    for axis, tail in ((t.x_axis, ax), (t.y_axis, ay)):
+        labels = fig._axis_categories.get(axis)
+        if labels is not None and not np.all(
+            (tail >= 0) & (tail < len(labels)) & (tail == np.floor(tail))
+        ):
+            raise ValueError(f"append needs an existing integer category position on {axis}")
+    before = len(t.x)
     if t.kind == "line":
         if not bool(np.all(np.isfinite(ax))):
             raise ValueError("line append requires finite x values")
@@ -1444,6 +1451,9 @@ def append_data(
                 f"line append must continue the series: new x starts at {ax[0]!r}, "
                 f"before the current last x {prev!r} (lines are sorted once at ingest)"
             )
+
+        if before and not np.isfinite(t.x.values[-1]) and fig.coords != "polar":
+            before = int(np.searchsorted(t.x.values, np.inf))
 
     def _channel_tail(ch: Any, values: Any, name: str) -> Optional[np.ndarray]:
         has = ch is not None and ch.mode not in {"constant", "match_fill"}
@@ -1555,13 +1565,20 @@ def append_data(
                 )
 
     # -- validation done; mutate ------------------------------------------------
-    t.x.append(ax)
-    t.y.append(ay)
+    if t.x is t.y:
+        t.y = fig.store._fork_for_append(t.x)
+    # The tails are already f64. Re-inferring kind here would mistake
+    # canonical epoch milliseconds for a caller-provided numeric column.
+    t.x._append_canonical(ax, before=before)
+    t.y._append_canonical(ay, before=before)
     if color_tail is not None:
         if t.color_ch.mode == "direct_rgba":
             t.color_ch.rgba = np.concatenate((t.color_ch.rgba, color_tail), axis=0)
         else:
             channels.append_continuous(t.color_ch, color_tail, "color")
+            if fig._colorbar_trace == t.id and fig.colorbar_options is not None:
+                # Prior payloads retain their original guide.
+                fig.colorbar_options = {**fig.colorbar_options, "domain": list(t.color_ch.domain)}
     if size_tail is not None:
         channels.append_continuous(t.size_ch, size_tail, "size")
     if stroke_tail is not None:
@@ -1570,7 +1587,7 @@ def append_data(
         if tail is not None:
             channel = t.style_channels[name]
             channel.values = np.concatenate((channel.values, tail), axis=0)
-    _pad_row_metadata(t, len(ax))
+    _pad_row_metadata(t, len(ax), before)
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:

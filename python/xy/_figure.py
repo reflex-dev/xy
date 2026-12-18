@@ -168,6 +168,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         # pyplot sets an explicit Matplotlib-style spine list.
         self.frame_sides: Optional[list[str]] = None
         self.colorbar_options: Optional[dict[str, Any]] = None
+        self._colorbar_trace: Optional[int] = None
         # Declarative export defaults (xy.export_config): governs the client
         # modebar's format menu + filename and the Python export defaults.
         self.export_options: Optional[dict[str, Any]] = None
@@ -2439,14 +2440,22 @@ class Figure(AnnotationsMixin, PayloadMixin):
         store_arrays = [column.values for column in self.store.columns]
         seen_channels: set[tuple[int, int]] = set()
         for trace in self.traces:
-            for channel in (trace.color_ch, trace.size_ch):
+            for channel in (
+                trace.color_ch,
+                trace.size_ch,
+                trace.stroke_ch,
+                trace.color2_ch,
+                *trace.style_channels.values(),
+            ):
                 if channel is None:
                     continue
-                values = (
-                    getattr(channel, "codes", None)
-                    if channel.mode == "categorical"
-                    else channel.values
-                )
+                mode = getattr(channel, "mode", None)
+                if mode == "categorical":
+                    values = getattr(channel, "codes", None)
+                elif mode == "direct_rgba":
+                    values = getattr(channel, "rgba", None)
+                else:
+                    values = channel.values
                 if values is None:
                     continue
                 capacity = getattr(channel, "_buffer", None)

@@ -1749,8 +1749,8 @@ def line(
             # and violate M4's sorted precondition.
             # argsort places NaNs last, where the m4 window excludes them.
             order = np.argsort(xc.values, kind="stable")
-            xc = self.store.ingest(xc.values[order])
-            yc = self.store.ingest(yc.values[order])
+            xc = self.store.reordered(xc, order)
+            yc = self.store.reordered(yc, order)
         style: dict[str, Any] = {"color": color, "width": width, "opacity": opacity}
         style.update(styles._opacity_channels(css))
         style.update(_stroke_geometry(css))
@@ -1832,9 +1832,9 @@ def area(
             raise ValueError(f"area base must have length {len(xc)}, got {len(bc)}")
         if self.coords != "polar" and not kernels.is_sorted(xc.values):
             order = np.argsort(xc.values, kind="stable")
-            xc = self.store.ingest(xc.values[order])
-            yc = self.store.ingest(yc.values[order])
-            bc = self.store.ingest(bc.values[order])
+            xc = self.store.reordered(xc, order)
+            yc = self.store.reordered(yc, order)
+            bc = self.store.reordered(bc, order)
         style: dict[str, Any] = {
             "color": color,
             "opacity": opacity,
@@ -1909,9 +1909,9 @@ def error_band(
             raise ValueError(f"error_band upper must have length {len(xc)}, got {len(uc)}")
         if self.coords != "polar" and not kernels.is_sorted(xc.values):
             order = np.argsort(xc.values, kind="stable")
-            xc = self.store.ingest(xc.values[order])
-            lc = self.store.ingest(lc.values[order])
-            uc = self.store.ingest(uc.values[order])
+            xc = self.store.reordered(xc, order)
+            lc = self.store.reordered(lc, order)
+            uc = self.store.reordered(uc, order)
         style: dict[str, Any] = {
             "color": color,
             "opacity": opacity,
