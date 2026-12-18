@@ -583,6 +583,7 @@ Default linear labels use the tick step to choose decimal precision. Explicit
 tick positions also retain a fractional origin. Pyplot sends numeric labels
 for generated linear ticks alongside their original coordinates so that
 rounding errors in locator arithmetic do not become visible decimal tails.
+Category axes retain one named location per category when minor ticks are enabled.
 Fixed positions, explicit formatters, dates and angular axes keep their own
 formatting rules. Deep zoom can require more
 than eight decimal places, and scientific labels widen to distinguish nearby

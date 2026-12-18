@@ -281,3 +281,38 @@ def test_positioned_locators_keep_fractional_origin(kind):
         assert _labels(ax._build_chart(640, 300)) == ["0.125", "1.125", "2.125"]
     finally:
         plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("mark", "key"), [("bar", "x"), ("barh", "y"), ("plot", "x"), ("scatter", "x")]
+)
+def test_minor_locator_keeps_each_category_once(mark, key):
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        names = ["Apples", "Oranges", "Berries"]
+        getattr(ax, mark)(names, [2, 3, 1])
+        ax.minorticks_on()
+        chart = ax._build_chart(500, 290)
+        labels = [n.text for n in ET.fromstring(chart.to_svg()).findall(".//{*}text")]
+        assert all(labels.count(name) == 1 for name in names)
+        axis = chart.figure().build_payload()[0]["axes"][key]
+        assert axis["tick_values"] == [0.0, 1.0, 2.0]
+        assert axis["categories"] == names
+        assert not axis.get("tick_labels")
+    finally:
+        plt.close(fig)
+
+
+def test_minor_locator_preserves_custom_category_labels():
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.bar(["Apples", "Oranges"], [2, 3])
+        ax.set_xticks([0, 1], labels=["A", "O"])
+        ax.minorticks_on()
+        assert _labels(ax._build_chart(500, 290)) == ["A", "O"]
+    finally:
+        plt.close(fig)
