@@ -181,7 +181,11 @@ def test_hexbin_and_contour_colorbars_use_compiled_domains() -> None:
     )
     contour_spec, _ = contour_chart.figure().build_payload()
 
+    assert len(contour_spec["colorbar"]["band_colors"]) == 3
     assert contour_spec["colorbar"] == {
+        "band_colors": contour_spec["colorbar"]["band_colors"],
+        "boundaries": [-1.5, -0.5, 0.5, 1.5],
+        "spacing": "proportional",
         "domain": [-1.5, 1.5],
         "colormap": "spectral",
         "label": "elevation",

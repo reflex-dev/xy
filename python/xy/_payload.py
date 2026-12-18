@@ -479,7 +479,20 @@ class PayloadMixin(_Host):
         emitter = getattr(self, f"_emit_{t.kind}", None)
         if emitter is None:
             raise ValueError(f"no payload emitter for trace kind {t.kind!r}")
-        return emitter(t, pw, xr, yr, px_width)
+        entry = emitter(t, pw, xr, yr, px_width)
+        if t.name and t.kind == "scatter" and t.color_ch is not None:
+            # A density representation may omit the point channel entirely.
+            # Record a representative swatch without changing the mark paint.
+            channel = t.color_ch
+            if channel.mode == "constant" and channel.constant:
+                entry["legend_color"] = channel.constant
+            elif channel.mode == "direct_rgba" and channel.rgba is not None and len(channel.rgba):
+                rgb = np.rint(np.clip(channel.rgba[0, :3], 0, 1) * 255).astype(np.uint8)
+                entry["legend_color"] = "#" + rgb.tobytes().hex()
+            elif channel.mode == "continuous":
+                rgb = channels.colormap_lut_rgba8(channel.colormap)[128, :3]
+                entry["legend_color"] = "#" + rgb.tobytes().hex()
+        return entry
 
     def _base_entry(
         self, t: Trace, pw: "_PayloadWriter", xv: np.ndarray, yv: np.ndarray, tier: str, style: dict

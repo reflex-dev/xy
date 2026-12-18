@@ -6861,6 +6861,8 @@ def legend_items(traces: list[dict], palette: Sequence[str] = DEFAULT_PALETTE) -
                     {"name": str(category), "kind": trace.get("kind"), "style": item_style}
                 )
         elif trace.get("name"):
+            if trace.get("legend_color"):
+                style["color"] = trace["legend_color"]
             item = dict(trace)
             item["style"] = style
             items.append(item)
