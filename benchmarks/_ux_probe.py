@@ -39,6 +39,8 @@ The probe writes progress to `document.title`:
 from __future__ import annotations
 
 import json
+import urllib.parse
+import urllib.request
 from typing import Any
 
 STABLE_FRAMES = 10
@@ -57,6 +59,27 @@ ZOOM_PROOF_FRACTION = 0.5
 SENTINEL_MIN_LIT = 1
 SENTINEL_WINDOW_CSS = 5
 PIXEL_NOISE = 24
+
+
+def check_xy_count(row: dict[str, Any], port: int) -> None:
+    """Compare client-resident point coordinates to the host's original rows."""
+    if row.get("status") != "ok":
+        return
+    try:
+        query = urllib.parse.urlencode(row["final_domain"])
+        url = f"http://127.0.0.1:{port}/oracle?{query}"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            expected = int(json.load(response)["count"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        row.update(status="oracle_failed", detail=str(exc))
+        return
+    row["oracle_count"] = expected
+    if row.get("final_visible") == expected:
+        row["count_status"] = "pass"
+    elif "final_visible" in row and row["final_visible"] is None and row["mode"] == "density":
+        row["count_status"] = "aggregate_only"
+    else:
+        row.update(status="count_mismatch", count_status="fail")
 
 
 def engine_js(meta: dict[str, Any]) -> str:
@@ -109,20 +132,23 @@ def engine_js(meta: dict[str, Any]) -> str:
     const A = window.__arm;
 
     // ------------------------------------------------------------- pixels
-    function snapshot() {
-      // Hash every surface and keep the raw planes for sentinel sampling.
+    function snapshot(last) {
+      // Each adapter supplies a fresh readback. Compare every RGBA byte,
+      // including alpha-only changes and changes to the surface layout.
       const surfaces = A.readbacks();
-      let hash = 5381 >>> 0;
-      let lit = 0;
-      for (const s of surfaces) {
-        const d = s.data;
-        for (let i = 0; i < d.length; i += 4) {
-          const v = (d[i] << 16) ^ (d[i + 1] << 8) ^ d[i + 2];
-          if (v || d[i + 3]) lit++;
-          hash = (((hash * 33) >>> 0) ^ v) >>> 0;
+      let same = last !== null && last.surfaces.length === surfaces.length;
+      let lit = false;
+      for (let index = 0; index < surfaces.length; index++) {
+        const s = surfaces[index];
+        const prev = last?.surfaces[index];
+        if (s.w !== prev?.w || s.h !== prev?.h || s.data.length !== prev?.data.length)
+          same = false;
+        for (let i = 0; i < s.data.length && (same || !lit); i++) {
+          if (s.data[i]) lit = true;
+          if (same && s.data[i] !== prev.data[i]) same = false;
         }
       }
-      return { surfaces, hash, lit };
+      return { surfaces, same, lit };
     }
 
     function samplePx(s, px, py, out) {
@@ -137,20 +163,16 @@ def engine_js(meta: dict[str, Any]) -> str:
       out.push([s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]]);
     }
 
-    function background(surfaces) {
-      // Reference background: the *modal* corner pixel across surfaces.  The
-      // top-left corner alone is not safe -- a title, axis label or toolbar
-      // can occupy it, and every sentinel would then be compared against the
-      // wrong reference, silently weakening the correctness gate.
+    function background(s) {
+      // Each layer has its own background. A transparent overlay and an
+      // opaque canvas can both be blank at the same projected point.
       const counts = new Map();
-      for (const s of surfaces) {
-        for (const [fx, fy] of [[2, 2], [s.w - 3, 2], [2, s.h - 3], [s.w - 3, s.h - 3]]) {
-          const i = (fy * s.w + fx) * 4;
-          const px = [s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]];
-          const key = px.join(",");
-          const seen = counts.get(key);
-          counts.set(key, seen ? {px: seen.px, n: seen.n + 1} : {px: px, n: 1});
-        }
+      for (const [fx, fy] of [[2, 2], [s.w - 3, 2], [2, s.h - 3], [s.w - 3, s.h - 3]]) {
+        const i = (fy * s.w + fx) * 4;
+        const px = [s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]];
+        const key = px.join(",");
+        const seen = counts.get(key);
+        counts.set(key, seen ? {px: seen.px, n: seen.n + 1} : {px: px, n: 1});
       }
       let best = null;
       for (const entry of counts.values()) {
@@ -161,7 +183,7 @@ def engine_js(meta: dict[str, Any]) -> str:
 
     function sentinelsLit(snap) {
       // Every sentinel whose projection lands on a surface must be drawn.
-      const bg = background(snap.surfaces);
+      const backgrounds = snap.surfaces.map(background);
       const R = Math.max(2, M.sentinel_window_css | 0);
       let visible = 0;
       let litCount = 0;
@@ -171,7 +193,8 @@ def engine_js(meta: dict[str, Any]) -> str:
         if (!p) { each.push("off"); continue; }
         let inAny = false;
         let hits = 0;
-        for (const s of snap.surfaces) {
+        for (const [index, s] of snap.surfaces.entries()) {
+          const bg = backgrounds[index];
           if (p.px < -R || p.py < -R) continue;
           if (p.px >= (s.cssW || s.w) + R || p.py >= (s.cssH || s.h) + R) continue;
           inAny = true;
@@ -179,6 +202,7 @@ def engine_js(meta: dict[str, Any]) -> str:
           for (let dx = -R; dx <= R; dx++)
             for (let dy = -R; dy <= R; dy++) samplePx(s, p.px + dx, p.py + dy, out);
           for (const q of out) {
+            if (!q[3]) continue;
             const diff =
               Math.abs(q[0] - bg[0]) + Math.abs(q[1] - bg[1]) +
               Math.abs(q[2] - bg[2]) + Math.abs(q[3] - bg[3]);
@@ -194,7 +218,7 @@ def engine_js(meta: dict[str, Any]) -> str:
       return {
         visible,
         lit: litCount,
-        allLit: visible > 0 && litCount === visible,
+        allLit: visible > 0 && litCount === M.sentinels.length,
         each,
         targetLit: each[0] === "lit",
       };
@@ -213,14 +237,17 @@ def engine_js(meta: dict[str, Any]) -> str:
       let firstCorrect = null;
       let everCorrect = false;
       while (performance.now() - start < deadlineMs) {
-        const snap = snapshot();
+        const snap = snapshot(last);
         const now = performance.now();
-        if (firstFrame === null && snap.lit > 0) firstFrame = now;
+        if (firstFrame === null && snap.lit) firstFrame = now;
         const correct = checkFn(snap);
         if (correct) everCorrect = true;
         if (correct && firstCorrect === null) firstCorrect = now;
-        if (last !== null && snap.hash === last.hash && correct) {
-          if (stableCount === 0) stableStart = now;
+        if (correct) {
+          if (!snap.same || !stableCount) {
+            stableStart = now;
+            stableCount = 0;
+          }
           stableCount++;
           if (stableCount >= M.stable_frames)
             return {
@@ -249,7 +276,7 @@ def engine_js(meta: dict[str, Any]) -> str:
     stage("load");
     const homeCheck = (snap) => {
       const d = A.domain();
-      if (!d || !isFinite(d.x0) || !isFinite(d.x1)) return false;
+      if (!d || ![d.x0, d.x1, d.y0, d.y1].every(Number.isFinite)) return false;
       return sentinelsLit(snap).allLit;
     };
     const load = await waitCorrectStable(homeCheck, M.load_deadline_ms, "render");
@@ -344,6 +371,11 @@ def engine_js(meta: dict[str, Any]) -> str:
     result.final_span_fraction =
       Math.round(((fin.x1 - fin.x0) / homeSpan) * 1e4) / 1e4;
 
+    // Exact-window validation is outside the timed gesture and settle.
+    if (A.visibleCount) {
+      result.final_domain = fin;
+      result.final_visible = A.visibleCount(fin);
+    }
     document.title = "UX_BENCH " + JSON.stringify(result);
   } catch (e) {
     fail("exception", { e: String((e && e.stack) || e).slice(0, 400) });

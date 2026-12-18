@@ -15,7 +15,7 @@ uv pip install -p .venv/bin/python \
 uv pip install -p .venv/bin/python \
   --constraint benchmarks/requirements-ci.lock \
   matplotlib seaborn plotly kaleido bokeh altair datashader hvplot \
-  plotly-resampler psutil
+  plotly-resampler psutil websocket-client tornado
 npm ci
 npx playwright install chromium
 CHROME=$(node -e "console.log(require('playwright').chromium.executablePath())")
@@ -114,7 +114,8 @@ Rules this suite holds itself to:
   never assumed.
 - **Aggregation is proven, not claimed.** Density arms carry a count oracle:
   datashader must sum to exactly N, and xy must report all N rows visible with
-  its quantized grid preserving occupancy and maximum. The oracle used is in
+  every raw cell matching an independent NumPy histogram. The check includes
+  upper edges and verifies the quantized texture against those counts. The oracle used is in
   every row's `oracle` field.
 - **The clock stops when every point is on screen.** `ttfr_ms` is Python build
   plus `visible_complete_ms`: the last canvas change before the full drawing
@@ -168,6 +169,12 @@ python benchmarks/bench_ux.py \
   --sizes 100000 --arms xy,xy-exact,plotly,matplotlib,datashader \
   --chrome "$CHROME" --out ux-100k.json
 ```
+
+The UX driver imports `websocket` from the pinned `websocket-client` package.
+Install it with the setup command above. To run the complete ladder use
+`bash benchmarks/run_ux_suite.sh ux-results`. The runner writes one log and
+JSON report per size, continues past errors and returns nonzero on command
+failures, incomplete or stale reports, or any row without an `ok` status.
 
 ### Every run records video
 
@@ -223,8 +230,9 @@ python benchmarks/make_ux_grid.py <out-stem>-video --out grid.mp4
 - **The clock stops only on a frame that is correct AND stable.** Correct =
   the scripted target domain plus **sentinel points** — rows planted at known
   coordinates during data generation — verified lit at their projected screen
-  positions. Stable = the full readback surface byte-identical for 10
-  consecutive frames. Stability alone would pass a stale raster while a
+  positions. The home view requires all sentinels. After zoom, only the
+  targeted sentinel must remain visible. Stability requires identical RGBA
+  bytes on every surface for 10 consecutive correct frames. Stability alone would pass a stale raster while a
   server is still computing; correctness alone would pass a frame still being
   painted. Failures separate the two: `render_incorrect` / `render_unstable`.
 - **Inputs replay on a fixed wall-clock schedule** (42 inputs at 33 ms), never
@@ -236,6 +244,12 @@ python benchmarks/make_ux_grid.py <out-stem>-video --out grid.mp4
   `zoom_to_final_ms` is the single end-to-end span, measured directly rather
   than summed: a p95 is one frame, not a duration, and adding it to settle
   would double-count the last gesture frame.
+- **XY preparation and count checks.** `python_build_ms` covers `figure_ms`
+  and `payload_ms` before navigation, excluding data generation. After settle
+  the client counts direct or exact drill points in `final_domain`. The host
+  independently counts input rows there. Compare `final_visible` to
+  `oracle_count` and check `count_status` for `pass`, `fail` or
+  `aggregate_only` when there are no exact client points to inspect.
 - **Both memory pools, both peaks.** Each host's process tree is polled every
   50 ms from spawn (`TreePeakPoller`), so build transients count; the browser
   tree is polled across the whole probe. Plotly's `to_html` build runs in its

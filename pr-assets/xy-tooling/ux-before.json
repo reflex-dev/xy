@@ -1,0 +1,143 @@
+{
+  "generated_at_utc": "2026-12-18T20:37:26.848474Z",
+  "contract": "correct(sentinels+domain) then pixel-stable; fixed-cadence inputs",
+  "screencast": "off",
+  "sizes": [
+    10000,
+    300000
+  ],
+  "arms": [
+    "xy",
+    "xy-exact"
+  ],
+  "environment": {
+    "generated_at_utc": "2026-12-18T20:37:26.848636Z",
+    "python": {
+      "version": "3.13.13",
+      "implementation": "CPython",
+      "compiler": "Clang 22.1.3 "
+    },
+    "platform": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "version": "Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+      "machine": "arm64",
+      "processor": "arm"
+    },
+    "cpu_count": 18,
+    "package_versions": {
+      "xy": "0.0.12.dev4+c0146f9",
+      "numpy": "2.5.1",
+      "plotly": null,
+      "matplotlib": "3.11.1",
+      "seaborn": null,
+      "bokeh": null,
+      "altair": null,
+      "datashader": null,
+      "holoviews": null,
+      "hvplot": null,
+      "pandas": "3.1.1",
+      "psutil": "7.2.2",
+      "kaleido": null
+    },
+    "executables": {
+      "node": "v26.0.0",
+      "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26) (Homebrew)",
+      "cargo": "cargo 1.96.1 (356927216 2026-06-26) (Homebrew)",
+      "chromium": "Google Chrome for Testing 149.0.7827.55"
+    },
+    "xy_backend": "native",
+    "browser_renderer": "software-gl",
+    "git": {
+      "commit": "c0146f98e19c60e0b941e3682548ca52ed447600",
+      "branch": "codex/xy-audit",
+      "dirty": true
+    }
+  },
+  "results": [
+    {
+      "first_frame_ms": 718.5,
+      "visible_complete_ms": 876.7000000029802,
+      "render_stable": true,
+      "gesture_wall_ms": 1352.8999999910593,
+      "gesture_frames": 80,
+      "gesture_frame_p50_ms": 16.69999998807907,
+      "gesture_frame_p95_ms": 19.299999997019768,
+      "gesture_frame_max_ms": 38.79999999701977,
+      "gesture_achieved_fps": 59.1,
+      "gesture_dropped_pct": 3.8,
+      "settle_ms": 49.1000000089407,
+      "zoom_to_final_ms": 1402,
+      "final_span_fraction": 0.0005,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1344389120,
+      "mode": "direct",
+      "python_peak_rss_bytes": 54198272,
+      "arm": "xy",
+      "n": 10000
+    },
+    {
+      "first_frame_ms": 631.5,
+      "visible_complete_ms": 777.1000000089407,
+      "render_stable": true,
+      "gesture_wall_ms": 1352.5,
+      "gesture_frames": 80,
+      "gesture_frame_p50_ms": 16.69999998807907,
+      "gesture_frame_p95_ms": 22.400000005960464,
+      "gesture_frame_max_ms": 35.6000000089407,
+      "gesture_achieved_fps": 59.1,
+      "gesture_dropped_pct": 3.8,
+      "settle_ms": 46.30000001192093,
+      "zoom_to_final_ms": 1398.800000011921,
+      "final_span_fraction": 0.0005,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1330593792,
+      "mode": "direct",
+      "python_peak_rss_bytes": 54525952,
+      "arm": "xy-exact",
+      "n": 10000
+    },
+    {
+      "first_frame_ms": 962.1000000089407,
+      "visible_complete_ms": 1281.5,
+      "render_stable": true,
+      "gesture_wall_ms": 1352.7999999970198,
+      "gesture_frames": 79,
+      "gesture_frame_p50_ms": 16.700000002980232,
+      "gesture_frame_p95_ms": 23.30000001192093,
+      "gesture_frame_max_ms": 34.5,
+      "gesture_achieved_fps": 58.4,
+      "gesture_dropped_pct": 3.8,
+      "settle_ms": 570.5,
+      "zoom_to_final_ms": 1923.2999999970198,
+      "final_span_fraction": 0.0005,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1398833152,
+      "mode": "density",
+      "python_peak_rss_bytes": 62717952,
+      "arm": "xy",
+      "n": 300000
+    },
+    {
+      "first_frame_ms": 539.5,
+      "visible_complete_ms": 698.2000000029802,
+      "render_stable": true,
+      "gesture_wall_ms": 1360.1000000089407,
+      "gesture_frames": 71,
+      "gesture_frame_p50_ms": 16.700000002980232,
+      "gesture_frame_p95_ms": 35.599999994039536,
+      "gesture_frame_max_ms": 57.79999999701977,
+      "gesture_achieved_fps": 52.2,
+      "gesture_dropped_pct": 91.5,
+      "settle_ms": 122.09999999403954,
+      "zoom_to_final_ms": 1482.2000000029802,
+      "final_span_fraction": 0.0005,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1354678272,
+      "mode": "direct",
+      "python_peak_rss_bytes": 71450624,
+      "arm": "xy-exact",
+      "n": 300000
+    }
+  ]
+}

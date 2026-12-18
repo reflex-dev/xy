@@ -302,6 +302,8 @@ urllib3==2.7.0
     # via requests
 wcwidth==0.8.2
     # via prompt-toolkit
+websocket-client==1.9.0
+    # via -r benchmarks/requirements-ci.in
 werkzeug==3.1.8
     # via
     #   dash

@@ -1,0 +1,1 @@
+Match pyplot benchmark export resolution, validate density bins and live zoom counts, and report scatter preparation and PNG rendering separately. Detect duplicate widget sends, incomplete UX runs and changing frames. Handle exited macOS benchmark workers without masking genuine permission errors. Reject blank layered charts even when the layers use different backgrounds.

@@ -16,7 +16,8 @@ SIZES=(10000 100000 500000 1000000 2500000 5000000 10000000 25000000 50000000 10
 PY="$(cd "$(dirname "$0")/.." && pwd)/.venv/bin/python"
 BENCH="$(cd "$(dirname "$0")" && pwd)/bench_ux.py"
 
-mkdir -p "$OUT"
+mkdir -p "$OUT" || exit 1
+failed=0
 : "${CHROME:=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 export CHROME
 
@@ -39,11 +40,37 @@ for n in "${SIZES[@]}"; do
   fi
 
   echo "=== $tag (timeout ${t}s) — $(date +%H:%M:%S) ==="
-  "$PY" "$BENCH" \
-    --sizes "$n" --arms "$ARMS" \
-    --timeout "$t" --memory-gib 40 \
-    --out "$OUT/ux-$tag.json" 2>&1 \
-    | grep -E '"arm"|grid video' || echo "  (size $tag produced no rows)"
+  report="$OUT/ux-$tag.json"
+  start="$(mktemp "$OUT/.run-$tag.XXXXXX")" || exit 1
+  if ! "$PY" "$BENCH" \
+      --sizes "$n" --arms "$ARMS" \
+      --timeout "$t" --memory-gib 40 \
+      --out "$report" 2>&1 | tee "$OUT/ux-$tag.log"; then
+    echo "  (size $tag produced no rows or the command failed)"
+    failed=1
+  elif ! "$PY" - "$report" "$n" "$ARMS" "$start" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+path, size, arms, start = sys.argv[1:]
+report = Path(path)
+if not report.is_file() or report.stat().st_mtime_ns <= Path(start).stat().st_mtime_ns:
+    raise SystemExit(f"{path}: expected a fresh report")
+rows = json.loads(report.read_text())["results"]
+expected = sorted((arm, int(size)) for arm in arms.split(","))
+found = sorted((row["arm"], row["n"]) for row in rows)
+if found != expected:
+    raise SystemExit(f"{path}: expected {expected}, got {found}")
+for row in rows:
+    status = row["status"]
+    if status != "ok":
+        raise SystemExit(f"{path}: {row['arm']} failed: {status} {row.get('detail', '')}")
+PYTHON
+  then
+    failed=1
+  fi
+  rm -f "$start"
 
   # The grid's PNG staging is large and single-use; the mp4 is the artifact.
   rm -rf "$OUT/ux-$tag-grid-$n-frames"
@@ -52,3 +79,4 @@ done
 
 echo "=== ladder complete — $(date +%H:%M:%S) ==="
 ls -1 "$OUT"/*.mp4 2>/dev/null || echo "(no grid videos)"
+exit "$failed"
