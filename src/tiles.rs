@@ -822,7 +822,7 @@ mod tests {
                 compose_color(&p, 0.0, 1.0, 0.0, 1.0, w, h, 2, &mut counts, &mut rgba),
                 Some(0)
             );
-            for (i, (&count, pixel)) in counts.iter().zip(rgba.chunks_exact(4)).enumerate() {
+            for (i, (&count, &pixel)) in counts.iter().zip(rgba.as_chunks::<4>().0).enumerate() {
                 if i == 0 || i == if transpose { w } else { 1 } {
                     assert_eq!(count, 2.0);
                     assert_eq!(pixel, [188, 0, 188, 255]);
@@ -858,7 +858,7 @@ mod tests {
             &mut rgba,
         )
         .unwrap();
-        for (i, (&count, pixel)) in counts.iter().zip(rgba.chunks_exact(4)).enumerate() {
+        for (i, (&count, &pixel)) in counts.iter().zip(rgba.as_chunks::<4>().0).enumerate() {
             let inside = (1..=4).contains(&(i % 6)) && (1..=4).contains(&(i / 6));
             assert_eq!(count, if inside { 1.0 } else { 0.0 });
             assert_eq!(pixel, if inside { RED_BLUE[0] } else { [0; 4] });
