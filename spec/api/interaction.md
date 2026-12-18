@@ -197,6 +197,12 @@ cache and then invokes the callback when one is registered (`channel.py`).
 There is no public `view_change`
 configuration flag; linked-figure broadcast is separate again (§4).
 
+If an append finishes an animated zoom, the settled event still reports
+the zoomed axes even when the data uses fixed domains. Its source and
+interaction ID stay with the zoom unless the append also moves an axis.
+In that case the final event uses `append` and reports both changes.
+The zoom retains its original broadcast policy in either case.
+
 Three further events report GL context lifecycle rather than user intent.
 They carry no `view`, and no interaction switch gates them:
 

@@ -428,9 +428,13 @@ Object.assign(ChartView.prototype, {
     // domain interpolation. Use the destination of a prior append if the
     // next sample arrives before it settles.
     const current = this._viewAnim?.target || this._transitionView?.to || this.view;
+    // Installing the destination cancels its completion callback. Carry
+    // its event through any subsequent append until the domain settles.
+    const pending = this._transitionView?.append;
+    const navigation = this._viewAnim || pending?.navigation;
     const axes = this._normalizeAxes(spec);
     const ranges = {};
-    const moved = [];
+    const moved = new Set(pending?.moved);
     let atHome = true;
     for (const id of Object.keys(axes)) {
       const [lo, hi] = this._axisRange(id, current);
@@ -442,12 +446,13 @@ Object.assign(ChartView.prototype, {
       atHome = atHome && follows;
       const next = follows ? home
         : (this._axisDim(id) === "x" && pinned ? [home[1] - (hi - lo), home[1]] : [lo, hi]);
-      if (lo !== next[0] || hi !== next[1]) moved.push(id);
+      if (lo !== next[0] || hi !== next[1]) moved.add(id);
       ranges[id] = next;
     }
     const nextView = this._copyView({ ranges });
+    const append = { nextView, navigation, moved: [...moved] };
     const animated = !!spec.animation || spec.traces.some((trace) => !!trace.animation);
-    if (animated && !this._glLost && this.gl && this.updatePayload(spec, payload, { nextView, moved })) {
+    if (animated && !this._glLost && this.gl && this.updatePayload(spec, payload, append)) {
       this._syncOutsideLegendPlacement(prevSpec);
       this._scheduleAppendRefine(nextView, atHome);
       return;
@@ -461,8 +466,8 @@ Object.assign(ChartView.prototype, {
     this.view0 = this._copyView({
       ranges: Object.fromEntries(Object.entries(this.axes).map(([id, axis]: any) => [id, [...axis.range]])),
     });
-    this.view = this._copyView(nextView);
-    if (moved.length) this._emitViewChange("append", { axes: moved });
+    this.view = nextView;
+    this._emitSettledView(navigation, append.moved);
     // The append may move the legend into or out of the outside-top band.
     // Re-laying out resizes (and so clears) the canvases, so while the
     // context is lost the last frame stays and the move waits for the next

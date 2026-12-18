@@ -9,7 +9,8 @@ if (!["before", "after"].includes(label)) throw Error("Specify before or after")
 (async () => {
   const browser = await chromium.launch({args: ["--enable-unsafe-swiftshader"]});
   try {
-    for (const group of ["append", "selection", "history", "links", "refine"]) {
+    const groups = process.argv.slice(3);
+    for (const group of groups.length ? groups : ["append", "selection", "history", "links", "refine", "navigation"]) {
       const document = execFileSync(".venv/bin/python", [
         path.resolve(__dirname, "../../tests/test_live_refresh.py"), group,
       ], {encoding: "utf8", maxBuffer: 16 * 1024 * 1024});
