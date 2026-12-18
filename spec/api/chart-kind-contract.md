@@ -472,6 +472,13 @@ The rectangle family deliberately has two wire shapes:
 Do not regress bars back to full rectangles for convenience; the 10k-category
 benchmark tracks this as part of the core 2D payload budget.
 
+For `xy.bar` and `xy.column`, an omitted width or `width=None` uses 0.8
+axis units for numeric and categorical positions. Datetime positions use
+80% of the smallest gap between distinct valid timestamps in the mark,
+or 80% of a day if fewer than two distinct timestamps remain. Explicit
+scalar and per-row widths on time axes are in milliseconds. The same
+rule applies in both orientations. Grouped series divide the width equally.
+
 ### Bar value labels
 
 `xy.bar`/`xy.column` draw value labels with `labels=` (implementation:

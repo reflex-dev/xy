@@ -1451,6 +1451,15 @@ def _contour_segments(
     return kernels.marching_squares(z, x_coords, y_coords, levels, corner_mask=corner_mask)
 
 
+def _distinct_position_gaps(positions: np.ndarray) -> np.ndarray:
+    """Spacing between distinct finite positions, skipping the sort for ordered data."""
+    finite = positions[np.isfinite(positions)]
+    gaps = np.diff(finite)
+    if (gaps < 0.0).any():
+        return np.diff(np.unique(finite))
+    return gaps[gaps > 0.0]
+
+
 def _bar_like(
     self: "Figure",
     kind: str,
@@ -1499,6 +1508,11 @@ def _bar_like(
         category_labels = None
     else:
         pos, category_labels = self._axis_positions_with_labels(raw, category_axis)
+    if width is None:
+        width = 0.8
+        if time_positions:
+            gaps = _distinct_position_gaps(pos)
+            width *= float(gaps.min()) if gaps.size else 86_400_000.0
     # Zero is legal and draws nothing, like the library-wide `line_width=0` rule.
     # A bar of no size is an ordinary DATA state, not an author error: a 0%
     # progress ring, an empty category in aggregated output, and the first frame
@@ -1956,24 +1970,9 @@ def _auto_cap_size(positions: np.ndarray) -> float:
 
     0.25x the median adjacent spacing of the distinct finite positions along
     the cap's axis; 0.4 when fewer than two are distinct (no spacing exists).
-
-    The positions an error bar carries are usually an ordered independent
-    variable, and `np.unique` sorts unconditionally — an O(N log N) pass over
-    the whole column to answer a question about adjacent gaps. One O(N) diff
-    both proves the column is already non-decreasing and yields those gaps
-    directly; only an out-of-order column pays for the sort. Same distinct
-    values in the same order either way, so the median is identical.
     """
-    finite = positions[np.isfinite(positions)]
-    if len(finite) >= 2:
-        gaps = np.diff(finite)
-        if (gaps >= 0.0).all():
-            positive = gaps[gaps != 0.0]
-            return 0.25 * float(np.median(positive)) if len(positive) else 0.4
-    distinct = np.unique(finite)
-    if len(distinct) < 2:
-        return 0.4
-    return 0.25 * float(np.median(np.diff(distinct)))
+    gaps = _distinct_position_gaps(positions)
+    return 0.25 * float(np.median(gaps)) if gaps.size else 0.4
 
 
 def errorbar(
@@ -3623,7 +3622,7 @@ def bar(
     name: Optional[str] = None,
     color: Any = None,
     colors: Optional[list[str]] = None,
-    width: Any = 0.8,
+    width: Any = None,
     base: Union[Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",
@@ -3683,7 +3682,7 @@ def column(
     name: Optional[str] = None,
     color: Union[str, Sequence[str], None] = None,
     colors: Optional[list[str]] = None,
-    width: Any = 0.8,
+    width: Any = None,
     base: Union[Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",

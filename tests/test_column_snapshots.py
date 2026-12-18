@@ -150,6 +150,52 @@ def test_bar_and_line_on_same_date_have_same_position(unit):
     expected = dates.astype("datetime64[ms]").astype(int).tolist()
     assert [chart.pick(1, i)["x"] for i in range(3)] == expected
     assert [chart.pick(0, i)["x"] for i in range(3)] == expected
+    assert spec["traces"][0]["bar"]["width"] == 0.8 * 86_400_000
+
+
+@pytest.mark.parametrize(
+    ("factory", "mark"), [(xy.bar_chart, xy.bar), (xy.column_chart, xy.column)]
+)
+@pytest.mark.parametrize(
+    ("orientation", "axis"), [("horizontal", "y_axis"), ("vertical", "x_axis")]
+)
+def test_date_bar_width_uses_shortest_distinct_interval(factory, mark, orientation, axis):
+    dates = np.array(
+        ["2026-01-01T03", "NaT", "2026-01-01T00", "2026-01-01T00", "2026-01-01T01"],
+        dtype="datetime64[h]",
+    )
+    chart = factory(
+        mark("dates", "values", orientation=orientation),
+        data={"dates": dates, "values": [1, 2, 3, 4, 5]},
+    )
+    spec, _ = chart.figure().build_payload()
+    assert spec[axis]["kind"] == "time"
+    assert spec["traces"][0]["n_marks"] == 4
+    assert spec["traces"][0]["bar"]["width"] == 0.8 * 3_600_000
+
+
+def test_single_distinct_date_uses_one_day_spacing():
+    dates = np.array(["NaT", "2026-01-01", "2026-01-01"], dtype="datetime64[ns]")
+    spec, _ = xy.chart(xy.bar(dates, [1, 2, 3])).figure().build_payload()
+    assert spec["traces"][0]["bar"]["width"] == 0.8 * 86_400_000
+
+
+@pytest.mark.parametrize("mark", [xy.bar, xy.column])
+def test_explicit_date_widths_are_milliseconds(mark):
+    dates = np.arange("1970-01-01", "1970-01-04", dtype="datetime64[D]")
+    spec, _ = xy.chart(mark(dates, [1, 2, 3], width=0.8)).figure().build_payload()
+    assert spec["traces"][0]["bar"]["width"] == pytest.approx(0.8)
+    widths = [0, 1_000_000, 2_000_000]
+    trace = (
+        xy.chart(mark(dates, [1, 2, 3], width=widths, orientation="horizontal")).figure().traces[0]
+    )
+    np.testing.assert_equal(trace.y1.values - trace.y0.values, widths)
+
+
+@pytest.mark.parametrize("positions", [[1, 10], ["first", "second"]])
+def test_regular_bar_width_is_in_category_units(positions):
+    spec, _ = xy.chart(xy.bar(positions, [1, 2])).figure().build_payload()
+    assert spec["traces"][0]["bar"]["width"] == pytest.approx(0.8)
 
 
 def test_replaced_file_keeps_its_own_cache_even_if_old_mapping_is_scanned(tmp_path):
