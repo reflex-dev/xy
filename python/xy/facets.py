@@ -137,7 +137,8 @@ class FacetGrid:
         self.figures = tuple(figures)
         self.labels = tuple(labels)
         self.cols = int(cols)
-        self.width = int(width)
+        # Keep the outer viewport large enough for every minimum-width panel.
+        self.width = max(int(width), self.cols * 120 + (self.cols - 1) * int(gap))
         self.height = int(height)
         self.gap = int(gap)
         self.title = title

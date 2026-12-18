@@ -6356,12 +6356,15 @@ export class ChartView {
       g[name + "Meta"] = { ...yMeta };
       g[name + "Buf"] = this._upload(parts[name]);
     }
+    // Keep the original views for CSV. The GPU fan has six faces per cell.
+    g._cpuHexbin = { cx, cy, xMeta, yMeta };
     g.n = n * 6;
     g.color = parseColor(this.root, t.color && t.color.color, [0.3, 0.47, 0.66, 1]);
     g.colorMode = 0;
     if (t.color && (t.color.mode === "continuous" || t.color.mode === "categorical")) {
       g.colorMode = t.color.mode === "continuous" ? 1 : 2;
       const cval = this._columnView(buffer, this.spec.columns[t.color.buf]);
+      g._cpuHexbin.values = cval;
       const expanded = new Float32Array(n * 6);
       for (let i = 0; i < n; i++) expanded.fill(cval[i], i * 6, i * 6 + 6);
       g.cBuf = this._upload(expanded);

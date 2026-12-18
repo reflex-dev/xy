@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import xy
 from xy import export
 from xy._figure import Figure
 
@@ -107,3 +108,79 @@ def test_write_images_chromium_threads_custom_css(tmp_path, monkeypatch):
     assert f"<style>{css}</style>" in seen[0][0]
     assert seen[0][1] == "png"
     assert seen[0][2] == 2.0
+
+
+def _grid():
+    return xy.facet_chart(
+        xy.scatter("x", "y", size=24, color="#ff0000", opacity=1),
+        by="group",
+        cols=3,
+        width=240,
+        height=200,
+        data={"x": [1, 1, 1], "y": [2, 2, 2], "group": ["A", "B", "C"]},
+    )
+
+
+@pytest.mark.parametrize("arg", [{"width": 0}, {"height": -1}, {"width": True}, {"height": 0.5}])
+def test_batch_dimensions_checked_before_replacing_html(tmp_path, arg):
+    saved = tmp_path / "saved.html"
+    saved.write_bytes(b"old report")
+    with pytest.raises(ValueError, match=r"second\.png"):
+        xy.write_images([_fig(1), _fig(2)], [saved, tmp_path / "second.png"], **arg)
+    assert saved.read_bytes() == b"old report"
+
+
+def test_facet_batch_rejects_size_before_writing(tmp_path):
+    with pytest.raises(ValueError, match="facet chart"):
+        xy.write_images(
+            [_fig(1), _grid()], [tmp_path / "first.png", tmp_path / "grid.svg"], width=120
+        )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("fmt", ["html", "png", "svg", "pdf", "jpeg", "webp"])
+def test_facet_batch_and_single_files(tmp_path, fmt):
+    grid = _grid()
+    path = tmp_path / f"chart.{fmt}"
+    single = grid.to_html().encode() if fmt == "html" else grid.to_image(fmt, scale=1)
+    [image] = xy.write_images([grid], [path], scale=1)
+    assert image == path.read_bytes()
+    if fmt == "html":
+        assert all(f"xy-facet-{i}".encode() in image for i in range(3))
+    else:
+        assert image == single
+
+
+def test_narrow_facet_keeps_all_three_marks():
+    from io import BytesIO
+
+    from PIL import Image
+
+    chart = _grid()
+    grid = chart.figure()
+    assert grid.width >= 3 * grid.panel_width + 2 * grid.gap
+    pixels = np.asarray(Image.open(BytesIO(chart.to_png(scale=1))).convert("RGB"))
+    red = (pixels[:, :, 0] > 230) & (pixels[:, :, 1] < 50) & (pixels[:, :, 2] < 50)
+    assert np.count_nonzero(np.diff(red.any(axis=0).astype(int), prepend=0) == 1) == 3
+
+
+def test_facet_and_plain_chart_share_the_browser(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.render_image.return_value = b"png"
+    session.render_pdf.return_value = b"pdf"
+    factory = Mock(return_value=session)
+    monkeypatch.setattr(export, "_browser_session", factory)
+    grid = _grid().figure()
+    paths = [tmp_path / name for name in ("one.png", "two.pdf", "three.png")]
+    assert xy.write_images([_fig(1), grid, grid], paths, engine=xy.Engine.chromium) == [
+        b"png",
+        b"pdf",
+        b"png",
+    ]
+    factory.assert_called_once()
+    session.close.assert_called_once()
+    doc, width, height = session.render_pdf.call_args.args
+    assert "xy-facet-2" in doc
+    assert (width, height) == (grid.width, grid.grid_height)
