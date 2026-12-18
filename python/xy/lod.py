@@ -751,6 +751,7 @@ def exit_drill(trace: Any) -> None:
         trace.drill_seq += 1
     trace.drill_mode = False
     trace.shipped_sel = None
+    trace.row_mapping_ready = False
 
 
 def drill_history(trace: Any, seq: int) -> np.ndarray | None:

@@ -286,6 +286,10 @@ additionally carries `append: {seq, affected}` — a monotonic apply signal, so
 a host whose transport is the payload itself can detect the refresh without a
 message envelope. The kernel re-emits a complete fresh payload rather
 than a delta, because every tier's payload is screen-bounded by construction.
+The append uses the last overview's pixel width. Unchanged line, area and
+error-band traces retain their sampled rows even when the shared domain
+grows. This keeps the full payload and picks aligned with the vertices
+that remain on the GPU.
 Without animation, the client swaps `spec` and the retained payload together
 and updates only the GPU traces named in `affected` — in place when it can,
 rebuilt otherwise:
@@ -548,9 +552,9 @@ The reassembled bytes are identical to the source blob, which is what keeps
 
 Two independent version constants:
 
-- **Renderer/spec protocol.** `PROTOCOL_VERSION = 15` (`python/xy/config.py`)
+- **Renderer/spec protocol.** `PROTOCOL_VERSION = 16` (`python/xy/config.py`)
   rides every first-paint spec as `spec["protocol"]`; the client's
-  `PROTOCOL = 15` (`js/src/00_header.ts`) is checked in the `ChartView`
+  `PROTOCOL = 16` (`js/src/00_header.ts`) is checked in the `ChartView`
   constructor. A mismatch replaces the chart element with "update the xy
   package and restart the kernel" and throws. Requests and replies carry no
   version of their own — the handshake happens once, at first paint, before
@@ -616,6 +620,10 @@ Two independent version constants:
   advance to 15: the existing first-paint handshake rejects either mixed pair
   before hover requests can be sent. There is no index-only fallback for M4
   band picks. Static HTML has no kernel and retains local sample readouts.
+  In v16, picks on refined lines, areas and error bands echo the window's
+  `drill_seq`. A v15 client would omit the sequence and the kernel would
+  read the same vertex index from the overview, returning a different row.
+  The first-paint handshake rejects mixed versions before interaction.
   The optional `legend.auto_loc` field described in §5.1 deliberately did
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct

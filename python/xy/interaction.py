@@ -1615,6 +1615,6 @@ def append_data(
     # The socket.io host wraps the same spec in an `append` message push.
     fig._append_seq += 1
     seq = fig._append_seq
-    spec, buffers = fig.build_payload_split()
+    spec, buffers = fig._split_payload(fig._overview_px_width, append_id=t.id)
     spec["append"] = {"seq": seq, "affected": [t.id]}
     return {"type": "append", "affected": [t.id], "spec": spec}, buffers

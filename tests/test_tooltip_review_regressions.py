@@ -166,20 +166,20 @@ return v._bandRows[0];
     assert out["index"] == 500000 and out["margin"] == 0.12
 
 
-def test_protocol_14_kernel_is_rejected_before_picking(tmp_path):
+def test_protocol_15_kernel_is_rejected_before_picking(tmp_path):
     chart = xy.line_chart(xy.line([0, 1], [1, 2]), xy.tooltip(mode="x"))
     out = probe(
         chart,
         """
 const root=document.createElement('div');
-try { xy.renderStandalone(root,{...v.spec,protocol:14},new ArrayBuffer(0)); }
+try { xy.renderStandalone(root,{...v.spec,protocol:15},new ArrayBuffer(0)); }
 catch(e) { return {error:e.message, text:root.textContent}; }
 return {error:null};
 """,
         tmp_path,
     )
     assert out["error"] == "protocol mismatch"
-    assert "client speaks 15, kernel sent 14" in out["text"]
+    assert "client speaks 16, kernel sent 15" in out["text"]
 
 
 def test_own_geometry_probe_does_not_scan_line_points(tmp_path):
