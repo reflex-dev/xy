@@ -27,6 +27,7 @@ from .config import (
     DRILL_EXIT_FACTOR,
     DRILL_PAD_SPAN_CAP,
     DRILL_PAD_TARGETS,
+    DRILL_SEQ_KEY,
     PYRAMID_BASE_DIM,
     PYRAMID_MAX_DIM,
     PYRAMID_MIN_POINTS,
@@ -179,8 +180,8 @@ def pick(
     canonical store, never through the f32 GPU path (design dossier §16/§17).
 
     `index` is a *shipped* vertex index (what the client's GPU pick sees);
-    it is translated to a canonical row when the shipped copy dropped NaN
-    rows. Returns None if out of range.
+    the mapping includes invalid or log-filtered rows, reduction and
+    multi-segment marks. Returns None if out of range.
 
     `drill_seq` is the subset version the client picked against. If the drill
     advanced (or exited) since, the index is in a dead coordinate space —
@@ -190,10 +191,12 @@ def pick(
     try:
         t = _trace(fig, trace_id)
         idx = _integer_id(index, "index")
-        dseq = None if drill_seq is None else _integer_id(drill_seq, "drill_seq")
+        dseq = None if drill_seq is None else _integer_id(drill_seq, DRILL_SEQ_KEY)
     except ValueError:
         return None
-    if dseq is not None and dseq != t.drill_seq:
+    if dseq is not None and t.overviews is not None and dseq in t.overviews:
+        shipped_sel = t.overviews[dseq]
+    elif dseq is not None and (dseq != t.drill_seq or t.kind in {"line", "area", "error_band"}):
         # The client may pick against a RETIRED cached point window (LOD doc
         # T13) whose subset version is no longer the current drill. Recent
         # subsets stay resolvable through the bounded history; anything older
@@ -230,7 +233,7 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
     use the bound axis's scale, and ties keep the earlier canonical row.
     """
     t = _trace(fig, trace_id)
-    if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
+    if dim not in {"x", "y"} or t.kind not in {"line", "area", "error_band"} or t.hidden:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -248,13 +251,8 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
 
     def valid_indices(start: int, stop: int) -> np.ndarray:
         x, y = t.x.values[start:stop], t.y.values[start:stop]
-        mask = np.isfinite(x) & np.isfinite(y)
-        if t.base is not None:
-            mask &= np.isfinite(t.base.values[start:stop])
-        if fig._axis_scale(t.x_axis) == "log":
-            mask &= x > 0
-        if fig._axis_scale(t.y_axis) == "log":
-            mask &= y > 0
+        base = t.base.values[start:stop] if t.base is not None else None
+        mask = fig._log_visible_mask(t, x, y, base)
         return np.flatnonzero(mask) + start
 
     def neighbour(start: int, stop: int, backwards: bool = False) -> Optional[int]:
@@ -295,13 +293,8 @@ def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional
     else:
         coords = fig._axis_coord(axis_id, column)
         distances = np.abs(coords - target)
-        mask = np.isfinite(t.x.values) & np.isfinite(t.y.values) & np.isfinite(distances)
-        if t.base is not None:
-            mask &= np.isfinite(t.base.values)
-        if fig._axis_scale(t.x_axis) == "log":
-            mask &= t.x.values > 0
-        if fig._axis_scale(t.y_axis) == "log":
-            mask &= t.y.values > 0
+        base = t.base.values if t.base is not None else None
+        mask = fig._log_visible_mask(t, t.x.values, t.y.values, base) & np.isfinite(distances)
         if not mask.any():
             return None
         idx = int(np.argmin(np.where(mask, distances, np.inf)))
@@ -537,9 +530,13 @@ def to_shipped_indices(fig: "Figure", trace_id: int, canonical: np.ndarray) -> n
     """Translate canonical row indices to *shipped* vertex positions for a
     trace — the coordinate space the client's per-vertex selection mask uses.
     Identity when nothing was dropped at ship time."""
-    sel = _point_shipped_sel(fig, _trace(fig, trace_id))
+    t = _trace(fig, trace_id)
+    sel = _point_shipped_sel(fig, t)
     if sel is None:
         return np.asarray(canonical, dtype=np.uint32)
+    if t.kind == "errorbar":
+        # Roles repeat the point index, so the mapping is not monotone.
+        return np.flatnonzero(np.isin(sel, canonical)).astype(np.uint32)
     # `sel` is sorted ascending (flatnonzero/m4 output); membership maps each
     # canonical input row to its shipped position, preserving canonical order
     # and duplicate rows in `canonical`.
@@ -599,13 +596,20 @@ def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
         )
     if t.kind in {"bar", "column"}:
         return fig._rect_finite_sel(t, t.x0.values, t.x1.values, t.y0.values, t.y1.values)
+    if t.kind == "ribbon":
+        return fig._ribbon_rows(t)
+    if t.kind in {"stem", "errorbar", "segments"}:
+        return fig._segment_rows(t, fig._resolve_px_width(None))[2]
+    if t.kind in {"line", "area", "error_band"}:
+        if t.n_points > DECIMATION_THRESHOLD and fig.coords != "polar":
+            # No display width has established which M4 sample was drawn.
+            return np.empty(0, dtype=np.uint32)
+        return fig._direct_rows(t)
     if t.kind != "scatter":
         return None
-    if t.use_density() and not t.drill_mode:
+    if t.use_density() and fig.coords != "polar" and not t.drill_mode:
         return np.empty(0, dtype=np.uint32)
-    if not (t.x.zone.null_count or t.y.zone.null_count):
-        return None
-    return np.flatnonzero(np.isfinite(t.x.values) & np.isfinite(t.y.values)).astype(np.uint32)
+    return fig._direct_rows(t)
 
 
 def decimate_view(
@@ -626,13 +630,17 @@ def decimate_view(
     updates: list[dict[str, Any]] = []
     writer = lod.BufferWriter()
     for t in fig.traces:
-        if t.kind not in {"line", "area"} or t.n_points <= DECIMATION_THRESHOLD:
+        if (
+            fig.coords == "polar"
+            or t.kind not in {"line", "area", "error_band"}
+            or t.n_points <= DECIMATION_THRESHOLD
+        ):
             continue
         # A legend-hidden trace is not drawn; re-decimating it per pan/zoom
         # would ship dead buffers (§34 — hidden means out of every pipeline).
         if t.hidden:
             continue
-        if t.kind == "area" and t.base is None:
+        if t.kind != "line" and t.base is None:
             continue
         x_scale = fig._axis_scale(t.x_axis)
         y_scale = fig._axis_scale(t.y_axis)
@@ -641,25 +649,17 @@ def decimate_view(
         if ranges and t.x_axis in ranges:
             left, right = ranges[t.x_axis]
             lo_x, hi_x = lod.normalize_window(left, right, 0.0, 1.0)[:2]
-        # Bucket in scale coordinates so every bucket covers one screen strip.
-        mx, (m_lo, m_hi) = fig._binning_coords(t.x_axis, t.x.values, (lo_x, hi_x))
-        idx = kernels.m4_indices(mx, t.y.values, m_lo, m_hi, max(16, px_width))
-        if len(idx):
-            xv, yv = t.x.values[idx], t.y.values[idx]
-            bv = t.base.values[idx] if t.kind == "area" and t.base is not None else None
-            if bv is not None:
-                sel = np.flatnonzero(np.isfinite(bv))
-                if len(sel) != len(xv):
-                    xv, yv, bv = xv[sel], yv[sel], bv[sel]
-        else:
-            xv, yv = t.x.values[:0], t.y.values[:0]
-            bv = t.base.values[:0] if t.kind == "area" and t.base is not None else None
+        idx = fig._m4_rows(t, (lo_x, hi_x), px_width)
+        xv, yv = t.x.values[idx], t.y.values[idx]
+        bv = t.base.values[idx] if t.base is not None else None
         x_col = lod.encode_f32_values(xv, lod.geometry_offset(x_scale, lo_x, hi_x), lo_x, hi_x)
         y_col = lod.encode_f32_values(
             yv, lod.geometry_offset(y_scale, t.y.min, t.y.max), t.y.min, t.y.max
         )
         update = {
             "id": t.id,
+            # Refinements and retained overviews use distinct subset IDs.
+            DRILL_SEQ_KEY: lod.remember_subset(t, idx),
             # The client retains the home M4 buffer as T1's covering
             # representation.  Record the exact window served by this reply
             # so it can fall back to home while a later pan is in flight.
@@ -1052,7 +1052,7 @@ def _ship_index_points(
         "size": size_spec,
         "density_val": {"buf": dval_buf, "dtype": "u8"},
         "lod_blend": lod_blend,
-        "drill_seq": drill_seq,
+        DRILL_SEQ_KEY: drill_seq,
         "style": dict(t.style),
     }
     return {"traces": [trace_update]}, writer.buffers
@@ -1395,7 +1395,7 @@ def _drill_points(
         "size": size_spec,
         "density_val": {"buf": dval_buf, "dtype": "u8"},
         "lod_blend": lod_blend,
-        "drill_seq": drill_seq,
+        DRILL_SEQ_KEY: drill_seq,
         "style": dict(t.style),
     }
     if t.stroke_ch is not None:
@@ -1637,6 +1637,6 @@ def append_data(
     # The socket.io host wraps the same spec in an `append` message push.
     fig._append_seq += 1
     seq = fig._append_seq
-    spec, buffers = fig.build_payload_split()
+    spec, buffers = fig._split_payload(fig._overview_px_width, append_id=t.id)
     spec["append"] = {"seq": seq, "affected": [t.id]}
     return {"type": "append", "affected": [t.id], "spec": spec}, buffers

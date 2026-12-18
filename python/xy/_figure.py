@@ -38,6 +38,7 @@ from .config import (  # noqa: E402, F401
     DENSITY_SAMPLE_SEED,
     DENSITY_SAMPLE_TARGET,
     DIRECT_SOFT_CEILING,
+    DRILL_SEQ_KEY,
     POLAR_DIRECT_CEILING,
     POLAR_MARK_KINDS,
     PROTOCOL_VERSION,
@@ -2243,7 +2244,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
                     "id": tid,
                     "count": int(len(wire_idx)),
                     "buf": len(out),
-                    "drill_seq": self.traces[tid].drill_seq,
+                    DRILL_SEQ_KEY: self.traces[tid].drill_seq,
                 }
             )
             out.append(wire_idx.tobytes())
@@ -2464,7 +2465,14 @@ class Figure(AnnotationsMixin, PayloadMixin):
         """Every byte class itemized; if it isn't in the report it isn't real."""
         from . import interaction  # method-local: no load-time cycle
 
-        spec, blob = self.build_payload()
+        snapshot = self._export_copy()
+        _, blob = snapshot.build_payload()
+        # Measure first paint without replacing live picks or a drill window.
+        # The full-column color cache depends only on shared canonical data,
+        # so retain what this build resolved and account for its owned bytes.
+        for live, built in zip(self.traces, snapshot.traces, strict=True):
+            if live._bin_colors is None:
+                live._bin_colors = built._bin_colors
         report = self.store.memory_report()
         channel_arrays: list[np.ndarray] = []
         store_arrays = [column.values for column in self.store.columns]

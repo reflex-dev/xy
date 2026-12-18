@@ -55,6 +55,7 @@ from ._framing import (
     encode_frame,
     encode_frame_parts,
 )
+from .config import DRILL_SEQ_KEY
 from .interaction import _integer_id, pick_along
 from .lod import normalize_window
 
@@ -110,6 +111,32 @@ class ChannelCallbacks:
 _NO_CALLBACKS = ChannelCallbacks()
 
 
+def _wire_scalar(value: Any) -> Any:
+    """Keep identities exact across JSON.parse without changing Python callbacks."""
+    return str(value) if isinstance(value, int) and abs(value) >= 2**53 else value
+
+
+def _wire_row(row: dict[str, Any]) -> dict[str, Any]:
+    projected = dict(row)
+    if "key" in row:
+        projected["key"] = _wire_scalar(row["key"])
+    if "fields" in row:
+        projected["fields"] = {k: _wire_scalar(v) for k, v in row["fields"].items()}
+    return projected
+
+
+def _wire_pick(
+    fig: "Figure", trace_id: int, index: int, drill_seq: int | None
+) -> dict[str, Any] | None:
+    # Even the first subset can receive a queued hit from a direct view
+    # that an append just replaced. Only local Figure.pick defaults to it.
+    if drill_seq is None and 0 <= trace_id < len(fig.traces):
+        trace = fig.traces[trace_id]
+        if trace.overviews or trace.drill_mode:
+            return None
+    return fig.pick(trace_id, index, drill_seq)
+
+
 def _selection_reply(
     fig: "Figure",
     selected: dict[int, Any],
@@ -132,7 +159,7 @@ def _selection_reply(
                 "id": tid,
                 "count": int(len(wire_idx)),
                 "buf": len(out),
-                "drill_seq": fig.traces[tid].drill_seq,
+                DRILL_SEQ_KEY: fig.traces[tid].drill_seq,
             }
         )
         out.append(wire_idx.tobytes())
@@ -175,7 +202,7 @@ def _selection_reply(
                 "kind": kind,
                 "mode": "replace",
                 "canonical_row_ids": canonical_row_ids,
-                "rows": rows,
+                "rows": [_wire_row(row) for row in rows],
                 "truncated": ids_truncated or rows_truncated,
             }
         )
@@ -279,33 +306,34 @@ def handle_message(
     if kind == "pick":
         # Hover/click drill: exact f64 row from canonical (§16/§17). The
         # client's drill_seq rejects picks that raced a subset swap.
-        dseq = content.get("drill_seq")
+        dseq = content.get(DRILL_SEQ_KEY)
         try:
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
-            drill_seq = None if dseq is None else _integer_id(dseq, "drill_seq")
+            drill_seq = None if dseq is None else _integer_id(dseq, DRILL_SEQ_KEY)
             if "along" in content:
                 row = pick_along(fig, trace_id, content["along"], content.get("value"))
             else:
-                row = fig.pick(trace_id, index, drill_seq)
+                row = _wire_pick(fig, trace_id, index, drill_seq)
         except (TypeError, ValueError, OverflowError):
             return None
         # A shared-axis band picks every row it shows; all but its primary row
         # are `silent`, so on_hover fires once per band (interaction §7.3).
         silent = content.get("silent") is True
+        wire_row = _wire_row(row) if row is not None else None
         if row is not None and callbacks.on_hover is not None and not silent:
             callbacks.on_hover(row)
         # Reply ships even when row is None (stale drill_seq): the client
         # clears its hover state on the empty result.
-        return {"type": "pick_result", "seq": content.get("seq"), "row": row}, None
+        return {"type": "pick_result", "seq": content.get("seq"), "row": wire_row}, None
     if kind == "click":
-        dseq = content.get("drill_seq")
+        dseq = content.get(DRILL_SEQ_KEY)
         row = None
         try:
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
-            drill_seq = None if dseq is None else _integer_id(dseq, "drill_seq")
-            row = fig.pick(trace_id, index, drill_seq)
+            drill_seq = None if dseq is None else _integer_id(dseq, DRILL_SEQ_KEY)
+            row = _wire_pick(fig, trace_id, index, drill_seq)
         except (TypeError, ValueError):
             return None
         if row is not None and callbacks.on_click is not None:

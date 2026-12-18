@@ -834,15 +834,24 @@ when the mark does not declare them so existing payloads keep their shape:
 - `series` — the trace name, which tells a stacked segment's series apart.
 - `fields` — `{column: value}` for each column named by `event_fields=`.
 
-`key`/`event_fields` never cross the wire: the kernel holds them and attaches
-them to the `pick` reply — grid (heatmap) picks included — so they reach
-`on_click`/`on_hover`, the Reflex envelopes, and `Selection.rows()`
-projections, but not kernel-less standalone HTML. An aggregated density
-surface has no rows to identify; once it drills into points, every exact pick
-carries the identity again. Bars record `shipped_sel` like scatter, so a pick after a
-dropped NaN segment (§19) still resolves to the right canonical row and key.
-Before the first payload build, picks use the same rectangle filter. Arrow
-table keys preserve row order across chunks.
+The kernel holds `key` and `event_fields` out of the chart payload. They
+appear in exact picks (including heatmap cells), selection row projections
+and Reflex events. Python callbacks and `Selection.rows()` retain Python
+integers. For browser replies, integer keys and fields outside JavaScript's
+safe range (−2⁵³ + 1 through 2⁵³ − 1) become decimal strings. This preserves
+distinct customer IDs across JSON parsing.
+
+A shipped mark index resolves through the actual geometry filter, including
+non-finite coordinates, log-axis restrictions and area baselines. Direct
+picks use these rules before first paint too. Both error-bar caps resolve
+to their original point, even after sampling. A stem resolves to its tip.
+Polar scatter uses the effective direct tier. A density grid has no point
+identity until drill-in. When an append moves a scatter from direct
+points to density, it retires that trace's point mapping. Appending to
+another trace preserves the active drill. A decimated line, area or error
+band needs a payload to establish its overview positions. Each refinement
+carries a subset version so a delayed event still names the drawn row or expires.
+Arrow table keys preserve row order across chunks.
 
 ### 11.3 Links: `href=`, `href_target=`
 
@@ -925,7 +934,7 @@ window ships its subset's values again (`_drill_points`; the client stores
 them on the drilled window's trace) — recorded in dossier §28. A streaming
 `append` gives its new rows no link, name, key, text or event fields (`None`),
 keeping every list aligned with the canonical rows.
-The fields are additive and the protocol stays at 15: a cached client that
+These fields are additive. A client that
 ignores them draws the same scene and only forgoes links, names and the extra
 tooltip lines (wire-protocol §7).
 

@@ -46,7 +46,7 @@ import warnings
 # v14 adds `legend.loc = "outside top"`: a legend band the plot shrinks to make
 # room for. A v13 client token-matches `top` and draws an in-plot `upper center`
 # legend over the marks the band exists to keep clear.
-PROTOCOL_VERSION = 15
+PROTOCOL_VERSION = 16
 
 # Mark kinds the polar transform renders correctly today. Everything else is
 # refused by Figure._validate_coords rather than approximated: the rect, area,
@@ -181,6 +181,9 @@ DRILL_PAD_TARGETS = (8.0, 4.0, 2.0)
 # than the view would let deep zooms outrun f32 precision before the re-encode
 # request re-arms.
 DRILL_PAD_SPAN_CAP = 64.0
+
+# Wire field for the point subset or M4 window addressed by a pick or mask.
+DRILL_SEQ_KEY = "drill_seq"
 
 # Recent drilled subsets kept resolvable for picks (LOD doc T13): the client
 # may serve a view from a retired cached point window whose drill_seq is no

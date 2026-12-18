@@ -803,6 +803,7 @@ Object.assign(ChartView.prototype, {
         }
         // Hover uses the sampled vertices (before smoothing/steps), with
         // the exact same origin and scale as the incoming window.
+        g._m4Seq = upd.drill_seq;
         g._cpu = { x: xArr, y: yArr, base: bArr, xMeta: g.xMeta, yMeta: g.yMeta };
         g.n = st ? st.n : src.n;
         if (Array.isArray(upd.x_range) && upd.x_range.length === 2) {

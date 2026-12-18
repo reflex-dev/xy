@@ -724,6 +724,30 @@ def enter_drill(trace: Any, sel: np.ndarray) -> int:
     Returns the seq."""
     trace.drill_mode = True
     trace.shipped_sel = sel
+    return remember_subset(trace, sel)
+
+
+def remember_overview(trace: Any, rows: np.ndarray | None) -> int:
+    """Version width-dependent row maps separately from short-lived refinements."""
+    history = trace.overviews or {}
+    for seq, previous in reversed(history.items()):
+        if previous is rows or (
+            previous is not None and rows is not None and np.array_equal(previous, rows)
+        ):
+            trace.shipped_sel = previous
+            return seq
+    trace.drill_seq += 1
+    # Copy on write so building an export from a shallow trace snapshot
+    # cannot evict or replace a live mount's map.
+    history = {**history, trace.drill_seq: rows}
+    if len(history) > DRILL_HISTORY_KEEP:
+        del history[next(iter(history))]
+    trace.overviews = history
+    return trace.drill_seq
+
+
+def remember_subset(trace: Any, sel: np.ndarray) -> int:
+    """Name a subset without replacing the retained M4 overview mapping."""
     trace.drill_seq += 1
     # Remember recent subsets (T13): the client can serve a view from a
     # RETIRED cached point window whose drill_seq is no longer current, and a
@@ -746,6 +770,7 @@ def exit_drill(trace: Any) -> None:
         trace.drill_seq += 1
     trace.drill_mode = False
     trace.shipped_sel = None
+    trace.row_mapping_ready = False
 
 
 def drill_history(trace: Any, seq: int) -> np.ndarray | None:
@@ -761,6 +786,7 @@ def clear_drill_history(trace: Any) -> None:
     were computed against the previous canonical state, and a client window
     built on them is rebuilt anyway (append/update rebuilds GPU traces)."""
     trace.drill_history.clear()
+    trace.overviews = None
 
 
 def aligned_window(

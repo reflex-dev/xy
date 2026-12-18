@@ -118,6 +118,9 @@ class Trace:
     # subset is dropped instead of translating indices in the wrong space
     # (§16/§17: exact readout beats stale availability).
     drill_seq: int = 0
+    # Width-dependent overview maps outlive refinements. None as a map
+    # means a direct, identity-mapped stem or error bar in a wide view.
+    overviews: dict[int, Any] | None = field(default=None, init=False, repr=False, compare=False)
     # Recent shipped subsets, {drill_seq: sel}, bounded to DRILL_HISTORY_KEEP
     # (LOD doc T13): the client may pick against a retired cached point window
     # whose seq is no longer current — translating through the remembered

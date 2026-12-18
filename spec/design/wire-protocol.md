@@ -88,8 +88,17 @@ always request.
 
 **`pick`** — `trace` and `index` pass through `_integer_id`. `index` is a
 *shipped-vertex* index, translated kernel-side to a canonical row when the
-shipped copy dropped non-finite rows. `drill_seq`, when present, is the drill
-subset version the client picked against; a non-current seq translates
+shipped copy dropped non-finite rows, applied a scale filter, sampled the
+trace or expanded points into multiple segments. `drill_seq` identifies a
+drilled point subset, an M4 window or a width-dependent overview.
+The client echoes this ID even on first paint and when drawing the retained
+overview during refinement. Different widths can yield different rows for the
+same vertex. The kernel keeps up to eight distinct overview maps per trace,
+independent of refinement traffic. Remote index-based picks and clicks must
+echo the ID whenever the overview or drill carries one. A missing ID yields
+no row, even on the first subset, because an unversioned hit can still be
+in flight from a direct view before an append changed tiers. Local
+`Figure.pick` still defaults to the latest build. A versioned pick translates
 through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
@@ -149,9 +158,11 @@ rejects non-finite values and clamps to `[16, MAX_SCREEN_DIM]`.
 ## 3. Replies (Python → client)
 
 **`tier_update`** — `{type, seq, traces}` plus one f32 buffer per column ref.
-Each entry is `{id, x, y, base?}`, where each column ref is
+Each entry is `{id, x, y, base?, x_range, drill_seq}`. The range is
+the closed data-space interval on this trace's bound x axis. Hover,
+keyboard activation and pointer clicks echo the subset version. Each column ref is
 `{buf, len, offset, scale}`: `buf` indexes the attachment list, and the client
-recovers data space as `value * scale + offset`. The `x` offset re-centers on
+recovers data space as `value / scale + offset`. The `x` offset re-centers on
 the requested window midpoint so f32 precision follows the viewport — except
 on log-family axes (log, symlog), where every geometry offset is pinned to
 0.0: the shader transforms *after* decoding, and relative f32 precision is
@@ -250,6 +261,10 @@ and `size_value` when those channels exist. A heatmap row is
 use their own client-side sequence (`_pickSeq`), not the view `seq` — sharing
 one counter let a hover invalidate an in-flight `tier_update`.
 
+Optional `key` and `fields` in both `pick_result.row` and `selection.rows`
+encode integers with magnitude ≥ 2⁵³ as decimal strings. Other scalar
+values keep their existing JSON types.
+
 `x`/`y` are raw axis coordinates from the conventional center/value columns
 (orientation-aware for bars: band center on the position axis, value end on
 the value axis). The client maps a category axis's code to its label before
@@ -278,6 +293,10 @@ additionally carries `append: {seq, affected}` — a monotonic apply signal, so
 a host whose transport is the payload itself can detect the refresh without a
 message envelope. The kernel re-emits a complete fresh payload rather
 than a delta, because every tier's payload is screen-bounded by construction.
+The append uses the last overview's pixel width. Unchanged line, area and
+error-band traces retain their sampled rows even when the shared domain
+grows. This keeps the full payload and picks aligned with the vertices
+that remain on the GPU.
 Without animation, the client swaps `spec` and the retained payload together
 and updates only the GPU traces named in `affected` — in place when it can,
 rebuilt otherwise:
@@ -540,9 +559,9 @@ The reassembled bytes are identical to the source blob, which is what keeps
 
 Two independent version constants:
 
-- **Renderer/spec protocol.** `PROTOCOL_VERSION = 15` (`python/xy/config.py`)
+- **Renderer/spec protocol.** `PROTOCOL_VERSION = 16` (`python/xy/config.py`)
   rides every first-paint spec as `spec["protocol"]`; the client's
-  `PROTOCOL = 15` (`js/src/00_header.ts`) is checked in the `ChartView`
+  `PROTOCOL = 16` (`js/src/00_header.ts`) is checked in the `ChartView`
   constructor. A mismatch replaces the chart element with "update the xy
   package and restart the kernel" and throws. Requests and replies carry no
   version of their own — the handshake happens once, at first paint, before
@@ -608,6 +627,12 @@ Two independent version constants:
   advance to 15: the existing first-paint handshake rejects either mixed pair
   before hover requests can be sent. There is no index-only fallback for M4
   band picks. Static HTML has no kernel and retains local sample readouts.
+  In v16, picks on sampled lines, areas and error bands echo the window's
+  `drill_seq`, including on initial paint. Stem and error-bar traces large
+  enough for sampling also echo this field, even when a wide mount displays
+  every point. A v15 client would omit the sequence and the kernel could
+  read the same vertex index from another window, returning a different row.
+  The first-paint handshake rejects mixed versions before interaction.
   The optional `legend.auto_loc` field described in §5.1 deliberately did
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct

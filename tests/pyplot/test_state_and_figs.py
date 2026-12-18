@@ -137,6 +137,24 @@ def test_grid_html_has_panels() -> None:
     assert "Content-Security-Policy" in html
 
 
+def test_grid_html_is_independent_of_live_pick_history() -> None:
+    import xy
+    from xy.pyplot._grid import compose_html
+
+    x = np.arange(12000.0)
+
+    def make_chart():
+        return xy.chart(xy.line(x, x), width=400, height=200)
+
+    chart = make_chart()
+    fig = chart.figure()
+    fig.build_payload(px_width=128)
+    sample = fig.pick(0, 1)
+    assert sample is not None
+    assert compose_html([chart], 1, 1, None) == compose_html([make_chart()], 1, 1, None)
+    assert fig.pick(0, 1) == sample
+
+
 def test_notebook_repr_isolates_standalone_document_styles() -> None:
     fig, ax = plt.subplots(figsize=(6.4, 4.8), dpi=100)
     ax.plot([0, 1], [1, 2])

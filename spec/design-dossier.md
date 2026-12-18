@@ -412,7 +412,7 @@ re-exports several of them as a historic import path and is not listed for those
 
 | Constant | Value | What it gates | Read by |
 | --- | --- | --- | --- |
-| `PROTOCOL_VERSION` | `3` | Wire-spec version stamped on every payload; the client refuses a mismatch loudly (§33). | `_payload.py` |
+| `PROTOCOL_VERSION` | `16` | Wire-spec version stamped on every payload; the client refuses a mismatch loudly (§33). | `_payload.py` |
 | `DECIMATION_THRESHOLD` | `10_000` | Line/area traces with more points than this ship M4-decimated (Tier 1); at or below, raw columns go over the wire. Also gates re-decimation on the interaction path. | `_payload.py`, `interaction.py` |
 | `SCATTER_DENSITY_THRESHOLD` | `200_000` | Tier-0 → Tier-2 count budget for a scatter with **no** per-point channel (`Trace.use_density()`), and the visible-count budget for view-LOD planning and drill decisions. | `_trace.py`, `interaction.py`; mirrored client-side as `LOD_DIRECT_POINT_BUDGET` in `js/src/45_lod.ts` |
 | `DIRECT_SOFT_CEILING` | `2_000_000` | Tier-0 → Tier-2 count budget for a scatter that **does** carry a per-point color or size channel; above it density is forced and warned about — the color channel aggregates to the surface's per-cell mean point color (LOD doc §2), every other per-item channel is dropped and named, never silently (§5 F5). | `_trace.py`, `marks.py` |
@@ -1052,6 +1052,10 @@ Rules that make the mode targets in §2 real:
    `resident_array_bytes` is built from the capacity total — equal to `canonical_bytes`
    for any figure that never appended. Continuous channels already reported their own
    growth buffers this way; columns now match.
+   Measuring the first-paint payload isolates its row mappings from the live
+   view. A newly resolved full-column color cache stays with the canonical
+   trace and contributes its owned bytes to `bin_color_bytes`. Inspection
+   preserves the current overview and active drill picks.
 5. **Canonical may be out-of-core (native `mmap`).** The "mmap (native)" cell in the
    table above is realized: a canonical column may be backed by a disk `np.memmap`
    instead of RAM. Because a memmap is a transparent `ndarray` — same dedup key, same
@@ -1146,6 +1150,19 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   grid, so traces on a nonlinear axis skip pyramid build/compose and always
   take the exact scan (`binning: "exact"`). Cost: the O(visible) rescan the
   pyramid would have skipped — accepted, recorded here.
+- **Window selection** for line, area and error bands first slices the
+  closed interval in sorted raw x. This excludes any non-positive prefix
+  before taking logarithms. It removes invalid values on both edges and
+  pads the upper bound by one representable step in binning coordinates
+  for the half-open native kernel.
+  Concurrent mounts retain separate source indices when their overview
+  samples differ. Each trace keeps up to eight distinct overview mappings
+  and echoes their IDs on picks. Refined windows share the
+  bounded subset history used for point drills (§17). Static export and
+  inspection start with empty mapping histories and a fresh ID sequence.
+  Identical figures produce identical standalone payloads even after live
+  mounts resize or zoom. A data change invalidates that
+  trace's remembered windows. See `tests/test_pick_rows.py`.
 - **M4 line decimation** buckets on transformed x (first paint and
   `decimate_view`) so each bucket is one screen column; the selected rows ship
   raw. Monotone y transforms preserve per-bucket argmin/argmax, so y never
