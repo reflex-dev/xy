@@ -289,8 +289,8 @@ for(const p of panels){{
                 raise RuntimeError("facet rasterizer unexpectedly returned encoded PNG bytes")
             panel_images.append(image)
         panel_h, panel_w = panel_images[0].shape[:2]
-        width = int(round(self.width * scale))
-        height = int(round(self.grid_height * scale))
+        width = max(1, round(self.width * scale))
+        height = max(1, round(self.grid_height * scale))
         gap_fill = (255, 255, 255, 255) if background is None else _raster._parse_color(background)
         canvas = np.empty((height, width, 4), dtype=np.uint8)
         canvas[:] = np.asarray(gap_fill, dtype=np.uint8)
