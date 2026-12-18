@@ -7744,14 +7744,23 @@ export class ChartView {
     const { x0, x1, y0, y1 } = this.view;
     const [vx0, vx1] = this._axisRange(g.xAxis);
     const [vy0, vy1] = this._axisRange(g.yAxis);
-    gl.uniform4f(u("u_view"), vx0 ?? x0, vx1 ?? x1, vy0 ?? y0, vy1 ?? y1);
-    gl.uniform1i(u("u_xmode"), this._axisMode(g.xAxis));
+    // Keep epoch-sized linear coordinates in f64 until both the viewport
+    // and the grid share a local origin (§16). Polar and log-family axes
+    // require absolute data values for the inverse transform in HEATMAP_FS.
+    const xm = this._axisMode(g.xAxis), ym = this._axisMode(g.yAxis);
+    const cartesian = this.spec?.coords !== "polar";
+    const ox = cartesian && xm === 0 ? h.xRange[0] : 0;
+    const oy = cartesian && ym === 0 ? h.yRange[0] : 0;
+    gl.uniform4f(u("u_view"), (vx0 ?? x0) - ox, (vx1 ?? x1) - ox,
+      (vy0 ?? y0) - oy, (vy1 ?? y1) - oy);
+    gl.uniform1i(u("u_xmode"), xm);
     gl.uniform1f(u("u_xconstant"), this._axisConstant(g.xAxis));
-    gl.uniform1i(u("u_ymode"), this._axisMode(g.yAxis));
+    gl.uniform1i(u("u_ymode"), ym);
     gl.uniform1f(u("u_yconstant"), this._axisConstant(g.yAxis));
     this._setPolarUniforms(prog);
     // View direction already reverses data coordinates in GRID_VS.
-    gl.uniform4f(u("u_gridRange"), h.xRange[0], h.xRange[1], h.yRange[0], h.yRange[1]);
+    gl.uniform4f(u("u_gridRange"), h.xRange[0] - ox, h.xRange[1] - ox,
+      h.yRange[0] - oy, h.yRange[1] - oy);
     gl.uniform2i(u("u_edgeCount"), h.edges?.nx ?? 0, h.edges?.ny ?? 0);
     if (h.edges) {
       gl.activeTexture(gl.TEXTURE2);
