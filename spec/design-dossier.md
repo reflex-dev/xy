@@ -1154,11 +1154,18 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   geometry whose vertices transform individually, so cells *render* warped
   and merely have data-dependent screen sizes, like matplotlib's.
 - **Static exports**: density images are scale-coordinate-uniform and stretch
-  linearly between transformed endpoints (exact); heatmap grids are
-  *data*-uniform, so SVG/PNG resample them per pixel through the inverse
-  transform (`_svg.warp_axis_indices`) and the WebGL heatmap shader inverts
-  per fragment (`HEATMAP_FS`) — otherwise internal cell edges land on a
-  linear stretch between the endpoints.
+  linearly between transformed endpoints. A grid's first row belongs to its
+  first y coordinate and its first column to its first x coordinate. SVG and
+  PNG orient pixels with the projected ranges, including reversed axes.
+  The default upper origin of `imshow` reverses y once.
+  Heatmap cell boundaries lie halfway between adjacent centers. Uniform
+  grids keep their compact ranges. For an irregular dimension, the payload
+  includes `x_centers` or `y_centers`. SVG and PNG locate each display
+  pixel in data coordinates, WebGL looks up the midpoint edges, and
+  hover and CSV return the supplied centers.
+  RGB(A) inputs are read without modification. Integer images use byte
+  channels, including alpha. Float inputs use unit channels, with legacy
+  byte-range RGB and alpha detected independently when they exceed one.
 
 ## 29. Transport Matrix — copies, format, and fallback per environment
 

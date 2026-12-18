@@ -3745,9 +3745,17 @@ def heatmap(
     if not truecolor and arr.ndim != 2:
         raise ValueError(f"heatmap z must be 2-D or RGB(A), got shape {arr.shape}")
     if truecolor:
-        rgba = np.asarray(arr, dtype=np.float64)
-        if np.nanmax(rgba[..., :3]) > 1.0:
-            rgba[..., :3] /= 255.0
+        # Preserve caller storage, including read-only floating point inputs.
+        # Byte images use the same encoding in all four planes. Floating
+        # images may combine legacy byte RGB with unit alpha.
+        rgba = np.array(arr, dtype=np.float64, copy=True)
+        if np.issubdtype(arr.dtype, np.integer):
+            rgba /= 255.0
+        else:
+            if np.any(rgba[..., :3] > 1.0):
+                rgba[..., :3] /= 255.0
+            if rgba.shape[-1] == 4 and np.any(rgba[..., 3] > 1.0):
+                rgba[..., 3] /= 255.0
         if rgba.shape[-1] == 3:
             rgba = np.dstack((rgba, np.ones(rgba.shape[:2], dtype=np.float64)))
         rgba = np.clip(rgba, 0.0, 1.0)
@@ -3760,6 +3768,11 @@ def heatmap(
     ypos = self._heatmap_axis_positions(y, rows, "y")
     x_edges = self._cell_edges(xpos, "heatmap x")
     y_edges = self._cell_edges(ypos, "heatmap y")
+    grid_centers = {}
+    for axis, centers in (("x", xpos), ("y", ypos)):
+        gaps = np.diff(centers)
+        if len(gaps) > 1 and not np.allclose(gaps, gaps[0], rtol=1e-10, atol=0.0):
+            grid_centers[f"{axis}_centers"] = centers.tolist()
     z_flat = zv.reshape(-1)
     if not truecolor:
         colormap = channels.resolve_colormap(colormap)
@@ -3808,6 +3821,7 @@ def heatmap(
                     else None
                 ),
                 grid_shape=(rows, cols),
+                grid_centers=grid_centers,
                 count=int(z_flat.size),
                 name=name,
                 style={

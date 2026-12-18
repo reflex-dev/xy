@@ -693,6 +693,22 @@ in vec2 v_coord; in vec2 v_clip;
 out vec4 outColor;
 ${AXIS_GLSL}
 ${POLAR_GLSL_UNIFORMS}
+// Irregular axes store their internal midpoint edges in one RG texture.
+// A binary search picks the cell above an exact shared boundary, as on CPU.
+precision highp sampler2D;
+uniform sampler2D u_edges;
+uniform ivec2 u_edgeCount;
+float cellCenter(float value, int axis, int n) {
+  if (n == 0) return value;
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    float edge = texelFetch(u_edges, ivec2(mid, 0), 0)[axis];
+    if (value < edge) hi = mid;
+    else lo = mid + 1;
+  }
+  return (float(lo) + 0.5) / float(n + 1);
+}
 void main() {
   vec2 data;
   if (u_coordMode == 1) {
@@ -725,6 +741,7 @@ void main() {
   vec2 uv = vec2((data.x - u_gridRange.x) / (u_gridRange.y - u_gridRange.x),
                  (data.y - u_gridRange.z) / (u_gridRange.w - u_gridRange.z));
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+  uv = vec2(cellCenter(uv.x, 0, u_edgeCount.x), cellCenter(uv.y, 1, u_edgeCount.y));
   vec4 sampled = texture(u_grid, uv);
   if (u_truecolor == 1) {
     float alpha = sampled.a * u_opacity;

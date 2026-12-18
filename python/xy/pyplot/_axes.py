@@ -3419,9 +3419,10 @@ class Axes(PlotTypeMixin):
         truecolor = grid.ndim == 3 and grid.shape[-1] in (3, 4)
         if not truecolor and grid.ndim != 2:
             raise ValueError(f"imshow image data must be 2-D or RGB(A), got shape {grid.shape}")
-        truecolor_ceiling = (
-            255.0 if truecolor and np.issubdtype(np.asanyarray(z).dtype, np.integer) else 1.0
-        )
+        if truecolor and np.issubdtype(source_grid.dtype, np.integer):
+            # Convert before interpolation while integer byte alpha is still
+            # distinguishable from fractional opacity, including 0 and 1.
+            grid = grid / 255.0
         source_rows, source_cols = grid.shape[:2]
         effective_interpolation = (
             rcParams["image.interpolation"] if interpolation is None else interpolation
@@ -3592,7 +3593,7 @@ class Axes(PlotTypeMixin):
                 # can expose under/over colors, but RGBA output is bounded
                 # channel data in Matplotlib and must be saturated before
                 # static uint conversion instead of wrapping to black.
-                grid = np.clip(grid, 0.0, truecolor_ceiling)
+                grid = np.clip(grid, 0.0, 1.0)
         if transform == self.transAxes and extent is not None:
             xlo, xhi = self._axis_props("x").get("domain", self._entry_extent("x"))
             ylo, yhi = self._axis_props("y").get("domain", self._entry_extent("y"))
@@ -3605,11 +3606,8 @@ class Axes(PlotTypeMixin):
             )
         if origin == "upper":
             if extent is None:
-                # Matplotlib's default image coordinates put row zero at the
-                # top and reverse the y axis.  The engine's image buffer is
-                # bottom-up, so both the pixel rows and the coordinate scale
-                # must be reversed.
-                grid = grid[::-1]
+                # Row zero stays at data y=0. Reversing the axis alone puts
+                # that row at the top, even when the user later pans or zooms.
                 self._axis_props("y")["reverse"] = True
             else:
                 # An explicit extent owns the axis direction; only the array's

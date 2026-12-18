@@ -2755,8 +2755,8 @@ Object.assign(ChartView.prototype, {
         for (let i = 0; i < g._cpuHeatmap.grid.length; i++) {
           const row = Math.floor(i / h.w);
           const col = i % h.w;
-          const x = h.xRange[0] + (col + 0.5) * ((h.xRange[1] - h.xRange[0]) / h.w);
-          const y = h.yRange[0] + (row + 0.5) * ((h.yRange[1] - h.yRange[0]) / h.h);
+          const x = h.xCenters?.[col] ?? h.xRange[0] + (col + 0.5) * ((h.xRange[1] - h.xRange[0]) / h.w);
+          const y = h.yCenters?.[row] ?? h.yRange[0] + (row + 0.5) * ((h.yRange[1] - h.yRange[0]) / h.h);
           const value = this._denormalizeUnit(g._cpuHeatmap.grid[i], trace.color?.domain);
           rows.push([...prefix, i, clean(x), clean(y), "", "", "", "", clean(value)]);
         }
