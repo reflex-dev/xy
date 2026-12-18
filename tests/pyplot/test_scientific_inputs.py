@@ -280,3 +280,51 @@ def test_rejected_scale_change_preserves_all_earlier_entries(axis):
         setter("logit")
     setter("linear")
     assert _export(fig) == initial
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"norm": "log", "interpolation": "nearest"},
+        {"alpha": np.full((3, 3), 0.8), "interpolation": "nearest"},
+        {"interpolation_stage": "rgba", "interpolation": "bilinear"},
+    ],
+)
+def test_image_clim_repaints_scalar_pixels_and_preserves_artist(kwargs):
+    data = np.arange(1, 10).reshape(3, 3)
+    fig, ax = plt.subplots()
+    image = ax.imshow(data, vmin=1, vmax=9, **kwargs)
+    before = _export(fig)
+    image.set_clim(vmax=30)
+    actual = _export(fig)
+    assert actual != before
+    if kwargs.get("norm") == "log":
+        assert image.norm(np.sqrt(30)) == pytest.approx(0.5)
+    ref, other = plt.subplots()
+    other.imshow(data, vmin=1, vmax=30, **kwargs)
+    assert actual == _export(ref)
+    np.testing.assert_array_equal(image.get_array(), data)
+    image.set_data(data)
+    assert _export(fig) == actual
+
+
+def test_invalid_log_clim_preserves_artist_and_colorbar():
+    fig, ax = plt.subplots()
+    image = ax.imshow([[1, 2], [3, 4]], norm="log", interpolation="nearest")
+    fig.colorbar(image)
+    before = _export(fig)
+    with pytest.raises(ValueError, match="vmin"):
+        image.set_clim(0, 8)
+    assert _export(fig) == before
+
+
+@pytest.mark.parametrize("sample", [np.complex128(1 + 2j), complex(1 + 2j)])
+def test_object_spectra_reject_complex_sample_before_casting(sample):
+    _, ax = plt.subplots()
+    x = np.arange(16, dtype=object)
+    x[-1] = sample
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(NotImplementedError, match="complex spectra"):
+            ax.magnitude_spectrum(x)
+    assert not ax.lines
