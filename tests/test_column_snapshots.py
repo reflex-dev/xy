@@ -1,0 +1,148 @@
+"""Data captured at ingest must match axes, events and derived statistics."""
+
+import warnings
+
+import numpy as np
+import pytest
+
+import xy
+from xy import _ooc, columns
+
+
+def scatter(x):
+    return xy.chart(xy.scatter(x, [1, 2, 3]))
+
+
+def check_disk(chart, start):
+    lo, hi = chart.figure().x_range()
+    got = chart.select_range(start - 1, start + 3, 0, 4).index.tolist()
+    picked = [chart.pick(0, i)["x"] for i in range(3)]
+    assert picked == [start, start + 1, start + 2]
+    assert (got, lo <= start and hi >= start + 2) == ([0, 1, 2], True), (lo, hi, picked, got)
+
+
+@pytest.mark.parametrize(
+    "mode", ["independent", "private_first", "disk_first", "replaced", "offset"]
+)
+def test_zone_cache_matches_actual_bytes(tmp_path, mode):
+    path = tmp_path / "data"
+    values = np.arange(3, dtype="d")
+    np.r_[values, values + 100].tofile(path)
+
+    def read(offset=0):
+        return np.memmap(path, mode="r", dtype="d", shape=(3,), offset=offset)
+
+    if mode == "offset":
+        check_disk(scatter(read()), 0)
+        check_disk(scatter(read(values.nbytes)), 100)
+    elif mode == "replaced":
+        old = read()
+        new = tmp_path / "next"
+        np.r_[values + 100, values].tofile(new)
+        new.replace(path)
+        check_disk(scatter(old), 0)
+        check_disk(scatter(read()), 100)
+    else:
+        private = (
+            np.array(read())
+            if mode == "independent"
+            else np.memmap(path, mode="c", dtype="d", shape=(3,))
+        )
+        private += 100
+        assert read().tolist() == [0, 1, 2]
+        if mode == "disk_first":
+            check_disk(scatter(read()), 0)
+            check_disk(scatter(private), 100)
+        else:
+            check_disk(scatter(private), 100)
+            check_disk(scatter(read()), 0)
+
+
+@pytest.mark.parametrize("kind", ["float", "masked", "timestamp", "duration"])
+def test_missing_row_does_not_become_a_point(kind):
+    data = {
+        "float": [1.0, np.nan, 3.0],
+        "masked": np.ma.array([1.0, 9.0, 3.0], mask=[False, True, False]),
+        "timestamp": np.array([1, "NaT", 3], dtype="datetime64[s]"),
+        "duration": np.array([1, "NaT", 3], dtype="timedelta64[s]"),
+    }[kind]
+    chart = scatter(data)
+    try:
+        fig = chart.figure()
+    except (TypeError, ValueError):
+        if kind in ("masked", "duration"):
+            return  # Unsupported input may be rejected explicitly.
+        raise
+    count = fig.build_payload()[0]["traces"][0]["n_marks"]
+    selected = chart.select_range(-1e20, 1e20, 0, 4).index.tolist()
+    assert (count, selected) == (2, [0, 2]), (count, selected, fig.x_range())
+
+
+@pytest.mark.parametrize("source", ["pandas_naive", "arrow", "pandas_utc", "pandas_pacific"])
+def test_timezone_and_nat(source):
+    pd = pytest.importorskip("pandas")
+    pa = pytest.importorskip("pyarrow")
+    tz = {"pandas_naive": None, "pandas_pacific": "America/Los_Angeles"}.get(source, "UTC")
+    dates = pd.DatetimeIndex(["2026-01-01", "2026-01-02", None], tz=tz)
+    data = (
+        pa.array(
+            [v.to_pydatetime() if not pd.isna(v) else None for v in dates],
+            type=pa.timestamp("us", tz="UTC"),
+        )
+        if source == "arrow"
+        else pd.Series(dates)
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="no explicit representation of timezones.*")
+        fig = scatter(data).figure()
+    assert fig.traces[0].x.kind == "time_ms"
+    expected = [v.value // 1_000_000 for v in dates[:2]]
+    np.testing.assert_equal(fig.traces[0].x.values, [*expected, np.nan])
+    assert fig.build_payload()[0]["traces"][0]["n_marks"] == 2
+
+
+@pytest.mark.parametrize("unit", ["ms", "D", "ns"])
+def test_bar_and_line_on_same_date_have_same_position(unit):
+    dates = np.arange("2026-01-01", "2026-01-04", dtype="datetime64[D]").astype(
+        f"datetime64[{unit}]"
+    )
+    chart = xy.chart(xy.bar(dates, [1, 2, 3]), xy.line(dates, [4, 5, 6]))
+    spec, _ = chart.figure().build_payload()
+    assert spec["x_axis"]["kind"] == "time"
+    expected = dates.astype("datetime64[ms]").astype(int).tolist()
+    assert [chart.pick(1, i)["x"] for i in range(3)] == expected
+    assert [chart.pick(0, i)["x"] for i in range(3)] == expected
+
+
+def test_replaced_file_keeps_its_own_cache_even_if_old_mapping_is_scanned(tmp_path):
+    path = tmp_path / "x"
+    np.arange(3.0).tofile(path)
+    old = _ooc.open_f64(path)
+    columns._zone_maps_for(old)
+    replacement = tmp_path / "new"
+    np.arange(100.0, 103.0).tofile(replacement)
+    replacement.replace(path)
+    new = _ooc.open_f64(path)
+    assert columns._load_zone_cache(new) is None
+    assert columns._zone_maps_for(new).min == 100
+    assert columns._zone_maps_for(old).min == 0
+    assert columns._load_zone_cache(new).min == 100
+    assert columns._zone_cache_path(new[1:]) is None
+
+
+def test_writable_array_snapshot_keeps_coordinate_color_and_size_together():
+    data = np.arange(1.0, 4.0)
+    chart = xy.chart(xy.scatter(data, data, color=data, size=data))
+    fig = chart.figure()
+    trace = fig.traces[0]
+    data[:] = [50, np.nan, 100]
+    assert trace.x is trace.y
+    assert trace.color_ch.values is trace.size_ch.values is trace.x.values
+    assert chart.pick(0, 1)["x"] == 2
+    assert chart.select_range(1, 3, 1, 3).index.tolist() == [0, 1, 2]
+    assert fig.build_payload()[0]["traces"][0]["n_marks"] == 3
+    assert fig.store.ingest(data) is not trace.x
+    assert trace.x.ingest_copies == 1
+    immutable = np.arange(3.0)
+    immutable.flags.writeable = False
+    assert fig.store.ingest(immutable).ingest_copies == 0

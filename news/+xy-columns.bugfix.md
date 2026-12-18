@@ -1,0 +1,1 @@
+Keep chart data consistent after a caller mutates a NumPy input or replaces a mapped file. Honor masked values and missing timedeltas, normalize timezone-aware dates and align datetime bars with lines.

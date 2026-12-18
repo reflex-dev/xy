@@ -1491,7 +1491,14 @@ def _bar_like(
             "so the orientation is fixed. See spec/design/polar-axes.md."
         )
     category_axis = "x" if orientation == "vertical" else "y"
-    pos, category_labels = self._axis_positions_with_labels(x, category_axis)
+    raw = self._materialize_sequence(x)
+    positions = np.asarray(raw)
+    time_positions = positions.dtype.kind == "M" or columns._is_datetime_object_array(positions)
+    if time_positions:
+        pos = columns._canonicalize(raw)[0]
+        category_labels = None
+    else:
+        pos, category_labels = self._axis_positions_with_labels(raw, category_axis)
     # Zero is legal and draws nothing, like the library-wide `line_width=0` rule.
     # A bar of no size is an ordinary DATA state, not an author error: a 0%
     # progress ring, an empty category in aggregated output, and the first frame
@@ -1627,6 +1634,7 @@ def _bar_like(
         ]
     else:
         resolved_strokes = [None] * n_series if direct_strokes is None else list(direct_strokes)
+    first_trace = len(self.traces)
     checkpoint = self._checkpoint()
     try:
         if category_labels is not None:
@@ -1695,6 +1703,10 @@ def _bar_like(
                 )
                 pos_base = np.where(row >= 0, y1, pos_base)
                 neg_base = np.where(row < 0, y1, neg_base)
+        if time_positions:
+            for trace in self.traces[first_trace:]:
+                center = trace.x if orientation == "vertical" else trace.y
+                center.kind = "time_ms"
     except Exception:
         self._rollback(checkpoint)
         raise
@@ -2419,6 +2431,12 @@ def scatter(
             palette=self.palette,
         )
         size_ch = channels.resolve_size(size, n, range_px=size_range)
+        for channel in (color_ch, size_ch, stroke_ch, *style_channels.values()):
+            if channel is not None and channel.values is not None:
+                channel.values = self.store.snapshot_channel(channel.values)
+        for paint in (color_ch, stroke_ch):
+            if paint is not None and paint.rgba is not None:
+                paint.rgba = self.store.snapshot_channel(paint.rgba)
 
         point_style: dict[str, Any] = {"opacity": opacity_value}
         if _marker_path is not None and _marker_glyph is not None:

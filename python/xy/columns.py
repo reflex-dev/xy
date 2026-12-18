@@ -21,6 +21,9 @@ from __future__ import annotations
 import datetime as dt
 import os as _os
 import struct as _struct
+import tempfile
+import weakref
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
@@ -96,23 +99,50 @@ class ZoneMaps:
 # (§27), so persist them next to the memmap and reload on the next build instead
 # of rescanning: first build pays the scan, every later build (each viewer
 # restart) loads a ~10 MB sidecar in well under a second. The cache self-
-# invalidates if the source file's size or mtime changed, or the chunk size /
-# row count no longer matches, so a stale/edited column is never trusted.
-_ZONE_CACHE_MAGIC = b"XYZONEC1"
+# invalidates if file identity, timestamps, size or chunk layout changes.
+# Generic and private memmaps remain disk-backed but skip the sidecar.
+_ZONE_CACHE_MAGIC = b"XYZONEC2"
+_ZONE_HEADER = _struct.Struct("<8sQQQQQqqQ")
 _ZONE_CACHE_SUFFIX = ".xyzones"
 # 6 f64 planes + 2 u64 planes per chunk (mirrors ZoneMaps' fields, in order).
 _ZONE_F64_FIELDS = ("mins", "maxs", "sums", "sum_sqs", "positive_mins", "positive_maxs")
 _ZONE_U64_FIELDS = ("counts", "null_counts")
 
 
+def _mapping_stamp(arr: Any) -> tuple[int, ...] | None:
+    while isinstance(getattr(arr, "base", None), np.ndarray):
+        arr = arr.base
+    return getattr(arr, "_xy_file_stamp", None)
+
+
 def _zone_cache_path(arr: Any) -> str | None:
-    bp = _ooc.backing_path(arr)
-    return (bp + _ZONE_CACHE_SUFFIX) if bp is not None else None
-
-
-def _zone_source_stamp(source: str) -> tuple[int, int]:
-    st = _os.stat(source)
-    return st.st_size, st.st_mtime_ns
+    # A path alone cannot identify a mapping. Only whole, read-only views
+    # with a stamp captured from the actual descriptor qualify for caching.
+    root = arr
+    while isinstance(getattr(root, "base", None), np.ndarray):
+        root = root.base
+    stamp = getattr(root, "_xy_file_stamp", None)
+    if (
+        not isinstance(root, np.memmap)
+        or root.mode != "r"
+        or stamp is None
+        or arr.dtype != np.float64
+        or not arr.flags.c_contiguous
+        or arr.ndim != 1
+        or arr.nbytes != stamp[2]
+        or root.offset
+        or arr.ctypes.data != root.ctypes.data
+    ):
+        return None
+    source = _ooc.backing_path(root)
+    if source is None:
+        return None
+    try:
+        if _ooc.file_stamp(_os.stat(source)) != stamp:
+            return None
+    except OSError:
+        return None
+    return source + _ZONE_CACHE_SUFFIX
 
 
 def _load_zone_cache(arr: Any) -> ZoneMaps | None:
@@ -120,15 +150,12 @@ def _load_zone_cache(arr: Any) -> ZoneMaps | None:
     path = _zone_cache_path(arr)
     if path is None or not _os.path.exists(path):
         return None
-    source = _ooc.backing_path(arr)
     try:
-        size, mtime = _zone_source_stamp(source) if source is not None else (0, 0)
         with open(path, "rb") as f:
-            head = f.read(48)
-            if len(head) != 48 or head[:8] != _ZONE_CACHE_MAGIC:
+            magic, chunk, n, *stamp, n_chunks = _ZONE_HEADER.unpack(f.read(_ZONE_HEADER.size))
+            if magic != _ZONE_CACHE_MAGIC or chunk != ZONE_CHUNK or n != len(arr):
                 return None
-            chunk, n, c_size, c_mtime, n_chunks = _struct.unpack("<QQQqQ", head[8:48])
-            if chunk != ZONE_CHUNK or n != len(arr) or c_size != size or c_mtime != mtime:
+            if tuple(stamp) != _mapping_stamp(arr):
                 return None
             expected = int((len(arr) + ZONE_CHUNK - 1) // ZONE_CHUNK) if len(arr) else 0
             if n_chunks != expected:
@@ -160,23 +187,29 @@ def _store_zone_cache(arr: Any, zm: ZoneMaps) -> None:
     """Best-effort persist of zone maps beside a memmapped column (silent on
     any failure — a read-only or full filesystem must not break ingest)."""
     path = _zone_cache_path(arr)
-    source = _ooc.backing_path(arr)
-    if path is None or source is None:
+    stamp = _mapping_stamp(arr)
+    if path is None or stamp is None:
         return
-    n_chunks = len(zm.mins)
+    tmp = None
     try:
-        size, mtime = _zone_source_stamp(source)
-        tmp = f"{path}.{_os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(_ZONE_CACHE_MAGIC)
-            f.write(_struct.pack("<QQQqQ", ZONE_CHUNK, len(arr), size, mtime, n_chunks))
+        with tempfile.NamedTemporaryFile(dir=_os.path.dirname(path), delete=False) as f:
+            tmp = f.name
+            f.write(
+                _ZONE_HEADER.pack(_ZONE_CACHE_MAGIC, ZONE_CHUNK, len(arr), *stamp, len(zm.mins))
+            )
             for name in _ZONE_F64_FIELDS:
                 np.ascontiguousarray(getattr(zm, name), dtype=np.float64).tofile(f)
             for name in _ZONE_U64_FIELDS:
                 np.ascontiguousarray(getattr(zm, name), dtype=np.uint64).tofile(f)
-        _os.replace(tmp, path)  # atomic: a concurrent reader sees whole-or-nothing
-    except OSError:
+        if path == _zone_cache_path(arr):
+            _os.replace(tmp, path)
+            tmp = None
+    except (OSError, _struct.error):
         return
+    finally:
+        if tmp is not None:
+            with suppress(OSError):
+                _os.unlink(tmp)
 
 
 def _zone_maps_for(arr: Any) -> ZoneMaps:
@@ -205,6 +238,14 @@ class Column:
     # consecutive append payloads keep byte-identical prefixes — the client's
     # tail-only GPU upload depends on it (wire-protocol §4).
     _ship_offset: float | None = field(default=None, init=False, repr=False, compare=False)
+
+    _source: weakref.ReferenceType | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def __getstate__(self) -> dict[str, Any]:
+        # Object identities are only useful in the originating process.
+        return {**vars(self), "_source": None}
 
     def __len__(self) -> int:
         return len(self.values)
@@ -349,9 +390,25 @@ class ColumnStore:
 
     def _lookup(self, arr: np.ndarray, key: tuple[int, int, int]) -> Column | None:
         hit = self._by_key.get(key)
-        if hit is not None and np.shares_memory(self._columns[hit].values, arr):
-            return self._columns[hit]
+        if hit is not None:
+            previous = self._columns[hit]
+            if np.shares_memory(previous.values, arr):
+                return previous
+            # A writable source may have changed between chart additions.
+            if (
+                previous._source is not None
+                and previous._source() is (arr.base if arr.base is not None else arr)
+                and np.array_equal(previous.values, arr, equal_nan=True)
+            ):
+                return previous
         return None
+
+    def snapshot_channel(self, values: np.ndarray) -> np.ndarray:
+        """Reuse an identical coordinate snapshot for a shared paint channel."""
+        if not values.flags.writeable or _ooc.is_memmapped(values):
+            return values
+        column = self._lookup(values, self._array_key(values)) if values.ndim == 1 else None
+        return column.values if column is not None else values.copy()
 
     def _append_canonical(
         self,
@@ -361,6 +418,13 @@ class ColumnStore:
         key: tuple[int, int, int],
         zone: ZoneMaps | None,
     ) -> Column:
+        source = None
+        if copies == 0 and arr.flags.writeable and not _ooc.is_memmapped(arr):
+            owner = arr.base if arr.base is not None else arr
+            if isinstance(owner, np.ndarray):
+                source = weakref.ref(owner)
+            arr = arr.copy()
+            copies += 1
         col = Column(
             id=len(self._columns),
             values=arr,
@@ -368,8 +432,11 @@ class ColumnStore:
             _zone=zone,
             ingest_copies=copies,
         )
+        col._source = source
         self._columns.append(col)
         self._by_key[key] = col.id
+        if source is not None:
+            self._by_key[self._array_key(arr)] = col.id
         return col
 
     def _ingest_canonical(
@@ -560,19 +627,37 @@ def _arrow_to_numpy(data: Any) -> tuple[npt.NDArray[Any], int] | None:
 def _canonicalize(data: Any) -> tuple[npt.NDArray[np.float64], str, int]:
     """To contiguous f64 (+ time detection), counting copies honestly (§29)."""
     arrow_copies = 0
+    if np.ma.isMaskedArray(data):
+        mask = np.ma.getmaskarray(data)
+        if mask.any():
+            if data.dtype.kind in "mM":
+                data = data.filled("NaT")
+            elif data.dtype.kind in "iuf":
+                data = data.astype(np.float64).filled(np.nan)
+            else:
+                raise ValueError("masked columns must be real numeric or datetime-like")
+            arrow_copies = 1
     arrow = _arrow_to_numpy(data)
     if arrow is not None:
         data, arrow_copies = arrow
     # pandas Series / Index / Arrow-backed things all expose to_numpy.
     elif hasattr(data, "to_numpy"):
-        data = data.to_numpy()
+        if getattr(getattr(data, "dtype", None), "tz", None) is not None:
+            data = data.to_numpy(dtype="datetime64[ms]")
+            arrow_copies = 1
+        else:
+            data = data.to_numpy()
     arr = np.asarray(data)
     if arr.ndim != 1:
         raise ValueError(f"columns must be 1-D, got shape {arr.shape}")
 
     kind = "float"
     copies = arrow_copies
-    if np.issubdtype(arr.dtype, np.datetime64) or _is_datetime_object_array(arr):
+    if np.issubdtype(arr.dtype, np.timedelta64):
+        missing = np.isnat(arr)
+        arr, copies = _astype_counted(arr, np.float64, copies)
+        arr[missing] = np.nan
+    elif np.issubdtype(arr.dtype, np.datetime64) or _is_datetime_object_array(arr):
         arr, copies = _datetime_to_float_ms(arr, copies)
         kind = "time_ms"
     else:

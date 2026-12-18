@@ -56,6 +56,27 @@ over quantiles — stats in Rust, assembly in Python) · multi-resolution tile
 generation (`tiles.rs` ✅, including stable-domain incremental updates) ·
 Rust-owned streaming column buffers (plan: `stream.rs`, §5 below).
 
+### Canonical snapshots and file-backed statistics
+
+A writable in-memory coordinate array is copied at ingestion. Reusing its
+unchanged values within the same figure can share the captured column,
+including a scatter channel sourced from that coordinate array. Non-writable
+arrays and memory maps can be borrowed. Keep their backing storage unchanged
+while the chart uses it. Copy counts appear in the memory report. Rebuild or
+append through chart APIs to publish new values.
+
+Only full read-only mappings opened by the XY f64 loader or builder use a
+persistent sidecar. The loader records the file identity and timestamps from
+the opened descriptor. Cache version 2 checks these alongside size, row
+count and chunk size. A slice, offset, unverified external mapping or private
+copy-on-write view computes statistics directly from its own bytes. Cache
+misses and unavailable filesystems leave the actual data usable.
+
+Masked numeric positions and missing durations are missing samples. Finite
+durations retain their input unit. Timezone-bearing timestamps use the UTC
+instant in epoch milliseconds. Date positions on bar and column plots use
+the same units as lines, including horizontal orientation.
+
 ## 2. Module boundaries (crate layout)
 
 ```
