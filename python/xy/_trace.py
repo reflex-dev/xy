@@ -33,6 +33,8 @@ class Trace:
     rgba_grid: Optional[tuple[Column, Column, Column, Column]] = None
     grid_shape: Optional[tuple[int, int]] = None  # (rows, columns)
     count: Optional[int] = None
+    # Retain original aggregates when the display channel is logarithmic.
+    hexbin_values: Optional[Column] = None
     # Rect-like marks ship four geometry columns. `x`/`y` remain conventional
     # center/value columns for bars; independent-segment traces may alias x0/y0
     # because their endpoint columns drive payloads and autorange directly.
@@ -48,8 +50,6 @@ class Trace:
     # normalized paint channel sent to renderers.
     colorbar_domain: Optional[tuple[float, float]] = None
     colorbar_scale: str = "linear"
-    # Retain original aggregates when the display channel is logarithmic.
-    hexbin_values: Optional[Column] = None
     # Independent per-mark outline paint.  ``None`` means the mark family has
     # no outline; a constant ``None`` color inside the channel means
     # edgecolors="face" and is resolved against color_ch by the renderers.
