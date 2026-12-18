@@ -108,7 +108,14 @@ Object.assign(ChartView.prototype, {
       const xMeta = cpu.xMeta || g.xMeta;
       const yMeta = cpu.yMeta || g.yMeta;
       const rawX = this._decodeValue(cpu.x, xMeta, hit.index);
-      const rawY = this._decodeValue(cpu.y, yMeta, hit.index);
+      let rawY = this._decodeValue(cpu.y, yMeta, hit.index);
+      // The polar bar endpoint is cumulative. Match Python's semantic
+      // readout for a wind-rose speed band by subtracting its own baseline.
+      if (g.trace.style?.role === "wind-rose") {
+        rawY -= cpu.value0
+          ? this._decodeValue(cpu.value0, g.value0Meta, hit.index)
+          : (g.value0Const ?? 0);
+      }
       const [x, xKind] = this._sourceDisplayValue(g, "x", rawX, xMeta && xMeta.kind);
       const [y, yKind] = this._sourceDisplayValue(g, "y", rawY, yMeta && yMeta.kind);
       row.x = x;

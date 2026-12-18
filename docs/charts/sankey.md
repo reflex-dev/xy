@@ -315,7 +315,7 @@ for a denser graph when the extra layout work improves the result.
 | `links` | `(source, target, value)` triples describing each flow. |
 | `nodes` | Explicit node order; defaults to first appearance in `links`. |
 | `colors` | One CSS color per node, following node order. |
-| `node_width` | Node width as a fraction of the diagram, between 0 and 1. |
+| `node_width` | Positive fraction of the diagram width. Use less than `1 / layers` to leave space for links. |
 | `node_padding` | Vertical gap between nodes in a layer, between 0 and 1. |
 | `align` | Node alignment: `"justify"`, `"left"`, `"right"`, or `"center"`. |
 | `iterations` | Number of crossing-minimization sweeps. |

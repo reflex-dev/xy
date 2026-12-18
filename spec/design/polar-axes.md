@@ -465,6 +465,26 @@ using compass convention `zero="N"` plus clockwise angles. The client subdivides
 each sector arc by the span-proportional formula in §5, SVG uses true arc
 commands, and raster flattens the same sector to a polygon.
 
+Radar keys and array baselines need only one entry per authored spoke.
+Validate key uniqueness on the authored points. The closing vertex reuses
+the first point's baseline and identity at the angle of a full turn.
+For keyed animation, derive a separate binary key for that vertex using
+the same role separation as errorbar caps. Exact picks return the original
+application key at both ends.
+
+Pie and wind rose factories default to degrees, north at zero and clockwise
+angles. An authored axis overrides only the geometry fields it sets. A label
+or tick style preserves the compass. When the caller requests radians,
+generate the wedges and angular readout in radians too. Wind directions
+are always binned from degree inputs. A wind rose marks its generated bars
+with the `wind-rose` role. The browser and exact picks subtract the baseline
+from the cumulative radial endpoint, so each tooltip reports the count for
+that speed band. Ordinary floating bars still report their endpoint.
+
+Pie shares are computed after scaling by the largest weight. Display values
+stay in their original units, including when a sum of finite weights would
+overflow a double.
+
 A bar's angular width may vary per bar. Equal widths ship through the compact
 bar path (one scalar width, `BAR_VS`); unequal widths ship four edge columns,
 which under polar *are* an annular sector — `(x0, x1)` is the angular span and

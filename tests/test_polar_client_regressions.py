@@ -990,3 +990,30 @@ setTimeout(() => {
     assert result["ascIn"] and not result["ascOut"], result
     assert result["wideIn"] and not result["wideOut"], result
     assert result["seamIn"] and result["seamAlsoIn"] and not result["seamOut"], result
+
+
+def test_wind_rose_tooltip_reports_each_speed_band(tmp_path: Path) -> None:
+    chromium = find_chromium()
+    if chromium is None:
+        pytest.skip("Chromium unavailable")
+    rose = xy.wind_rose([0, 0, 0], [1, 1, 9], sectors=4, speed_bins=[2, 10], width=400, height=400)
+    probe = """
+<script>
+  const view = window.__fcProbeView;
+  view._drawNow();
+  const counts = view.gpuTraces.map((g,i) => {
+    const hit = view._barHover(g, 0, i === 0 ? 1 : 2.5);
+    const items = view._tooltipItems(view._localRow(hit));
+    return Number(items.find(item => item.label === "count").value);
+  });
+  document.body.setAttribute("data-xy-rose-counts", JSON.stringify({counts}));
+</script>
+"""
+    result = run_browser_probe(
+        chromium,
+        probe_document(rose, probe),
+        tmp_path / "counts.html",
+        "data-xy-rose-counts",
+        label="wind rose counts",
+    )
+    assert result["counts"] == [2, 1]

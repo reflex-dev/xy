@@ -1,0 +1,1 @@
+Correct histogram boundary counts, horizontal distribution labels, four-bin violins, polar axes, radar closure and wind rose readouts. Preserve bar series names, finite stack segments and relative weights at extreme magnitudes. Reject empty densities and overlapping Sankey layers. Failed mark and style updates now preserve the original colors.

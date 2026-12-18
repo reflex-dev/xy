@@ -561,6 +561,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         declarative component API. Reflex integrations should derive ordinary
         mark props/styles from Reflex state instead of maintaining XY state.
         """
+        updates = {}
         for state, value in (
             ("hover", hover),
             ("selected", selected),
@@ -568,7 +569,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
         ):
             style = self._optional_state_style(value, f"mark_style {state}")
             if style:
-                self.mark_style[state] = {**self.mark_style.get(state, {}), **style}
+                updates[state] = {**self.mark_style.get(state, {}), **style}
+        self.mark_style.update(updates)
         return self
 
     # -- trace builders -----------------------------------------------------

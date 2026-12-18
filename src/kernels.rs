@@ -4764,17 +4764,22 @@ fn histogram_threads(n: usize, n_bins: usize) -> usize {
 /// scatter increment dominates and can't vectorize (see simd.rs rules).
 fn histogram_count(data: &[f64], lo: f64, hi: f64, bins: &mut [u64]) -> u64 {
     let n_bins = bins.len();
+    let width = (hi - lo) / n_bins as f64;
     let scale = n_bins as f64 / (hi - lo);
     let mut total = 0u64;
     for &v in data {
         if !v.is_finite() || v < lo || v > hi {
             continue;
         }
-        let idx = if v == hi {
-            n_bins - 1
-        } else {
-            (((v - lo) * scale) as usize).min(n_bins - 1)
-        };
+        // The scaled estimate can round across an edge, e.g. 0.29 * 100
+        // rounds below 29. Compare with the edges emitted by np.linspace
+        // before counting. The last bin includes the rightmost endpoint.
+        let mut idx = (((v - lo) * scale) as usize).min(n_bins - 1);
+        if idx > 0 && v < lo + idx as f64 * width {
+            idx -= 1;
+        } else if idx + 1 < n_bins && v >= lo + (idx + 1) as f64 * width {
+            idx += 1;
+        }
         bins[idx] += 1;
         total += 1;
     }
@@ -7649,6 +7654,22 @@ mod fuzz {
             };
             assert_eq!(norm[i].to_bits(), r.to_bits(), "normalize i={i}");
         }
+    }
+
+    #[test]
+    fn uniform_histogram_respects_emitted_edges() {
+        let edge = 0.29_f64;
+        let values = [
+            f64::from_bits(edge.to_bits() - 1),
+            edge,
+            f64::from_bits(edge.to_bits() + 1),
+            1.0,
+        ];
+        let mut counts = [0.0; 100];
+        assert_eq!(histogram_uniform(&values, 0., 1., &mut counts), 4);
+        assert_eq!(counts[28], 1.);
+        assert_eq!(counts[29], 2.);
+        assert_eq!(counts[99], 1.);
     }
 
     #[test]
