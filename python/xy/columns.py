@@ -121,7 +121,7 @@ def _zone_cache_path(arr: Any) -> str | None:
     root = arr
     while isinstance(getattr(root, "base", None), np.ndarray):
         root = root.base
-    stamp = getattr(root, "_xy_file_stamp", None)
+    stamp = _mapping_stamp(root)
     if (
         not isinstance(root, np.memmap)
         or root.mode != "r"
@@ -488,27 +488,24 @@ class ColumnStore:
             raise ValueError(f"x and y must have equal length, got {len(x_arr)} and {len(y_arr)}")
         x_key = self._array_key(x_arr)
         y_key = self._array_key(y_arr)
+        if x_key == y_key and np.shares_memory(x_arr, y_arr):
+            shared = self._ingest_canonical(x_arr, x_kind, x_copies, defer_zone_maps=False)
+            return shared, shared
         x_hit = self._lookup(x_arr, x_key)
         y_hit = self._lookup(y_arr, y_key)
-        if (
-            x_hit is not None
-            or y_hit is not None
-            or (x_key == y_key and np.shares_memory(x_arr, y_arr))
-        ):
-            return (
-                self._ingest_canonical(
-                    x_arr,
-                    x_kind,
-                    x_copies,
-                    defer_zone_maps=False,
-                ),
-                self._ingest_canonical(
-                    y_arr,
-                    y_kind,
-                    y_copies,
-                    defer_zone_maps=False,
-                ),
-            )
+        if x_hit is not None or y_hit is not None:
+            # Looking up a writable source compares the entire snapshot.
+            # Reuse the result even when its partner needs a new column.
+            if x_hit is None:
+                x_hit = self._append_canonical(
+                    x_arr, x_kind, x_copies, x_key, _zone_maps_for(x_arr)
+                )
+            if y_hit is None:
+                y_hit = self._append_canonical(
+                    y_arr, y_kind, y_copies, y_key, _zone_maps_for(y_arr)
+                )
+            _ = x_hit.zone, y_hit.zone
+            return x_hit, y_hit
         # Disk-backed columns reuse a persisted sidecar when fresh, skipping the
         # scan entirely (§22/§27 zone-map cache); otherwise the fused pair fold
         # does both columns in a single pass, and each result is cached.

@@ -65,6 +65,12 @@ arrays and memory maps can be borrowed. Keep their backing storage unchanged
 while the chart uses it. Copy counts appear in the memory report. Rebuild or
 append through chart APIs to publish new values.
 
+A paired ingest compares each distinct shared writable source once, even
+when only one coordinate is already present. XY owns the vectors it
+generates for error-bar endpoints and scalar area baselines. Those arrays
+enter the store read-only without an additional snapshot. Supplied area
+baselines retain the ordinary coordinate ownership rules.
+
 For two new, distinct coordinates, ABI v48 adds
 `xy_zone_maps_pair_snapshot`. Either output snapshot pointer may be null.
 Each non-null pointer addresses a separate caller-owned f64 destination,

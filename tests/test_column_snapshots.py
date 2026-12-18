@@ -269,3 +269,63 @@ def test_unaligned_byte_view_becomes_one_aligned_owned_column():
         assert col.ingest_copies == 1
         assert col.values.tolist() == [0, 1, 2, 3]
         assert col.zone.max == 3
+
+
+def test_shared_pair_verifies_each_writable_source_once(monkeypatch):
+    x, y = np.arange(8.0), np.arange(8.0) + 10
+    x[1] = np.nan
+    store = columns.ColumnStore()
+    xc = store.ingest(x, defer_zone_maps=True)
+    yc = store.ingest(y, defer_zone_maps=True)
+    original_equal = np.array_equal
+    checks = []
+
+    def count_checks(a, b, **kwargs):
+        checks.append(id(b))
+        return original_equal(a, b, **kwargs)
+
+    monkeypatch.setattr(np, "array_equal", count_checks)
+    first, second = store.ingest_pair(x, y)
+    assert first is xc and second is yc
+    assert first._zone is not None and second._zone is not None
+    assert checks == [id(x), id(y)]
+
+    checks.clear()
+    first, second = store.ingest_pair(x, x)
+    assert first is second is xc
+    assert checks == [id(x)]
+
+    checks.clear()
+    y[0] = 123
+    first, second = store.ingest_pair(x, y)
+    assert checks == [id(x), id(y)]
+    assert first is xc and second is not yc
+    assert second.max == 123 and yc.max == 17
+    y[0] = 456
+    assert second.values[0] == 123
+
+
+@pytest.mark.parametrize("cap_size", [0.0, 0.25])
+def test_errorbar_owns_computed_coordinates_without_copying_again(cap_size):
+    x, y, err = np.arange(4.0), np.arange(4.0) + 10, np.ones(4)
+    fig = xy.chart(xy.errorbar(x, y, xerr=err, yerr=err, cap_size=cap_size)).figure()
+    before = fig.build_payload()
+    for source in (x, y, err):
+        assert source.flags.writeable
+        source[:] = 30
+    assert fig.build_payload() == before
+    generated = fig.store.columns[2:]
+    assert len(generated) == (8 if cap_size else 4)
+    assert all(column.ingest_copies == 0 for column in generated)
+    vertical, horizontal = fig.traces
+    np.testing.assert_equal(vertical.y0.values[:4], np.arange(4.0) + 9)
+    np.testing.assert_equal(horizontal.x1.values[:4], np.arange(4.0) + 1)
+
+
+def test_area_skips_only_the_generated_baseline_copy():
+    x, y, base = np.arange(4.0), np.arange(4.0) + 10, np.full(4, -2.0)
+    scalar, supplied = xy.chart(xy.area(x, y, base=-2), xy.area(x, y, base=base)).figure().traces
+    base[:] = 123
+    np.testing.assert_equal(scalar.base.values, supplied.base.values)
+    assert supplied.base.ingest_copies == 1
+    assert scalar.base.ingest_copies == 0

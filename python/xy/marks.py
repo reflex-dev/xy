@@ -1315,6 +1315,27 @@ def triangle_mesh(
         raise
 
 
+def _error_segments(
+    positions: np.ndarray, low: np.ndarray, high: np.ndarray, cap: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build error bar endpoints once, sharing only geometry created by XY."""
+    if cap > 0.0:
+        left, right = positions - cap, positions + cap
+        endpoints = (
+            np.concatenate((positions, left, left)),
+            np.concatenate((positions, right, right)),
+            np.concatenate((low, low, high)),
+            np.concatenate((high, low, high)),
+        )
+        for values in endpoints:
+            values.flags.writeable = False
+        return endpoints
+    # Both extents are fresh arithmetic results. Leave the position column
+    # alone since it may refer to a caller's original storage.
+    low.flags.writeable = high.flags.writeable = False
+    return positions, positions, low, high
+
+
 def _error_extent(
     value: Union[Scalar, ArrayLike], n: int, center: np.ndarray, label: str
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1512,6 +1533,7 @@ def _bar_like(
         width = 0.8
         if time_positions:
             gaps = _distinct_position_gaps(pos)
+            # A single date has no spacing to infer. Use one day in milliseconds.
             width *= float(gaps.min()) if gaps.size else 86_400_000.0
     # Zero is legal and draws nothing, like the library-wide `line_width=0` rule.
     # A bar of no size is an ordinary DATA state, not an author error: a 0%
@@ -1849,11 +1871,12 @@ def area(
     checkpoint = self._checkpoint()
     try:
         xc, yc = self._ingest_xy(x, y, "area")
-        bc = (
-            self.store.ingest(np.full(len(xc), self._finite_scalar(base, "area base")))
-            if np.isscalar(base)
-            else self.store.ingest(base)
-        )
+        if np.isscalar(base):
+            baseline = np.full(len(xc), self._finite_scalar(base, "area base"))
+            baseline.flags.writeable = False
+            bc = self.store.ingest(baseline)
+        else:
+            bc = self.store.ingest(base)
         if len(bc) != len(xc):
             raise ValueError(f"area base must have length {len(xc)}, got {len(bc)}")
         if self.coords != "polar" and not kernels.is_sorted(xc.values):
@@ -2021,14 +2044,7 @@ def errorbar(
         if yerr is not None:
             low, high = _error_extent(yerr, n, yvals, "errorbar yerr")
             cap = _auto_cap_size(xvals) if cap_size is None else cap_size
-            if cap > 0.0:
-                x0 = np.concatenate((xvals, xvals - cap, xvals - cap))
-                x1 = np.concatenate((xvals, xvals + cap, xvals + cap))
-                y0 = np.concatenate((low, low, high))
-                y1 = np.concatenate((high, low, high))
-            else:
-                # No caps: ship only the n main segments, not 2n degenerate ones.
-                x0, x1, y0, y1 = xvals, xvals, low, high
+            x0, x1, y0, y1 = _error_segments(xvals, low, high, cap)
             self._append_segment_trace(
                 "errorbar",
                 x0,
@@ -2047,13 +2063,7 @@ def errorbar(
         if xerr is not None:
             low, high = _error_extent(xerr, n, xvals, "errorbar xerr")
             cap = _auto_cap_size(yvals) if cap_size is None else cap_size
-            if cap > 0.0:
-                x0 = np.concatenate((low, low, high))
-                x1 = np.concatenate((high, low, high))
-                y0 = np.concatenate((yvals, yvals - cap, yvals - cap))
-                y1 = np.concatenate((yvals, yvals + cap, yvals + cap))
-            else:
-                x0, x1, y0, y1 = low, high, yvals, yvals
+            y0, y1, x0, x1 = _error_segments(yvals, low, high, cap)
             self._append_segment_trace(
                 "errorbar",
                 x0,
