@@ -318,7 +318,7 @@ def test_minor_locator_preserves_custom_category_labels():
         plt.close(fig)
 
 
-@pytest.mark.parametrize("lo,hi", [(1, 1.000001), (1000000, 1000001)])
+@pytest.mark.parametrize("lo,hi", [(1, 1.000001), (1000000, 1000001), (0.1, 0.1000001)])
 def test_automatic_colorbar_preserves_distinct_values(monkeypatch, lo, hi):
     labels = []
     original = _raster._Cmd.text
@@ -335,8 +335,16 @@ def test_automatic_colorbar_preserves_distinct_values(monkeypatch, lo, hi):
     assert all(value in labels for value in ticks)
 
 
-@pytest.mark.parametrize("start,end", [("0001", "0003"), ("275759", "275762")])
-def test_client_calendar_keeps_utc_year_and_stops_at_date_limit(start, end):
+@pytest.mark.parametrize(
+    "start,end,expected",
+    [
+        ("0000", "0002", ["0000-01", "0000-07", "0001-01", "0001-07", "0002-01"]),
+        ("0001", "0003", ["0001-01", "0001-07", "0002-01", "0002-07", "0003-01"]),
+        ("0099", "0101", ["0099-01", "0099-07", "0100-01", "0100-07", "0101-01"]),
+        ("275759", "275762", ["275759-01", "275760-01"]),
+    ],
+)
+def test_client_calendar_keeps_utc_year_and_stops_at_date_limit(start, end, expected):
     import shutil
     import subprocess
     from pathlib import Path
@@ -357,6 +365,4 @@ def test_client_calendar_keeps_utc_year_and_stops_at_date_limit(start, end):
         timeout=5,
     )
     ticks = json.loads(output)
-    assert len(ticks) >= 2
-    assert ticks == sorted(set(ticks))
-    assert ticks[0] == lo and ticks[-1] <= hi
+    assert ticks == np.array(expected, dtype="datetime64[ms]").astype(np.int64).tolist()
