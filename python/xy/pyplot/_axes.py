@@ -59,7 +59,7 @@ from ._colors import (
 from ._fmt import parse_fmt
 from ._markers import marker_render_spec
 from ._mathtext import mathtext_italic_ranges, mathtext_to_unicode
-from ._plot_types import PlotTypeMixin
+from ._plot_types import PlotTypeMixin, _gouraud_texture
 from ._rc import RcParams, rc_figsize_px, rcParams
 from ._ticker import (
     AsinhLocator,
@@ -436,6 +436,21 @@ def _clip_infinite_line(
         np.asarray([start[1], stop[1]], dtype=np.float64),
         np.asarray([start[2], stop[2]], dtype=np.float64),
     )
+
+
+def _project_gouraud(entry: dict[str, Any], scales: dict[str, Any]) -> None:
+    """Rasterize the original vertices in the same space as the other marks."""
+    x, y, topology, cmap = entry["_gouraud"]
+    gx, gy, render = _gouraud_texture(
+        _scale_values(x, scales["x"]),
+        _scale_values(y, scales[entry["y_axis"]]),
+        topology,
+        entry["source_z"],
+        cmap,
+    )
+    entry["args"] = (render(entry["kwargs"]["domain"]),)
+    entry["kwargs"].update(x=gx, y=gy)
+    entry["_gouraud_render"] = render
 
 
 def _transform_entry_axis(entry: dict[str, Any], axis: str, old: Any, new: Any) -> None:
@@ -1857,11 +1872,14 @@ class Axes(PlotTypeMixin):
             for key in [k for k, v in kw.items() if v is None]:
                 del kw[key]
         host = self._y2_of or self
-        for axis in ("x", "y"):
-            key = "y2" if axis == "y" and self._y2_of is not None else axis
-            spec = host._scale_specs[key]
-            if spec["name"] != "linear":
-                _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
+        if "_gouraud" in entry:
+            _project_gouraud(entry, host._scale_specs)
+        else:
+            for axis in ("x", "y"):
+                key = "y2" if axis == "y" and self._y2_of is not None else axis
+                spec = host._scale_specs[key]
+                if spec["name"] != "linear":
+                    _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
         host._entries.append(entry)
         for axis in ("x", "y"):
             key = "y2" if axis == "y" and self._y2_of is not None else axis
@@ -6546,7 +6564,10 @@ class Axes(PlotTypeMixin):
         for entry in host._entries:
             if axis == "y" and entry.get("y_axis", "y") != key:
                 continue
-            _transform_entry_axis(entry, axis, old, new)
+            if "_gouraud" in entry:
+                _project_gouraud(entry, {**host._scale_specs, key: new})
+            else:
+                _transform_entry_axis(entry, axis, old, new)
         props = self._axis_props(axis)
         if "domain" in props:
             props["domain"] = tuple(

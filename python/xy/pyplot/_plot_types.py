@@ -1138,7 +1138,6 @@ def _gouraud_texture(
     vx, vy = x[topology], y[topology]
     if not np.isfinite(vx).all() or not np.isfinite(vy).all():
         raise ValueError("tripcolor requires finite vertex coordinates")
-    topology = topology.copy()
 
     def centers(vertices: np.ndarray) -> np.ndarray:
         lo, hi = float(vertices.min()), float(vertices.max())
@@ -6067,7 +6066,6 @@ class PlotTypeMixin:
                 raise ValueError("tripcolor Gouraud shading requires finite values")
             values = values.copy()
             cmap_value = "viridis" if cmap is None else cmap
-            gx, gy, render = _gouraud_texture(x, y, topology, values, cmap_value)
             _, domain, _ = normalize_scalar_grid(values, None, vmin, vmax)
             if domain is None:
                 domain = (float(values.min()), float(values.max()))
@@ -6075,17 +6073,14 @@ class PlotTypeMixin:
                 "@mark",
                 {
                     "factory": "heatmap",
-                    "args": (render(domain),),
                     "kwargs": {
-                        "x": gx,
-                        "y": gy,
                         "colormap": resolve_cmap(cmap_value),
                         "domain": domain,
                         "name": None if label is None else str(label),
                         "opacity": 1.0 if alpha is None else float(alpha),
                     },
                     "source_z": values,
-                    "_gouraud_render": render,
+                    "_gouraud": (x.copy(), y.copy(), topology.copy(), cmap_value),
                 },
             )
             return PolyCollection(self, entry)

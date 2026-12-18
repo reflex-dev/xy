@@ -202,3 +202,55 @@ def test_scatter_transform_survives_numeric_color_filtering(keep):
     trace = fig._charts()[0].figure().traces[0]
     np.testing.assert_array_equal(trace.x.values, [101, 102, 103] if keep else [101, 103])
     np.testing.assert_array_equal(trace.y.values, [204, 205, 206] if keep else [204, 206])
+
+
+@pytest.mark.parametrize(
+    ("scale", "options", "x"),
+    [
+        ("symlog", {"linthresh": 1}, [0, 10, 1]),
+        ("asinh", {}, [0, 10, 1]),
+        ("logit", {}, [0.1, 0.9, 0.2]),
+        ("function", {"functions": (np.square, np.sqrt)}, [0, 10, 1]),
+    ],
+)
+@pytest.mark.parametrize("before", [True, False])
+def test_gouraud_scales_project_vertices_before_interpolating(scale, options, x, before):
+    fig, ax = plt.subplots()
+    if before:
+        ax.set_xscale(scale, **options)
+    mesh = ax.tripcolor(x, [0, 0, 10], [1, 2, 3], triangles=[[0, 1, 2]], shading="gouraud")
+    if not before:
+        ax.set_xscale(scale, **options)
+    ax.set_yscale("asinh")
+    assert ax.get_xlim() == pytest.approx((min(x), max(x)))
+    assert ax.get_ylim() == pytest.approx((0, 10))
+    mesh.set_clim(0, 4)
+    projected = ax.xaxis.get_transform().transform(x)
+    expected, ref = plt.subplots()
+    ref.tripcolor(
+        projected,
+        [0, 0, np.arcsinh(10)],
+        [1, 2, 3],
+        triangles=[[0, 1, 2]],
+        shading="gouraud",
+        vmin=0,
+        vmax=4,
+    )
+    ax.set_axis_off()
+    ref.set_axis_off()
+    assert _export(fig) == _export(expected)
+    ax.set_xscale("linear")
+    assert ax.get_xlim() == pytest.approx((min(x), max(x)))
+
+
+@pytest.mark.parametrize("bound", [{"vmin": -8}, {"vmax": 18}])
+def test_colorbar_created_after_clim_uses_updated_image_limits(bound):
+    def render(initial):
+        fig, ax = plt.subplots()
+        image = ax.imshow(np.arange(9).reshape(3, 3), **initial)
+        if initial == bound:
+            image.set_clim(0, 10)
+        fig.colorbar(image)
+        return _export(fig)
+
+    assert render(bound) == render({"vmin": 0, "vmax": 10})

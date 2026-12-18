@@ -73,6 +73,8 @@ def _set_entry_clim(artist: "Artist", vmin: Any = None, vmax: Any = None) -> Non
         # texture as well as its guide when the scalar domain changes.
         entry["args"] = (entry["_gouraud_render"](domain),)
     entry["kwargs"]["domain"] = domain
+    if "_mpl_domain" in entry:
+        entry["_mpl_domain"] = domain
     axes = artist._axes
     # A live colorbar derived from this mappable tracks the new limits, as in
     # matplotlib where the colorbar shares the mappable's norm.
