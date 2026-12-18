@@ -160,7 +160,34 @@ def test_finite_extreme_bypasses_an_unrepresentable_pyramid(monkeypatch):
     assert grid[0, 0] == grid[-1, -1] == 255
 
 
-def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path):
+@pytest.mark.parametrize("scale,lo", [("log", 1.7e18), ("symlog", 1.7e18), ("symlog", -1.7e18)])
+def test_narrow_nonlinear_window_keeps_distinct_clusters(monkeypatch, scale, lo):
+    monkeypatch.setattr(interaction, "SCATTER_DENSITY_THRESHOLD", 10)
+    monkeypatch.setattr(_density, "SCAN_ROWS", 77)
+    hi = lo + 1024
+    values = np.repeat([lo - 256, lo, lo + 512, hi, hi + 256], 100)
+    fig = xy.chart(
+        xy.scatter(values, np.ones_like(values), density=True),
+        xy.x_axis(type_=scale, domain=(lo, hi)),
+        xy.y_axis(domain=(0, 2)),
+    ).figure()
+    spec, parts = fig.build_payload_split()
+    initial = spec["traces"][0]
+    d = initial["density"]
+    grid = np.frombuffer(parts[spec["columns"][d["buf"]]["buf"]], np.uint8).reshape(d["h"], d["w"])
+    update, zoom, _ = _view(fig, (lo, hi, 0, 2))
+    for entry, bins in [(initial, grid), (update, zoom)]:
+        assert entry["visible"] == 300
+        assert entry["density"]["max"] == 100
+        first, middle, last = np.flatnonzero(bins.any(axis=0))
+        assert first == 0 and last == bins.shape[1] - 1
+        assert abs(middle - bins.shape[1] / 2) <= 1
+
+
+@pytest.mark.parametrize(
+    "scale,t,step", [("linear", 1.7e9, 1), ("log", 1.7e18, 256), ("symlog", -1.7e18, 256)]
+)
+def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path, scale, t, step):
     from conftest import run_browser_probe
     from xy.export import find_chromium
 
@@ -169,10 +196,9 @@ def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path):
         if os.environ.get("XY_REQUIRE_BROWSER"):
             pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium installation was found")
         pytest.skip("Chromium unavailable")
-    t = 1_700_000_000.0
     chart = xy.chart(
-        xy.scatter(np.repeat([t, t + 1], 150000), np.linspace(0, 1, 300000), density=True),
-        xy.x_axis(domain=(t - 1, t + 2)),
+        xy.scatter(np.repeat([t, t + step], 150000), np.linspace(0, 1, 300000), density=True),
+        xy.x_axis(type_=scale, domain=(t - step, t + 2 * step)),
         xy.y_axis(domain=(0, 1)),
         width=600,
         height=300,
@@ -193,7 +219,16 @@ def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path):
           samples[Math.abs(u - 1/3) < .02 ? 0 : Math.abs(u - 2/3) < .02 ? 1 : 2]++;
         }
       }
-      document.body.dataset.epoch = JSON.stringify({samples});
+      let zoomOut = null;
+      if (view.axes.x.scale === "symlog") {
+        const g = view.gpuTraces[0];
+        const start = g.density.xRange[0];
+        view.view.ranges.x = [start, -start];
+        view._drawDensity(g);
+        const prog = view.densityProg;
+        zoomOut = gl.getUniform(prog, gl.getUniformLocation(prog, "u_view"))[1];
+      }
+      document.body.dataset.epoch = JSON.stringify({samples, zoomOut});
     """
     result = run_browser_probe(
         chromium,
@@ -204,3 +239,7 @@ def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path):
     )
     left, right, elsewhere = result["samples"]
     assert left and right and not elsewhere
+    if scale == "symlog":
+        start = t - step
+        span = -np.log1p(3 * step / (start - 1))
+        assert result["zoomOut"] == pytest.approx(2 * np.log1p(-start) / span)
