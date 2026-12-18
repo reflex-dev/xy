@@ -7474,6 +7474,9 @@ class Axes(PlotTypeMixin):
         if locator is None and formatter is None and minor_locator is None and not is_log:
             return
         spec = self._scale_specs.get(key) or {"name": "linear"}
+        fixed_positions = isinstance(locator, FixedLocator) or (
+            locator is None and "tick_values" in props
+        )
         authored_labels = list(props["tick_labels"]) if "tick_labels" in props else None
         lo, hi = self._ticker_view(key, props)
         auto_log = False
@@ -7532,17 +7535,12 @@ class Axes(PlotTypeMixin):
         elif spec.get("name") != "linear":
             props["tick_labels"] = [f"{value:g}" for value in ticks]
         elif (
-            isinstance(locator, MultipleLocator)
-            and not locator._offset
+            not fixed_positions
             and not angular
             and not props.get("format")
             and not self._axis_holds_datetimes("y" if key == "y2" else key)
         ):
-            # A computed ladder such as pi/2 needs the precision of its step.
-            # Supplying generated positions alone treats them as authored ticks.
-            from .._svg import _fmt_linear
-
-            props["tick_labels"] = [_fmt_linear(value, locator._base) for value in ticks]
+            props["tick_labels"] = _generated_tick_labels(locator, ticks)
         else:
             props.pop("tick_labels", None)
         if len(ticks):
@@ -10096,6 +10094,28 @@ def _locator_tick_values(
         return np.asarray([], dtype=float)
     values = np.asarray(locator.tick_values(lo_datetime, hi_datetime), dtype=float).reshape(-1)
     return values * unit
+
+
+def _generated_tick_labels(locator: Any, ticks: np.ndarray) -> list[str]:
+    """Format a computed ladder once for every renderer, keeping the original positions."""
+    from .._svg import _fmt_linear
+
+    if isinstance(locator, MultipleLocator):
+        step = locator._base
+    else:
+        gaps = np.diff(np.unique(ticks))
+        step = float(gaps.min()) if gaps.size else 1.0
+    labels = [_fmt_linear(float(v), step) for v in ticks]
+    if isinstance(locator, MultipleLocator) and not locator._offset:
+        return labels
+    # An offset or an irregular locator can place ticks between step multiples.
+    # Keep those digits while stripping arithmetic noise from generated values.
+    for i, value in enumerate(ticks):
+        if abs(float(labels[i]) - value) > 4 * math.ulp(value):
+            labels[i] = f"{value:.15g}"
+    if len(set(labels)) < len(set(ticks)):
+        return [str(float(value)) for value in ticks]
+    return labels
 
 
 def _formatter_tick_labels(

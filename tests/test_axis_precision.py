@@ -229,3 +229,55 @@ def test_polar_multiple_locator_keeps_angular_labels():
         assert "2π" not in labels
     finally:
         plt.close(fig)
+
+
+@pytest.mark.parametrize("kind", ["auto", "linear", "custom", "minor_only"])
+def test_generated_ticks_have_readable_labels_without_moving_positions(kind):
+    from xy import pyplot as plt
+
+    class CustomLocator:
+        def tick_values(self, lo, hi):
+            return np.linspace(lo, hi, 6)
+
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([0, 1], [1, 2])
+        ax.set_xlim(0, 1)
+        if kind == "minor_only":
+            ax.xaxis.set_minor_locator(plt.MultipleLocator(0.1))
+        else:
+            locator = {
+                "auto": plt.AutoLocator(),
+                "linear": plt.LinearLocator(6),
+                "custom": CustomLocator(),
+            }[kind]
+            ax.xaxis.set_major_locator(locator)
+        chart = ax._build_chart(640, 300)
+        labels = _labels(chart)
+        assert "0.6" in labels
+        assert "0.6000000000000001" not in labels
+        spec, _ = chart.figure().build_payload()
+        axis = spec["axes"]["x"]
+        assert axis["tick_labels"] == labels
+        assert 0.6000000000000001 in axis["tick_values"]
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("kind", ["fixed", "offset", "linear"])
+def test_positioned_locators_keep_fractional_origin(kind):
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.plot([0.125, 2.125], [1, 2])
+        ax.set_xlim(0.125, 2.125)
+        locator = {
+            "fixed": plt.FixedLocator([0.125, 1.125, 2.125]),
+            "offset": plt.MultipleLocator(1, offset=0.125),
+            "linear": plt.LinearLocator(3),
+        }[kind]
+        ax.xaxis.set_major_locator(locator)
+        assert _labels(ax._build_chart(640, 300)) == ["0.125", "1.125", "2.125"]
+    finally:
+        plt.close(fig)

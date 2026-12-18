@@ -580,7 +580,11 @@ output at 200 ticks.
 | time | The smallest step in a fixed ladder from 1 ms through 14 days that covers the rough step. Above 14 days per tick, calendar ticks land on UTC month boundaries with a month step from `1, 2, 3, 6, 12, 24, 60, 120`. Static export stops before constructing a year beyond 9999. |
 
 Default linear labels use the tick step to choose decimal precision. Explicit
-tick positions also retain a fractional origin. Deep zoom can require more
+tick positions also retain a fractional origin. Pyplot sends numeric labels
+for generated linear ticks alongside their original coordinates so that
+rounding errors in locator arithmetic do not become visible decimal tails.
+Fixed positions, explicit formatters, dates and angular axes keep their own
+formatting rules. Deep zoom can require more
 than eight decimal places, and scientific labels widen to distinguish nearby
 values. A step smaller than the spacing between representable coordinates
 cannot repeatedly generate the same tick.
