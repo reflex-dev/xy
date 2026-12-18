@@ -55,6 +55,7 @@ from ._framing import (
     encode_frame,
     encode_frame_parts,
 )
+from .config import DRILL_SEQ_KEY
 from .interaction import _integer_id, pick_along
 from .lod import normalize_window
 
@@ -146,7 +147,7 @@ def _selection_reply(
                 "id": tid,
                 "count": int(len(wire_idx)),
                 "buf": len(out),
-                "drill_seq": fig.traces[tid].drill_seq,
+                DRILL_SEQ_KEY: fig.traces[tid].drill_seq,
             }
         )
         out.append(wire_idx.tobytes())
@@ -293,11 +294,11 @@ def handle_message(
     if kind == "pick":
         # Hover/click drill: exact f64 row from canonical (§16/§17). The
         # client's drill_seq rejects picks that raced a subset swap.
-        dseq = content.get("drill_seq")
+        dseq = content.get(DRILL_SEQ_KEY)
         try:
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
-            drill_seq = None if dseq is None else _integer_id(dseq, "drill_seq")
+            drill_seq = None if dseq is None else _integer_id(dseq, DRILL_SEQ_KEY)
             if "along" in content:
                 row = pick_along(fig, trace_id, content["along"], content.get("value"))
             else:
@@ -314,12 +315,12 @@ def handle_message(
         # clears its hover state on the empty result.
         return {"type": "pick_result", "seq": content.get("seq"), "row": wire_row}, None
     if kind == "click":
-        dseq = content.get("drill_seq")
+        dseq = content.get(DRILL_SEQ_KEY)
         row = None
         try:
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
-            drill_seq = None if dseq is None else _integer_id(dseq, "drill_seq")
+            drill_seq = None if dseq is None else _integer_id(dseq, DRILL_SEQ_KEY)
             row = fig.pick(trace_id, index, drill_seq)
         except (TypeError, ValueError):
             return None

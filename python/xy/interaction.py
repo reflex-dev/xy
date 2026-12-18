@@ -27,6 +27,7 @@ from .config import (
     DRILL_EXIT_FACTOR,
     DRILL_PAD_SPAN_CAP,
     DRILL_PAD_TARGETS,
+    DRILL_SEQ_KEY,
     PYRAMID_BASE_DIM,
     PYRAMID_MAX_DIM,
     PYRAMID_MIN_POINTS,
@@ -190,7 +191,7 @@ def pick(
     try:
         t = _trace(fig, trace_id)
         idx = _integer_id(index, "index")
-        dseq = None if drill_seq is None else _integer_id(drill_seq, "drill_seq")
+        dseq = None if drill_seq is None else _integer_id(drill_seq, DRILL_SEQ_KEY)
     except ValueError:
         return None
     if dseq is not None and (dseq != t.drill_seq or t.kind in {"line", "area", "error_band"}):
@@ -637,7 +638,7 @@ def decimate_view(
         update = {
             "id": t.id,
             # Unversioned picks continue to address the retained overview.
-            "drill_seq": lod.remember_subset(t, idx),
+            DRILL_SEQ_KEY: lod.remember_subset(t, idx),
             # The client retains the home M4 buffer as T1's covering
             # representation.  Record the exact window served by this reply
             # so it can fall back to home while a later pan is in flight.
@@ -1030,7 +1031,7 @@ def _ship_index_points(
         "size": size_spec,
         "density_val": {"buf": dval_buf, "dtype": "u8"},
         "lod_blend": lod_blend,
-        "drill_seq": drill_seq,
+        DRILL_SEQ_KEY: drill_seq,
         "style": dict(t.style),
     }
     return {"traces": [trace_update]}, writer.buffers
@@ -1373,7 +1374,7 @@ def _drill_points(
         "size": size_spec,
         "density_val": {"buf": dval_buf, "dtype": "u8"},
         "lod_blend": lod_blend,
-        "drill_seq": drill_seq,
+        DRILL_SEQ_KEY: drill_seq,
         "style": dict(t.style),
     }
     if t.stroke_ch is not None:
