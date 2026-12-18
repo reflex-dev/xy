@@ -38,6 +38,23 @@ save(
         height=230,
     ),
 )
+save(
+    "bars",
+    xy.chart(
+        xy.bar([1, 2, 3, 4], np.ma.array([3, 99, 5, 4], mask=[False, True, False, False])),
+        width=420,
+        height=230,
+    ),
+)
+save(
+    "durations",
+    xy.chart(
+        xy.histogram(np.array([1, 2, 2, "NaT", 3, 4, 4, 4, 5], dtype="timedelta64[s]"), bins=4),
+        xy.x_axis(label="Duration (seconds)"),
+        width=420,
+        height=230,
+    ),
+)
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "values"
     np.arange(3.0).tofile(path)

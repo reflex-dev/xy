@@ -67,15 +67,53 @@ def test_missing_row_does_not_become_a_point(kind):
         "duration": np.array([1, "NaT", 3], dtype="timedelta64[s]"),
     }[kind]
     chart = scatter(data)
-    try:
-        fig = chart.figure()
-    except (TypeError, ValueError):
-        if kind in ("masked", "duration"):
-            return  # Unsupported input may be rejected explicitly.
-        raise
+    fig = chart.figure()
     count = fig.build_payload()[0]["traces"][0]["n_marks"]
     selected = chart.select_range(-1e20, 1e20, 0, 4).index.tolist()
     assert (count, selected) == (2, [0, 2]), (count, selected, fig.x_range())
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64, "timedelta64[s]"])
+def test_masked_numeric_column_owns_one_copy(dtype):
+    data = np.ma.array([1, 99, 3], dtype=dtype, mask=[False, True, False])
+    original = data.data.copy()
+    column = columns.ColumnStore().ingest(data)
+    assert column.ingest_copies == 1
+    assert not np.shares_memory(column.values, data)
+    np.testing.assert_equal(column.values, [1, np.nan, 3])
+    np.testing.assert_equal(data.data, original)
+
+
+@pytest.fixture(params=["masked", "duration", "masked_duration"])
+def missing_values(request):
+    if request.param == "duration":
+        return np.array([1, "NaT", 3], dtype="timedelta64[s]")
+    dtype = "timedelta64[s]" if request.param == "masked_duration" else np.int64
+    return np.ma.array([1, 99, 3], dtype=dtype, mask=[False, True, False])
+
+
+@pytest.mark.parametrize("mark", [xy.bar, xy.column])
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_missing_bar_coordinates_are_not_drawn(mark, axis, missing_values):
+    other = [4, 5, 6]
+    values = (missing_values, other) if axis == "x" else (other, missing_values)
+    chart = xy.chart(mark(*values))
+    assert chart.figure().build_payload()[0]["traces"][0]["n_marks"] == 2
+    assert [chart.pick(0, i)[axis] for i in range(2)] == [1, 3]
+
+
+def test_grouped_bar_masks_are_per_series():
+    values = np.ma.array([[1, 99, 3], [4, 5, 99]], mask=[[0, 1, 0], [0, 0, 1]])
+    chart = xy.chart(xy.bar([1, 2, 3], values))
+    traces = chart.figure().build_payload()[0]["traces"]
+    assert [trace["n_marks"] for trace in traces] == [2, 2]
+    assert [chart.pick(i, 1)["y"] for i in range(2)] == [3, 5]
+
+
+def test_histogram_omits_missing_values_from_counts_and_extent(missing_values):
+    chart = xy.chart(xy.histogram(missing_values, bins=2))
+    bins = [chart.pick(0, i) for i in range(2)]
+    assert [(row["x"], row["y"]) for row in bins] == [(1.5, 1), (2.5, 1)]
 
 
 @pytest.mark.parametrize("source", ["pandas_naive", "arrow", "pandas_utc", "pandas_pacific"])

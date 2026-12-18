@@ -88,10 +88,14 @@ count and chunk size. A slice, offset, unverified external mapping or private
 copy-on-write view computes statistics directly from its own bytes. Cache
 misses and unavailable filesystems leave the actual data usable.
 
-Masked numeric positions and missing durations are missing samples. Finite
-durations retain their input unit. Timezone-bearing timestamps use the UTC
-instant in epoch milliseconds. Date positions on bar and column plots use
-the same units as lines, including horizontal orientation.
+Masked numeric values and missing durations are missing samples. Bar and
+column marks omit rows with a missing position or value in the affected
+series. Histograms exclude those samples from both the automatic range and
+the counts. A masked numeric column uses one owned float64 array with the
+mask applied in place. Finite durations retain their input unit.
+Timezone-bearing timestamps use the UTC instant in epoch milliseconds.
+Date positions on bar and column plots use the same units as lines,
+including horizontal orientation.
 
 ## 2. Module boundaries (crate layout)
 

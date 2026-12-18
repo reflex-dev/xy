@@ -636,19 +636,30 @@ def _arrow_to_numpy(data: Any) -> tuple[npt.NDArray[Any], int] | None:
     return data.to_numpy(zero_copy_only=False), copies + 1
 
 
+def _numpy_with_missing(data: Any) -> tuple[np.ndarray, int]:
+    """Preserve NumPy masks and missing durations before numeric coercion (§19)."""
+    arr = np.asarray(data)
+    mask = np.ma.getmask(data)
+    if arr.dtype.kind == "m":
+        values = arr.astype(np.float64)
+        values[np.isnat(arr)] = np.nan
+        if mask is not np.ma.nomask:
+            values[mask] = np.nan
+        return values, 1
+    if mask is np.ma.nomask or not np.any(mask):
+        return arr, 0
+    if arr.dtype.kind == "M":
+        return data.filled("NaT"), 1
+    if arr.dtype.kind not in "iuf":
+        raise ValueError("masked columns must be real numeric or datetime-like")
+    values = arr.astype(np.float64)
+    values[mask] = np.nan
+    return values, 1
+
+
 def _canonicalize(data: Any) -> tuple[npt.NDArray[np.float64], str, int]:
     """To contiguous f64 (+ time detection), counting copies honestly (§29)."""
     arrow_copies = 0
-    if np.ma.isMaskedArray(data):
-        mask = np.ma.getmaskarray(data)
-        if mask.any():
-            if data.dtype.kind in "mM":
-                data = data.filled("NaT")
-            elif data.dtype.kind in "iuf":
-                data = data.astype(np.float64).filled(np.nan)
-            else:
-                raise ValueError("masked columns must be real numeric or datetime-like")
-            arrow_copies = 1
     arrow = _arrow_to_numpy(data)
     if arrow is not None:
         data, arrow_copies = arrow
@@ -659,17 +670,13 @@ def _canonicalize(data: Any) -> tuple[npt.NDArray[np.float64], str, int]:
             arrow_copies = 1
         else:
             data = data.to_numpy()
-    arr = np.asarray(data)
+    arr, copies = _numpy_with_missing(data)
+    copies += arrow_copies
     if arr.ndim != 1:
         raise ValueError(f"columns must be 1-D, got shape {arr.shape}")
 
     kind = "float"
-    copies = arrow_copies
-    if np.issubdtype(arr.dtype, np.timedelta64):
-        missing = np.isnat(arr)
-        arr, copies = _astype_counted(arr, np.float64, copies)
-        arr[missing] = np.nan
-    elif np.issubdtype(arr.dtype, np.datetime64) or _is_datetime_object_array(arr):
+    if np.issubdtype(arr.dtype, np.datetime64) or _is_datetime_object_array(arr):
         arr, copies = _datetime_to_float_ms(arr, copies)
         kind = "time_ms"
     else:
