@@ -182,6 +182,9 @@ DRILL_PAD_TARGETS = (8.0, 4.0, 2.0)
 # request re-arms.
 DRILL_PAD_SPAN_CAP = 64.0
 
+# Wire field for the point subset or M4 window addressed by a pick or mask.
+DRILL_SEQ_KEY = "drill_seq"
+
 # Recent drilled subsets kept resolvable for picks (LOD doc T13): the client
 # may serve a view from a retired cached point window whose drill_seq is no
 # longer current; translating through the remembered subset keeps hover exact

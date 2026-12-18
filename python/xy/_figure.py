@@ -38,6 +38,7 @@ from .config import (  # noqa: E402, F401
     DENSITY_SAMPLE_SEED,
     DENSITY_SAMPLE_TARGET,
     DIRECT_SOFT_CEILING,
+    DRILL_SEQ_KEY,
     POLAR_DIRECT_CEILING,
     POLAR_MARK_KINDS,
     PROTOCOL_VERSION,
@@ -2232,7 +2233,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
                     "id": tid,
                     "count": int(len(wire_idx)),
                     "buf": len(out),
-                    "drill_seq": self.traces[tid].drill_seq,
+                    DRILL_SEQ_KEY: self.traces[tid].drill_seq,
                 }
             )
             out.append(wire_idx.tobytes())
