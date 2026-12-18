@@ -2457,7 +2457,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         """Every byte class itemized; if it isn't in the report it isn't real."""
         from . import interaction  # method-local: no load-time cycle
 
-        spec, blob = self.build_payload()
+        spec, blob = self._export_copy().build_payload()
         report = self.store.memory_report()
         channel_arrays: list[np.ndarray] = []
         store_arrays = [column.values for column in self.store.columns]

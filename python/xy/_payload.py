@@ -6,11 +6,11 @@ concrete `Figure` via the MRO (§29: data moves as typed binary buffers)."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Self
 
 import numpy as np
 
-from . import _dodge, _linkgeom, _native, _validate, channels, interaction, kernels, lod
+from . import _dodge, _linkgeom, _validate, channels, interaction, kernels, lod
 from ._trace import Trace
 from .columns import Column
 from .config import (
@@ -286,12 +286,20 @@ class PayloadMixin(_Host):
         spec["buffer_layout"] = "split"
         return spec, pw.buffers()
 
+    def _export_copy(self) -> Self:
+        """Keep canonical columns shared, with independent live row mappings."""
+        from copy import copy
+
+        snapshot = copy(self)
+        snapshot.traces = [copy(trace) for trace in self.traces]
+        return snapshot
+
     def _build_raster_payload(
         self, px_width: Optional[int] = None
     ) -> tuple[dict[str, Any], bytes, tuple[np.ndarray, ...]]:
         """Private static-export payload with borrowed canonical heatmap spans."""
         pw = _PayloadWriter(borrow_heatmaps=True, point_overlay=False)
-        spec = self._payload_spec(pw, self._resolve_px_width(px_width))
+        spec = self._export_copy()._payload_spec(pw, self._resolve_px_width(px_width))
         return spec, pw.blob(), tuple(pw.borrowed)
 
     def _resolve_px_width(self, px_width: Optional[int]) -> int:
@@ -591,62 +599,61 @@ class PayloadMixin(_Host):
             style["color"] = self.palette_color(t.id)
         return style
 
-    def _m4_decimate(
-        self, t: Trace, xr: tuple, px_width: int, *arrays: np.ndarray
-    ) -> tuple[str, tuple[np.ndarray, ...]]:
-        """M4-decimate the parallel `arrays` (x first) when the trace is over
-        the threshold; M4 already excludes non-finite within the window (§19).
-        Returns `(tier, arrays)` — shared by the line and area emitters.
+    def _direct_rows(self, t: Trace) -> np.ndarray | None:
+        """Canonical row numbers for a direct point or path, None for identity."""
+        if not self._visible_mask_needed(t, prefiltered=False, base_column=t.base):
+            return None
+        visible = self._log_visible_mask(
+            t, t.x.values, t.y.values, t.base.values if t.base is not None else None
+        )
+        return None if visible.all() else np.flatnonzero(visible)
 
-        On a nonlinear x axis the buckets are laid out in scale coordinates so
-        each bucket covers a uniform strip of *screen*, not of raw data (§28);
-        monotone transforms keep per-bucket min/max rows identical, so y stays
-        raw and the gathered rows ship untransformed."""
-        if self.coords == "polar":
-            # M4 buckets on a monotonic screen-x column. Under polar the x
-            # column is an angle: a spiral revisits the same screen columns and
-            # a multi-turn series is not monotonic at all, so the buckets carry
-            # no screen meaning. Ship direct until polar-aware decimation
-            # exists (spec/design/polar-axes.md §7).
-            return "direct", arrays
-        if t.n_points <= DECIMATION_THRESHOLD:
-            return "direct", arrays
-        eps = float(np.finfo(np.float64).eps)
-        mx, (m0, m1) = self._binning_coords(t.x_axis, arrays[0], xr)
-        if mx is not arrays[0]:
-            idx = kernels.m4_indices(mx, arrays[1], m0, m1 + eps, px_width)
-            return "decimated", tuple(a[idx] for a in arrays)
-        if len(arrays) == 2:
-            selected = _native.m4_points(arrays[0], arrays[1], xr[0], xr[1] + eps, px_width)
-            return "decimated", selected
-        idx = kernels.m4_indices(arrays[0], arrays[1], xr[0], xr[1] + eps, px_width)
-        if len(idx):
-            return "decimated", tuple(a[idx] for a in arrays)
-        return "decimated", tuple(a[:0] for a in arrays)
+    def _m4_rows(self, t: Trace, xr: tuple[float, float], px_width: int) -> np.ndarray:
+        """Choose canonical rows in a closed display window, at screen resolution.
+
+        Restrict sorted raw x first. A log transform turns a non-positive
+        prefix into NaNs, which would break the kernel's binary search.
+        Filter y and baseline before sampling so invalid extrema do not
+        consume the bucket of a visible point (§19, §28).
+        """
+        x = t.x.values
+        start = int(np.searchsorted(x, xr[0]))
+        stop = int(np.searchsorted(x, xr[1], side="right"))
+        xv, yv = x[start:stop], t.y.values[start:stop]
+        sel = None
+        if self._visible_mask_needed(t, prefiltered=False, base_column=t.base):
+            base = t.base.values[start:stop] if t.base is not None else None
+            valid = self._log_visible_mask(t, xv, yv, base)
+            if not valid.all():
+                sel = np.flatnonzero(valid)
+                xv, yv = xv[sel], yv[sel]
+        mx, (lo, hi) = self._binning_coords(t.x_axis, xv, xr)
+        # Native M4 is half-open. Pad by one representable value in
+        # binning space, preserving both epoch-sized and very small spans.
+        if hi == np.finfo(float).max:
+            mx, lo, hi = mx * 0.5, lo * 0.5, hi * 0.5
+        rows = kernels.m4_indices(mx, yv, lo, float(np.nextafter(hi, np.inf)), px_width)
+        return start + (rows if sel is None else sel[rows])
 
     def _emit_line(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
     ) -> dict[str, Any]:
-        tier, (xv, yv) = self._m4_decimate(t, xr, px_width, t.x.values, t.y.values)
-        sel = None
-        if tier == "direct":
-            sel = self._finite_sel(t, xv, yv)
-            if sel is not None:
-                xv, yv = xv[sel], yv[sel]
-        if len(xv) and self._visible_mask_needed(t, prefiltered=sel is not None):
-            finite = self._log_visible_mask(t, xv, yv)
-            if not bool(np.all(finite)):
-                sel = np.flatnonzero(finite) if sel is None else sel[finite]
-                xv, yv = xv[finite], yv[finite]
-        entry = self._base_entry(t, pw, xv, yv, tier, self._default_styled(t))
-        if tier == "decimated":
-            # Record the px width this M4 pass was computed for (§28): the
-            # client uses it to skip an at-home re-request that would only
-            # recompute the same windows after a streaming append.
+        # Polar keeps input order and always ships direct (polar-axes §7).
+        decimate = self.coords != "polar" and t.n_points > DECIMATION_THRESHOLD
+        sel = self._m4_rows(t, xr, px_width) if decimate else self._direct_rows(t)
+        take = slice(None) if sel is None else sel
+        tier = "decimated" if decimate else "direct"
+        entry = self._base_entry(
+            t, pw, t.x.values[take], t.y.values[take], tier, self._default_styled(t)
+        )
+        if decimate:
             entry["decimation_px"] = int(px_width)
-        # Attach direct keys in the same finite/log-filtered row order.
         if t.transition_keys is not None:
             self._transition_entry(entry, t, pw, sel)
+        if t.base is not None:
+            entry["base"] = pw.ship(t.base.values[take], t.base, scale=self._axis_scale(t.y_axis))
+        t.shipped_sel = sel
+        t.row_mapping_ready = True
         return entry
 
     def _emit_area(
@@ -654,21 +661,7 @@ class PayloadMixin(_Host):
     ) -> dict[str, Any]:
         if t.base is None:
             raise ValueError("area trace missing baseline column")
-        tier, (xv, yv, bv) = self._m4_decimate(
-            t, xr, px_width, t.x.values, t.y.values, t.base.values
-        )
-        sel = None
-        if self._visible_mask_needed(t, prefiltered=False, base_column=t.base):
-            sel = np.flatnonzero(self._log_visible_mask(t, xv, yv, bv))
-            if len(sel) != len(xv):
-                xv, yv, bv = xv[sel], yv[sel], bv[sel]
-        entry = self._base_entry(t, pw, xv, yv, tier, self._default_styled(t))
-        if tier == "decimated":
-            entry["decimation_px"] = int(px_width)
-        if t.transition_keys is not None:
-            self._transition_entry(entry, t, pw, sel)
-        entry["base"] = pw.ship(bv, t.base, scale=self._axis_scale(t.y_axis))
-        return entry
+        return self._emit_line(t, pw, xr, yr, px_width)
 
     def _emit_error_band(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
@@ -684,19 +677,14 @@ class PayloadMixin(_Host):
             # so uniform data would render centre-concentrated. Trace.use_density
             # has no Figure reference, so the chart-level flag is applied here at
             # the call site (spec/design/polar-axes.md §7).
-            t.shipped_sel = None  # no per-point marks, no pick mapping
-            t.drill_mode = False  # full view: density until a zoom drills in
+            # A home build can also refresh an unrelated trace. Only an
+            # actual drill-out or mutation of this trace retires its subset.
             entry = self._density_trace_spec(t, xr, yr, *DENSITY_GRID, pw)
             return self._transition_entry(entry, t, pw)
         xv, yv = t.x.values, t.y.values
-        sel = self._finite_sel(t, xv, yv)
+        sel = self._direct_rows(t)
         if sel is not None:
             xv, yv = xv[sel], yv[sel]
-        if len(xv) and self._visible_mask_needed(t, prefiltered=sel is not None):
-            visible = self._log_visible_mask(t, xv, yv)
-            if not bool(np.all(visible)):
-                sel = np.flatnonzero(visible) if sel is None else sel[visible]
-                xv, yv = xv[visible], yv[visible]
         if t.dodge is not None:
             # Ship the dodged layout (scatter dodge contract): the offsets are
             # resolved here, once, so every renderer draws the same column.
@@ -716,6 +704,7 @@ class PayloadMixin(_Host):
         self._ship_trace_styles(entry, t, sel, pw)
         self._ship_row_text(entry, t, sel)
         t.shipped_sel = sel  # pick/selection translation (§17)
+        t.row_mapping_ready = True
         return entry
 
     def _nominal_plot_size(self, px_width: int) -> tuple[float, float]:
@@ -913,52 +902,47 @@ class PayloadMixin(_Host):
     ) -> dict[str, Any]:
         return self._emit_rect(t, pw, xr, yr, px_width)
 
+    def _segment_rows(
+        self, t: Trace, px_width: int
+    ) -> tuple[str, Optional[np.ndarray], Optional[np.ndarray]]:
+        """Return tier, drawn segment indices, and corresponding point indices.
+
+        Main error bars and each cap role form separate blocks. Sample the
+        same point numbers in every block, then compose the finite mask in
+        segment space. Only the final pick mapping folds roles onto owners.
+        """
+        if t.x0 is None or t.x1 is None or t.y0 is None or t.y1 is None:
+            raise ValueError(f"{t.kind} trace missing segment columns")
+        arrays = (t.x0.values, t.x1.values, t.y0.values, t.y1.values)
+        tier = "direct"
+        sel = None
+        limit = max(1024, int(px_width) * 4)
+        if t.kind in {"errorbar", "stem"} and t.count and t.count > limit:
+            chosen = np.linspace(0, t.count - 1, limit, dtype=np.int64)
+            groups = len(arrays[0]) // t.count
+            sel = np.concatenate([chosen + k * t.count for k in range(groups)])
+            tier = "decimated"
+        if sel is not None:
+            arrays = tuple(a[sel] for a in arrays)
+        finite = self._rect_finite_sel(t, *arrays)
+        if finite is not None:
+            sel = finite if sel is None else sel[finite]
+        if t.kind == "errorbar" and t.count and len(t.x0) > t.count:
+            positions = np.arange(len(t.x0)) if sel is None else sel
+            return tier, sel, positions % t.count
+        return tier, sel, sel
+
     def _emit_segments(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
     ) -> dict[str, Any]:
         del xr, yr
         if t.x0 is None or t.x1 is None or t.y0 is None or t.y1 is None:
             raise ValueError(f"{t.kind} trace missing segment columns")
-        x0v, x1v, y0v, y1v = t.x0.values, t.x1.values, t.y0.values, t.y1.values
-        tier = "direct"
-        source_sel: Optional[np.ndarray] = None
-        segment_sources: Optional[np.ndarray] = None
-        segment_roles: Optional[np.ndarray] = None
-        if t.kind == "errorbar" and t.count:
-            # Segments ship grouped by role, count per group: 3 groups with
-            # caps (main + two cap blocks), 1 without. Decimate per point
-            # across every group so caps stay attached to their bars.
-            seg_per, remainder = divmod(len(x0v), t.count)
-            if remainder == 0 and seg_per >= 1:
-                segment_sources = np.tile(np.arange(t.count, dtype=np.int64), seg_per)
-                segment_roles = np.repeat(np.arange(seg_per, dtype=np.uint32), t.count)
-            max_groups = max(1024, int(px_width) * 4)
-            if remainder == 0 and seg_per >= 1 and t.count > max_groups:
-                chosen = np.linspace(0, t.count - 1, max_groups, dtype=np.int64)
-                indices = np.concatenate([chosen + k * t.count for k in range(seg_per)])
-                x0v, x1v, y0v, y1v = x0v[indices], x1v[indices], y0v[indices], y1v[indices]
-                source_sel = indices
-                if segment_sources is not None and segment_roles is not None:
-                    segment_sources = segment_sources[indices]
-                    segment_roles = segment_roles[indices]
-                tier = "decimated"
-        elif t.kind == "stem" and len(x0v) > max(1024, int(px_width) * 4):
-            chosen = np.linspace(0, len(x0v) - 1, max(1024, int(px_width) * 4), dtype=np.int64)
-            x0v, x1v, y0v, y1v = x0v[chosen], x1v[chosen], y0v[chosen], y1v[chosen]
-            source_sel = chosen
-            tier = "decimated"
-        finite_sel = self._rect_finite_sel(t, x0v, x1v, y0v, y1v)
-        if finite_sel is not None:
-            x0v, x1v, y0v, y1v = (
-                x0v[finite_sel],
-                x1v[finite_sel],
-                y0v[finite_sel],
-                y1v[finite_sel],
-            )
-            source_sel = finite_sel if source_sel is None else source_sel[finite_sel]
-            if segment_sources is not None and segment_roles is not None:
-                segment_sources = segment_sources[finite_sel]
-                segment_roles = segment_roles[finite_sel]
+        tier, source_sel, rows = self._segment_rows(t, px_width)
+        take = slice(None) if source_sel is None else source_sel
+        x0v, x1v, y0v, y1v = (c.values[take] for c in (t.x0, t.x1, t.y0, t.y1))
+        t.shipped_sel = rows
+        t.row_mapping_ready = True
         entry = {
             "id": t.id,
             "kind": t.kind,
@@ -981,13 +965,16 @@ class PayloadMixin(_Host):
         if (
             tier == "direct"
             and t.transition_keys is not None
-            and segment_sources is not None
-            and segment_roles is not None
+            and t.kind == "errorbar"
+            and t.count
+            and rows is not None
         ):
             # An errorbar point expands into independently rendered main/cap
             # segments. Derive a stable role-qualified key so the browser can
             # key-match those segments without duplicate identities.
-            key_values = np.array(t.transition_keys[segment_sources], copy=True)
+            positions = np.arange(len(t.x0)) if source_sel is None else source_sel
+            segment_roles = (positions // t.count).astype(np.uint32)
+            key_values = t.transition_keys[rows]
             key_values[:, 0] ^= segment_roles * np.uint32(0x9E3779B9)
             key_values[:, 1] ^= segment_roles * np.uint32(0x85EBCA6B)
             if len(np.unique(key_values, axis=0)) != len(key_values):
@@ -1126,6 +1113,12 @@ class PayloadMixin(_Host):
             entry["animation"] = dict(t.animation)
         return entry
 
+    @staticmethod
+    def _ribbon_rows(t: Trace) -> Optional[np.ndarray]:
+        columns = (t.x0, t.x1, t.y0, t.y1, t.x, t.y)
+        candidates = tuple(c.values for c in columns if c is not None and c.zone.null_count)
+        return kernels.valid_indices_f64(candidates) if candidates else None
+
     def _emit_ribbon(
         self, t: Trace, pw: "_PayloadWriter", xr: tuple, yr: tuple, px_width: int
     ) -> dict[str, Any]:
@@ -1141,10 +1134,9 @@ class PayloadMixin(_Host):
             raise ValueError("ribbon trace missing geometry columns")
         columns = (t.x0, t.x1, t.y0, t.y1, t.x, t.y)
         arrays = [column.values for column in columns]
-        candidates = [
-            array for column, array in zip(columns, arrays, strict=True) if column.zone.null_count
-        ]
-        sel_arg = kernels.valid_indices_f64(tuple(candidates)) if candidates else None
+        sel_arg = self._ribbon_rows(t)
+        t.shipped_sel = sel_arg
+        t.row_mapping_ready = True
         if sel_arg is not None:
             arrays = [array[sel_arg] for array in arrays]
         x0v, x1v, slo, shi, tlo, thi = arrays

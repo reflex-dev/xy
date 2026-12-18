@@ -724,6 +724,11 @@ def enter_drill(trace: Any, sel: np.ndarray) -> int:
     Returns the seq."""
     trace.drill_mode = True
     trace.shipped_sel = sel
+    return remember_subset(trace, sel)
+
+
+def remember_subset(trace: Any, sel: np.ndarray) -> int:
+    """Name a subset without replacing the retained M4 overview mapping."""
     trace.drill_seq += 1
     # Remember recent subsets (T13): the client can serve a view from a
     # RETIRED cached point window whose drill_seq is no longer current, and a

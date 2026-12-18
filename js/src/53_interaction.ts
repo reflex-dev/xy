@@ -659,6 +659,8 @@ Object.assign(ChartView.prototype, {
         const g = hit.g;
         if (g && g.tier === "density" && g.drill && g.drill.seq !== undefined) {
           msg.drill_seq = g.drill.seq;
+        } else if (g?._m4Seq !== undefined) {
+          msg.drill_seq = g._m4Seq;
         }
         this.comm.send(msg);
       }
@@ -808,6 +810,8 @@ Object.assign(ChartView.prototype, {
       const g = hit.g;
       if (g && g.tier === "density" && g.drill && g.drill.seq !== undefined) {
         msg.drill_seq = g.drill.seq;
+      } else if (g?._m4Seq !== undefined) {
+        msg.drill_seq = g._m4Seq;
       }
       this.comm.send(msg);
     }

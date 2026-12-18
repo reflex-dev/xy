@@ -110,6 +110,20 @@ class ChannelCallbacks:
 _NO_CALLBACKS = ChannelCallbacks()
 
 
+def _wire_scalar(value: Any) -> Any:
+    """Keep identities exact across JSON.parse without changing Python callbacks."""
+    return str(value) if isinstance(value, int) and abs(value) >= 2**53 else value
+
+
+def _wire_row(row: dict[str, Any]) -> dict[str, Any]:
+    projected = dict(row)
+    if "key" in row:
+        projected["key"] = _wire_scalar(row["key"])
+    if "fields" in row:
+        projected["fields"] = {k: _wire_scalar(v) for k, v in row["fields"].items()}
+    return projected
+
+
 def _selection_reply(
     fig: "Figure",
     selected: dict[int, Any],
@@ -175,7 +189,7 @@ def _selection_reply(
                 "kind": kind,
                 "mode": "replace",
                 "canonical_row_ids": canonical_row_ids,
-                "rows": rows,
+                "rows": [_wire_row(row) for row in rows],
                 "truncated": ids_truncated or rows_truncated,
             }
         )
@@ -293,11 +307,12 @@ def handle_message(
         # A shared-axis band picks every row it shows; all but its primary row
         # are `silent`, so on_hover fires once per band (interaction §7.3).
         silent = content.get("silent") is True
+        wire_row = _wire_row(row) if row is not None else None
         if row is not None and callbacks.on_hover is not None and not silent:
             callbacks.on_hover(row)
         # Reply ships even when row is None (stale drill_seq): the client
         # clears its hover state on the empty result.
-        return {"type": "pick_result", "seq": content.get("seq"), "row": row}, None
+        return {"type": "pick_result", "seq": content.get("seq"), "row": wire_row}, None
     if kind == "click":
         dseq = content.get("drill_seq")
         row = None

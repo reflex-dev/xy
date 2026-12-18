@@ -824,15 +824,22 @@ when the mark does not declare them so existing payloads keep their shape:
 - `series` — the trace name, which tells a stacked segment's series apart.
 - `fields` — `{column: value}` for each column named by `event_fields=`.
 
-`key`/`event_fields` never cross the wire: the kernel holds them and attaches
-them to the `pick` reply — grid (heatmap) picks included — so they reach
-`on_click`/`on_hover`, the Reflex envelopes, and `Selection.rows()`
-projections, but not kernel-less standalone HTML. An aggregated density
-surface has no rows to identify; once it drills into points, every exact pick
-carries the identity again. Bars record `shipped_sel` like scatter, so a pick after a
-dropped NaN segment (§19) still resolves to the right canonical row and key.
-Before the first payload build, picks use the same rectangle filter. Arrow
-table keys preserve row order across chunks.
+The kernel holds `key` and `event_fields` out of the chart payload. They
+appear in exact picks (including heatmap cells), selection row projections
+and Reflex events. Python callbacks and `Selection.rows()` retain Python
+integers. For browser replies, integer keys and fields outside JavaScript's
+safe range (−2⁵³ + 1 through 2⁵³ − 1) become decimal strings. This preserves
+distinct customer IDs across JSON parsing.
+
+A shipped mark index resolves through the actual geometry filter, including
+non-finite coordinates, log-axis restrictions and area baselines. Direct
+picks use these rules before first paint too. Both error-bar caps resolve
+to their original point, even after sampling. A stem resolves to its tip.
+Polar scatter uses the effective direct tier. A density grid has no point
+identity until drill-in. A decimated line, area or error band needs a
+payload to establish its overview positions. Subsequent refinements carry
+a subset version so a delayed event still names the drawn row or expires.
+Arrow table keys preserve row order across chunks.
 
 ### 11.3 Links: `href=`, `href_target=`
 

@@ -88,8 +88,10 @@ always request.
 
 **`pick`** — `trace` and `index` pass through `_integer_id`. `index` is a
 *shipped-vertex* index, translated kernel-side to a canonical row when the
-shipped copy dropped non-finite rows. `drill_seq`, when present, is the drill
-subset version the client picked against; a non-current seq translates
+shipped copy dropped non-finite rows, applied a scale filter, sampled the
+trace or expanded points into multiple segments. `drill_seq` identifies a
+drilled point subset or a refined M4 window. Overview samples use an
+unversioned index. A versioned M4 pick or non-current drill seq translates
 through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
@@ -149,9 +151,11 @@ rejects non-finite values and clamps to `[16, MAX_SCREEN_DIM]`.
 ## 3. Replies (Python → client)
 
 **`tier_update`** — `{type, seq, traces}` plus one f32 buffer per column ref.
-Each entry is `{id, x, y, base?}`, where each column ref is
+Each entry is `{id, x, y, base?, x_range, drill_seq}`. The range is
+the closed data-space interval on this trace's bound x axis. Hover,
+keyboard activation and pointer clicks echo the subset version. Each column ref is
 `{buf, len, offset, scale}`: `buf` indexes the attachment list, and the client
-recovers data space as `value * scale + offset`. The `x` offset re-centers on
+recovers data space as `value / scale + offset`. The `x` offset re-centers on
 the requested window midpoint so f32 precision follows the viewport — except
 on log-family axes (log, symlog), where every geometry offset is pinned to
 0.0: the shader transforms *after* decoding, and relative f32 precision is
@@ -249,6 +253,10 @@ and `size_value` when those channels exist. A heatmap row is
 `{trace, index, row, col}` plus `color_value` when the cell is finite. Picks
 use their own client-side sequence (`_pickSeq`), not the view `seq` — sharing
 one counter let a hover invalidate an in-flight `tier_update`.
+
+Optional `key` and `fields` in both `pick_result.row` and `selection.rows`
+encode integers with magnitude ≥ 2⁵³ as decimal strings. Other scalar
+values keep their existing JSON types.
 
 `x`/`y` are raw axis coordinates from the conventional center/value columns
 (orientation-aware for bars: band center on the position axis, value end on
