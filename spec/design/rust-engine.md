@@ -357,9 +357,18 @@ personality; keeping it in Python is a feature.
 amortized capacity buffer and extends zone maps incrementally (only chunks
 at/after the old length recompute — the splice is bitwise identical to a
 from-scratch ingest). `Figure.append(trace_id, x, y, color=, size=)`
-validates atomically (line appends must continue the sorted series;
-categorical channels and shared columns are rejected for now), frees the
-trace's pyramid for lazy rebuild, exits any drill, and returns an `append`
+validates both tails before writing. Line appends must continue the sorted
+series. Categorical channels and columns shared across traces are rejected.
+Within a trace, x and y that share one column separate at the first append.
+Datetime tails retain their original kind through conversion to milliseconds.
+Inferred color domains grow with the data, and authored domains stay fixed.
+Masked continuous color and size values in the tail behave like NaN. Their
+rows remain pickable but the hidden values cannot affect domains or guides.
+After a successful append, the trace drops its fixed spatial index so zoom
+queries include the new rows using the updated columns or pyramid.
+A keyed trace without tail keys records the key-count fallback before any
+row filtering. Append updates an eligible pyramid in place or invalidates it
+for lazy rebuild, exits any drill on that trace, and returns an `append`
 message carrying a complete fresh payload in the split layout — screen-bounded
 by construction (§29), so the wire never needs deltas, and shipped exactly
 once per tick (wire-protocol §4: the widget host rides the spec/buffers trait
@@ -378,9 +387,8 @@ re-decimation is skipped when recorded `decimation_px` covers the plot.
 **Still future (`stream.rs`):** Rust-owned chunked append buffers with
 zone maps computed on seal, and — the important one — appends marking
 intersecting pyramid tiles dirty with lazy per-tile rebuild (bounded: a
-stream touching one region rebuilds ~1 tile/level). Phase-0 instead frees
-the whole pyramid on append, so a >2M-point stream pays a full pyramid
-rebuild on its next far-out view — recorded, not hidden. ABI:
+stream touching one region rebuilds ~1 tile/level). A colored pyramid or
+a changed domain still requires a full rebuild on the next far-out view. ABI:
 `xy_stream_new/append/seal/free` + the pyramid fetch reading through the
 stream handle.
 
@@ -396,3 +404,23 @@ landed; the remainder, in order:
 4. `stats.rs`: `xy_quantiles` (+ box/violin composition) — unblocks rank-8
    box plots with Rust-grade interaction.
 5. `stream.rs` append (after Arrow ingest lands).
+
+Sorting line, area and error-band samples preserves each column's canonical
+kind. An append to a line inserts finite samples before trailing missing x
+values and moves their y values and row metadata together. Chunk statistics
+are rebuilt from the first changed chunk. Appends to categorical coordinates
+accept only integer positions already represented in the axis dictionary.
+
+A declarative colorbar follows its own continuous channel when its inferred
+domain grows. The browser rebuilds its tick labels, positions and title
+when either endpoint changes on a direct or animated append. During context
+loss, the guide updates with the first restored frame. Fixed domains remain
+fixed.
+
+Memory reports count each byte covered by direct RGBA, stroke, secondary
+paint, continuous channels, category codes and counts, and per-point styles
+once. `channel_bytes` includes the full capacity of growth buffers. For
+overlapping views it includes only the union of their addressed bytes,
+excluding bytes already covered by canonical columns. Reversing a channel
+or changing a view's starting offset does not charge shared bytes again.
+Strided views exclude gaps between samples.

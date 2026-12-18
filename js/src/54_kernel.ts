@@ -418,6 +418,11 @@ Object.assign(ChartView.prototype, {
     const raw = spec.buffer_layout === "split" ? buffers : buffers && buffers[0];
     if (raw == null) return;
     const payload = payloadBuffers(spec, raw);
+    const before = this.spec.colorbar?.domain;
+    const after = spec.colorbar?.domain;
+    if (after && (before?.[0] !== after[0] || before?.[1] !== after[1])) {
+      this._colorbarDirty = true;
+    }
     // Appends can extend direct buffers in place or replace a screen-bounded
     // representation. During an authored data animation the dirty bit stays
     // pending until `_maybePositionBestLegends` sees its settled final frame.
