@@ -92,7 +92,9 @@ documented finding, with repro).
 
 ### Live UX checks
 
-The home frame needs every planted sentinel projected and lit. Zoom needs
+The home frame needs every planted sentinel projected and lit. Compare
+visible samples with the modal corner color of their own surface. Fully
+transparent samples cannot establish that a mark was drawn. Zoom needs
 the target sentinel and the scripted reduction in domain. Each phase ends at
 the first of ten consecutive correct frames with identical RGBA bytes and
 surface dimensions. XY records pre-navigation figure and payload preparation

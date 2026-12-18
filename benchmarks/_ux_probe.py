@@ -163,20 +163,16 @@ def engine_js(meta: dict[str, Any]) -> str:
       out.push([s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]]);
     }
 
-    function background(surfaces) {
-      // Reference background: the *modal* corner pixel across surfaces.  The
-      // top-left corner alone is not safe -- a title, axis label or toolbar
-      // can occupy it, and every sentinel would then be compared against the
-      // wrong reference, silently weakening the correctness gate.
+    function background(s) {
+      // Each layer has its own background. A transparent overlay and an
+      // opaque canvas can both be blank at the same projected point.
       const counts = new Map();
-      for (const s of surfaces) {
-        for (const [fx, fy] of [[2, 2], [s.w - 3, 2], [2, s.h - 3], [s.w - 3, s.h - 3]]) {
-          const i = (fy * s.w + fx) * 4;
-          const px = [s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]];
-          const key = px.join(",");
-          const seen = counts.get(key);
-          counts.set(key, seen ? {px: seen.px, n: seen.n + 1} : {px: px, n: 1});
-        }
+      for (const [fx, fy] of [[2, 2], [s.w - 3, 2], [2, s.h - 3], [s.w - 3, s.h - 3]]) {
+        const i = (fy * s.w + fx) * 4;
+        const px = [s.data[i], s.data[i + 1], s.data[i + 2], s.data[i + 3]];
+        const key = px.join(",");
+        const seen = counts.get(key);
+        counts.set(key, seen ? {px: seen.px, n: seen.n + 1} : {px: px, n: 1});
       }
       let best = null;
       for (const entry of counts.values()) {
@@ -187,7 +183,7 @@ def engine_js(meta: dict[str, Any]) -> str:
 
     function sentinelsLit(snap) {
       // Every sentinel whose projection lands on a surface must be drawn.
-      const bg = background(snap.surfaces);
+      const backgrounds = snap.surfaces.map(background);
       const R = Math.max(2, M.sentinel_window_css | 0);
       let visible = 0;
       let litCount = 0;
@@ -197,7 +193,8 @@ def engine_js(meta: dict[str, Any]) -> str:
         if (!p) { each.push("off"); continue; }
         let inAny = false;
         let hits = 0;
-        for (const s of snap.surfaces) {
+        for (const [index, s] of snap.surfaces.entries()) {
+          const bg = backgrounds[index];
           if (p.px < -R || p.py < -R) continue;
           if (p.px >= (s.cssW || s.w) + R || p.py >= (s.cssH || s.h) + R) continue;
           inAny = true;
@@ -205,6 +202,7 @@ def engine_js(meta: dict[str, Any]) -> str:
           for (let dx = -R; dx <= R; dx++)
             for (let dy = -R; dy <= R; dy++) samplePx(s, p.px + dx, p.py + dy, out);
           for (const q of out) {
+            if (!q[3]) continue;
             const diff =
               Math.abs(q[0] - bg[0]) + Math.abs(q[1] - bg[1]) +
               Math.abs(q[2] - bg[2]) + Math.abs(q[3] - bg[3]);
