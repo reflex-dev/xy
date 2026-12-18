@@ -2438,9 +2438,10 @@ def scatter(
             default_constant=self.next_series_color,
             domain=color_domain,
             palette=self.palette,
+            _store=self.store,
         )
-        size_ch = channels.resolve_size(size, n, range_px=size_range)
-        for channel in (color_ch, size_ch, stroke_ch, *style_channels.values()):
+        size_ch = channels.resolve_size(size, n, range_px=size_range, _store=self.store)
+        for channel in (stroke_ch, *style_channels.values()):
             if channel is not None and channel.values is not None:
                 channel.values = self.store.snapshot_channel(channel.values)
         for paint in (color_ch, stroke_ch):

@@ -50,6 +50,7 @@ marching_squares = _impl.marching_squares
 marching_triangles = _impl.marching_triangles
 is_sorted = _impl.is_sorted
 min_max = _impl.min_max
+_snapshot_bounds = _impl._snapshot_bounds
 bin_2d = _impl.bin_2d
 bin_2d_f32 = _impl.bin_2d_f32
 bin_2d_indices = _impl.bin_2d_indices

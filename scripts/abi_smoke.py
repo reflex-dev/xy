@@ -154,6 +154,8 @@ def load() -> ctypes.CDLL:
     lib.xy_zone_maps_pair_snapshot.argtypes = [*lib.xy_zone_maps_pair.argtypes, F64P, F64P]
     lib.xy_min_max.restype = ctypes.c_int32
     lib.xy_min_max.argtypes = [F64P, ctypes.c_size_t, F64P, F64P]
+    lib.xy_snapshot_bounds.restype = ctypes.c_int32
+    lib.xy_snapshot_bounds.argtypes = [F64P, ctypes.c_size_t, F64P, F64P, F64P]
     lib.xy_is_sorted.restype = ctypes.c_int32
     lib.xy_is_sorted.argtypes = [F64P, ctypes.c_size_t]
     D = ctypes.c_double
@@ -1322,6 +1324,19 @@ def main() -> None:
         lib.xy_min_max(_ptr(allnan, ctypes.c_double), 1, ctypes.byref(lo), ctypes.byref(hi)) == 0,
         "min_max all-NaN returns 0",
     )
+
+    # Ownership and domain are separate. Even an all-null input is copied.
+    channel = array("d", [0.0, -0.0, -3.0, float("inf"), float("nan"), 5.0, 1.0, 2.0, 4.0])
+    captured = array("d", [42.0]) * len(channel)
+    snapshot = _ptr(captured, ctypes.c_double)
+    bounds = ctypes.byref(lo), ctypes.byref(hi)
+    got = lib.xy_snapshot_bounds(_ptr(channel, ctypes.c_double), len(channel), snapshot, *bounds)
+    ok(got == 1 and lo.value == -3.0 and hi.value == 5.0, "snapshot finite bounds")
+    ok(captured.tobytes() == channel.tobytes(), "snapshot preserves every input bit")
+    got = lib.xy_snapshot_bounds(_ptr(allnan, ctypes.c_double), 1, snapshot, *bounds)
+    ok(got == 0 and captured[:1].tobytes() == allnan.tobytes(), "snapshot all-null input")
+    ok(lib.xy_snapshot_bounds(None, 0, None, None, None) == 0, "snapshot empty input")
+    ok(lib.xy_snapshot_bounds(None, 1, snapshot, *bounds) == -1, "snapshot invalid pointer")
 
     # bin_2d: 4 points, one per quadrant of a 2×2 grid; count conserved, row0 bottom.
     bx = array("d", [0.25, 0.75, 0.25, 0.75])

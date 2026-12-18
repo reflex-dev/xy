@@ -281,24 +281,24 @@ def test_shared_pair_verifies_each_writable_source_once(monkeypatch):
     checks = []
 
     def count_checks(a, b, **kwargs):
-        checks.append(id(b))
+        checks.append(b.ctypes.data)
         return original_equal(a, b, **kwargs)
 
     monkeypatch.setattr(np, "array_equal", count_checks)
     first, second = store.ingest_pair(x, y)
     assert first is xc and second is yc
     assert first._zone is not None and second._zone is not None
-    assert checks == [id(x), id(y)]
+    assert checks == [x.ctypes.data, y.ctypes.data]
 
     checks.clear()
     first, second = store.ingest_pair(x, x)
     assert first is second is xc
-    assert checks == [id(x)]
+    assert checks == [x.ctypes.data]
 
     checks.clear()
     y[0] = 123
     first, second = store.ingest_pair(x, y)
-    assert checks == [id(x), id(y)]
+    assert checks == [x.ctypes.data, y.ctypes.data]
     assert first is xc and second is not yc
     assert second.max == 123 and yc.max == 17
     y[0] = 456
@@ -329,3 +329,104 @@ def test_area_skips_only_the_generated_baseline_copy():
     np.testing.assert_equal(scalar.base.values, supplied.base.values)
     assert supplied.base.ingest_copies == 1
     assert scalar.base.ingest_copies == 0
+
+
+def test_single_zone_bounds_and_nulls_survive_snapshot_mutation():
+    x, y = np.array([np.nan, np.inf]), np.array([-2.0, 0.0])
+    store = columns.ColumnStore()
+    xc, yc = store.ingest_pair(x, y)
+    x[:] = 42
+    y[:] = np.nan
+    assert np.isnan(xc.min) and np.isnan(xc.max)
+    assert (xc.zone.count, xc.zone.null_count) == (0, 2)
+    assert (yc.min, yc.max, yc.zone.count, yc.zone.null_count) == (-2, 0, 2, 0)
+    assert store.ingest(y) is not yc
+
+
+@pytest.mark.parametrize("row,bits", [(0, 0x8000000000000000), (1, 0x7FF8000000000042)])
+def test_reingest_detects_changes_to_equal_float_bits(row, bits):
+    x = np.array([0.0, np.nan, 2.0])
+    original = x.tobytes()
+    store = columns.ColumnStore()
+    old = store.ingest(x)
+    assert store.ingest(x) is old
+    x.view(np.uint64)[row] = bits
+    new = store.ingest(x)
+    assert new is not old
+    assert new.values.tobytes() == x.tobytes()
+    x[:] = 42
+    assert old.values.tobytes() == original
+    assert new.values.view(np.uint64)[row] == bits
+
+
+def test_reusing_a_strided_channel_does_not_alias_a_contiguous_coordinate():
+    x = np.arange(6.0)
+    coordinate = x[:3]
+    coordinate.flags.writeable = False
+    # The same starting address and byte count can describe different rows.
+    chart = xy.chart(xy.scatter(coordinate, [1, 2, 3], color=x[::2]))
+    trace = chart.figure().traces[0]
+    x[4] = 99
+    np.testing.assert_array_equal(trace.x.values, [0, 1, 2])
+    np.testing.assert_array_equal(trace.color_ch.values, [0, 2, 4])
+    assert not np.shares_memory(trace.color_ch.values, trace.x.values)
+
+
+def test_scatter_payload_survives_caller_edits_before_first_render_and_on_reuse():
+    x = np.arange(128.0)
+    y, paint, sizes = np.cos(x), np.sin(x), 1 + x
+    inputs = (x, y, paint, sizes)
+    baseline = tuple(a.copy() for a in inputs)
+    chart = xy.chart(xy.scatter(x, y, color=paint, size=sizes))
+    fig = chart.figure()
+    for a in inputs:
+        a[:] = np.nan
+
+    trace = fig.traces[0]
+    for column, original in zip(
+        (trace.x, trace.y, trace.color_ch, trace.size_ch), baseline, strict=True
+    ):
+        assert column.values.tobytes() == original.tobytes()
+    expected = xy.chart(
+        xy.scatter(baseline[0], baseline[1], color=baseline[2], size=baseline[3])
+    ).figure()
+    expected_buffers = [bytes(b) for b in expected.build_payload_split(2048)[1]]
+    assert len(expected_buffers) == 4
+    for changed in (0.0, -1.0):
+        for a in inputs:
+            a[:] = changed
+        assert [bytes(b) for b in fig.build_payload_split(2048)[1]] == expected_buffers
+
+
+@pytest.mark.parametrize("n", [0, 1, 7, 8, 9, 31, 131_079])
+def test_channel_snapshot_matches_bounds_and_bytes(n):
+    x = np.resize(np.array([-0.0, 0.0, 1e-320, np.inf, np.nan, -np.inf, -5.0, 8.0]), n)
+    for source in (x, x[::2], np.full(n, np.nan)):
+        copied, bounds = columns.kernels._snapshot_bounds(source)
+        assert not np.shares_memory(copied, source)
+        assert copied.tobytes() == source.tobytes()
+        assert bounds == columns.kernels.min_max(source)
+
+
+def test_color_and_size_are_captured_once_even_for_a_pinned_domain(monkeypatch):
+    color = np.array([2.0, 3.0, np.nan])
+    size = np.array([4.0, 5.0, 6.0])
+    original = columns.kernels._snapshot_bounds
+    captured = []
+
+    def record(values):
+        captured.append(values)
+        return original(values)
+
+    monkeypatch.setattr(columns.kernels, "_snapshot_bounds", record)
+    fig = xy.chart(
+        xy.scatter([0, 1, 2], [2, 1, 3], color=color, color_domain=(0, 10), size=size)
+    ).figure()
+    assert len(captured) == 1 and captured[0] is size
+    color[:] = 11
+    size[:] = 11
+    trace = fig.traces[0]
+    assert trace.color_ch.domain == (0, 10)
+    assert trace.size_ch.domain == (4, 6)
+    np.testing.assert_equal(trace.color_ch.values, [2, 3, np.nan])
+    np.testing.assert_equal(trace.size_ch.values, [4, 5, 6])

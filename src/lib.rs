@@ -83,7 +83,7 @@ unsafe fn borrowed_byte_spans<'a>(
 /// ABI version — bumped on any signature change. The Python wrapper checks this
 /// at load time and refuses a mismatched library loudly (§33 comm-versioning
 /// rule, applied to the in-process boundary).
-pub const ABI_VERSION: u32 = 48;
+pub const ABI_VERSION: u32 = 49;
 const FACTORIZE_CAPACITY_EXCEEDED: usize = usize::MAX - 1;
 
 #[no_mangle]
@@ -2454,6 +2454,39 @@ pub unsafe extern "C" fn xy_is_sorted(data: *const f64, len: usize) -> i32 {
     }
     let data = std::slice::from_raw_parts(data, len);
     ffi_guard(0, || i32::from(kernels::is_sorted_f64(data)))
+}
+
+/// Capture a continuous channel and its finite domain. Return 1 for bounds,
+/// 0 for no finite samples (snapshot valid), -1 on error (discard outputs).
+///
+/// # Safety
+/// `data` must point to `len` readable f64s and `snapshot` to `len` writable
+/// f64s. Bounds each require one writable f64. All ranges must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn xy_snapshot_bounds(
+    data: *const f64,
+    len: usize,
+    snapshot: *mut f64,
+    out_min: *mut f64,
+    out_max: *mut f64,
+) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    if data.is_null() || snapshot.is_null() || out_min.is_null() || out_max.is_null() {
+        return -1;
+    }
+    let data = std::slice::from_raw_parts(data, len);
+    let dst = std::slice::from_raw_parts_mut(snapshot.cast(), len);
+    ffi_guard(-1, || {
+        if let Some((lo, hi)) = kernels::snapshot_bounds(data, dst) {
+            *out_min = lo;
+            *out_max = hi;
+            1
+        } else {
+            0
+        }
+    })
 }
 
 /// NaN-skipping min/max (autorange primitive). Returns 1 and writes the result,

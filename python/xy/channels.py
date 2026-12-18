@@ -15,12 +15,15 @@ import numbers
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias, Union
 
 import numpy as np
 import numpy.typing as npt
 
 from . import _validate, config, kernels
+
+if TYPE_CHECKING:
+    from .columns import ColumnStore
 
 _finite_scalar = _validate.finite_scalar
 
@@ -483,8 +486,17 @@ def _size_range(range_px: tuple[float, float]) -> tuple[float, float]:
     return (lo, hi)
 
 
-def _continuous_domain(values: npt.NDArray[np.float64]) -> tuple[float, float]:
-    bounds = kernels.min_max(values)
+def _continuous_values(
+    values: npt.NDArray[np.float64], store: ColumnStore | None
+) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
+    if store is None:
+        bounds = kernels.min_max(values)
+    else:
+        values, bounds = store.continuous_channel(values)
+    return values, _continuous_domain(bounds)
+
+
+def _continuous_domain(bounds: tuple[float, float] | None) -> tuple[float, float]:
     if bounds is None:
         return (0.0, 1.0)
     lo, hi = bounds
@@ -533,7 +545,7 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
 
     finite = tail[np.isfinite(tail)]
     if len(finite):
-        lo, hi = channel.domain or _continuous_domain(current)
+        lo, hi = channel.domain or _continuous_domain(kernels.min_max(current))
         channel.domain = (min(lo, float(finite.min())), max(hi, float(finite.max())))
 
 
@@ -545,6 +557,7 @@ def resolve_color(
     default_constant: Union[str, Callable[[], str]],
     domain: Optional[tuple[float, float]] = None,
     palette: Union[list[str], dict[str, str], None] = None,
+    _store: ColumnStore | None = None,
 ) -> ColorChannel:
     """Interpret the `color=` argument.
 
@@ -693,15 +706,25 @@ def resolve_color(
         )
 
     vals = _as_real_array(arr, "color array")
+    if domain is None:
+        vals, domain = _continuous_values(vals, _store)
+    elif _store is not None:
+        vals = _store.snapshot_channel(vals)
     return ColorChannel(
         mode="continuous",
         values=vals,
-        domain=domain if domain is not None else _continuous_domain(vals),
+        domain=domain,
         colormap=colormap,
     )
 
 
-def resolve_size(size: Any, n: int, *, range_px: tuple[float, float] = (2.0, 18.0)) -> SizeChannel:
+def resolve_size(
+    size: Any,
+    n: int,
+    *,
+    range_px: tuple[float, float] = (2.0, 18.0),
+    _store: ColumnStore | None = None,
+) -> SizeChannel:
     """Resolve a scatter ``size`` input into a `SizeChannel`.
 
     A scalar (or None) becomes a constant size; a length-``n`` numeric
@@ -720,11 +743,11 @@ def resolve_size(size: Any, n: int, *, range_px: tuple[float, float] = (2.0, 18.
     arr = np.asarray(size)
     if arr.ndim != 1 or len(arr) != n:
         raise ValueError(f"size array must be 1-D length {n}, got shape {arr.shape}")
-    vals = _as_real_array(arr, "size array")
+    vals, domain = _continuous_values(_as_real_array(arr, "size array"), _store)
     return SizeChannel(
         mode="continuous",
         values=vals,
-        domain=_continuous_domain(vals),
+        domain=domain,
         range_px=_size_range(range_px),
     )
 

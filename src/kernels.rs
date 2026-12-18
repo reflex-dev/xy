@@ -781,9 +781,11 @@ impl ZoneMap {
             self.max = if self.max > value { self.max } else { value };
         }
         let positive = if value > 0.0 { value } else { f64::INFINITY };
-        if positive < self.positive_min {
-            self.positive_min = positive;
-        }
+        self.positive_min = if self.positive_min < positive {
+            self.positive_min
+        } else {
+            positive
+        };
         self.sum += value;
         self.sum_sq += value * value;
     }
@@ -5584,7 +5586,7 @@ pub fn density_log_u8_into(grid: &[f32], out: &mut [u8]) -> f64 {
 /// Min/max over a slice, NaN-skipping — the autorange primitive when zone maps
 /// aren't available (they make this O(chunks), §22).
 pub fn min_max(data: &[f64]) -> Option<(f64, f64)> {
-    min_max_impl(data, par_threads(data.len()))
+    min_max_impl(data, par_threads(data.len()), None)
 }
 
 /// Non-decreasing check with NaN-poisoning: every consecutive pair must
@@ -5637,7 +5639,17 @@ fn is_sorted_f64_impl(data: &[f64], threads: usize) -> bool {
 }
 
 /// Dispatches to the AVX2 clone when available (simd.rs).
-fn min_max_scan(data: &[f64]) -> (f64, f64) {
+fn min_max_scan(data: &[f64], output: Snapshot<'_>) -> (f64, f64) {
+    if let Some(dst) = output {
+        if let Some(bounds) = crate::simd::try_snapshot_bounds(data, dst) {
+            return bounds;
+        }
+        // Scalar fallback keeps the same tie policy as min_max_scalar.
+        for (&value, slot) in data.iter().zip(dst) {
+            slot.write(value);
+        }
+        return min_max_scalar(data);
+    }
     if let Some(mm) = crate::simd::try_min_max(data) {
         return mm;
     }
@@ -5656,17 +5668,31 @@ pub(crate) fn min_max_scalar(data: &[f64]) -> (f64, f64) {
     (min, max)
 }
 
+/// Capture the original f64 bits and determine the finite color/size domain.
+/// As for min_max, None means no finite values. The snapshot is still filled.
+pub fn snapshot_bounds(data: &[f64], out: &mut [MaybeUninit<f64>]) -> Option<(f64, f64)> {
+    assert_eq!(data.len(), out.len());
+    min_max_impl(data, par_threads(data.len()), Some(out))
+}
+
 /// min/max are order-independent, so the chunked reduction is exactly the
 /// serial result for any thread count.
-fn min_max_impl(data: &[f64], threads: usize) -> Option<(f64, f64)> {
+fn min_max_impl(
+    data: &[f64],
+    threads: usize,
+    mut snapshot: Snapshot<'_>,
+) -> Option<(f64, f64)> {
     let (min, max) = if threads <= 1 || data.len() < threads {
-        min_max_scan(data)
+        min_max_scan(data, snapshot)
     } else {
         let chunk = data.len().div_ceil(threads);
         std::thread::scope(|s| {
             let handles: Vec<_> = data
                 .chunks(chunk)
-                .map(|seg| s.spawn(move || min_max_scan(seg)))
+                .map(|seg| {
+                    let dst = take_snapshot(&mut snapshot, seg.len());
+                    s.spawn(move || min_max_scan(seg, dst))
+                })
                 .collect();
             handles
                 .into_iter()
@@ -6868,6 +6894,30 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_bounds_preserves_bits_and_matches_domain_across_tails() {
+        let samples = [
+            0.0, -0.0, f64::NAN, -3.0, f64::NEG_INFINITY, f64::INFINITY,
+            f64::from_bits(0x7ff8_0000_0000_0012), f64::from_bits(1), 9.0,
+        ];
+        for n in 0..=65 {
+            for shift in 0..samples.len() {
+                let values: Vec<_> = samples.iter().cycle().skip(shift).take(n).copied().collect();
+                let mut out = vec![MaybeUninit::new(42.0); n];
+                for threads in [1, 3] {
+                    let bounds = min_max_impl(&values, threads, Some(&mut out));
+                    let reference = min_max_impl(&values, threads, None);
+                    let bits = |(a, b): (f64, f64)| (a.to_bits(), b.to_bits());
+                    assert_eq!(bounds.map(bits), reference.map(bits));
+                    for (slot, value) in out.iter().zip(&values) {
+                        // SAFETY: every slot started initialized, even on a missed write.
+                        assert_eq!(unsafe { slot.assume_init() }.to_bits(), value.to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zone_maps_basic() {
         let data: Vec<f64> = (0..10).map(|i| i as f64).collect();
         let zms = zone_maps(&data, 4);
@@ -7753,8 +7803,8 @@ mod fuzz {
                     m4_indices_impl(&mx, &y, -1.0, n as f64 + 1.0, buckets_m4, s0, s1, threads);
                 assert_eq!(m4_serial, m4_par, "m4 parity it={it} threads={threads}");
                 assert_eq!(
-                    min_max_impl(&x, 1),
-                    min_max_impl(&x, threads),
+                    min_max_impl(&x, 1, None),
+                    min_max_impl(&x, threads, None),
                     "min_max parity it={it} threads={threads}"
                 );
                 let mut ri_par = vec![0u32; n.max(1)];

@@ -61,12 +61,16 @@ class ZoneMaps:
     @cached_property
     def min(self) -> float:
         """Column-wide minimum over non-empty zones (NaN when all-null)."""
+        if len(self.counts) == 1:
+            return float(self.mins[0]) if self.counts[0] else float("nan")
         valid = self.mins[self.counts > 0]
         return min(valid.tolist()) if len(valid) else float("nan")
 
     @cached_property
     def max(self) -> float:
         """Column-wide maximum over non-empty zones (NaN when all-null)."""
+        if len(self.counts) == 1:
+            return float(self.maxs[0]) if self.counts[0] else float("nan")
         valid = self.maxs[self.counts > 0]
         return max(valid.tolist()) if len(valid) else float("nan")
 
@@ -85,11 +89,15 @@ class ZoneMaps:
     @cached_property
     def count(self) -> int:
         """Total finite-value count across zones."""
+        if len(self.counts) == 1:
+            return int(self.counts[0])
         return int(self.counts.sum())
 
     @cached_property
     def null_count(self) -> int:
         """Total NaN/null count across zones."""
+        if len(self.null_counts) == 1:
+            return int(self.null_counts[0])
         return int(self.null_counts.sum())
 
 
@@ -398,17 +406,37 @@ class ColumnStore:
             if (
                 previous._source is not None
                 and previous._source() is (arr.base if arr.base is not None else arr)
-                and np.array_equal(previous.values, arr, equal_nan=True)
+                # Preserve signed zero and NaN payloads. Integer views cost no
+                # copy and compare all bits without constructing NaN masks.
+                and np.array_equal(previous.values.view(np.uint64), arr.view(np.uint64))
             ):
                 return previous
         return None
 
-    def snapshot_channel(self, values: np.ndarray) -> np.ndarray:
-        """Reuse an identical coordinate snapshot for a shared paint channel."""
+    def _shared_channel(self, values: np.ndarray) -> np.ndarray | None:
+        """Return stable backing storage if the channel can borrow it."""
         if not values.flags.writeable or _ooc.is_memmapped(values):
             return values
-        column = self._lookup(values, self._array_key(values)) if values.ndim == 1 else None
-        return column.values if column is not None else values.copy()
+        # Only canonical coordinates can share this cache key. A strided
+        # channel can start at the same byte but sample different rows.
+        if values.ndim != 1 or values.dtype != np.float64 or not values.flags.c_contiguous:
+            return None
+        column = self._lookup(values, self._array_key(values))
+        return column.values if column is not None else None
+
+    def snapshot_channel(self, values: np.ndarray) -> np.ndarray:
+        """Capture a channel whose domain is already known."""
+        shared = self._shared_channel(values)
+        return shared if shared is not None else values.copy()
+
+    def continuous_channel(
+        self, values: npt.NDArray[np.float64]
+    ) -> tuple[npt.NDArray[np.float64], tuple[float, float] | None]:
+        """Resolve ownership before scanning for the automatic domain."""
+        shared = self._shared_channel(values)
+        if shared is not None:
+            return shared, kernels.min_max(shared)
+        return kernels._snapshot_bounds(values)
 
     @staticmethod
     def _needs_snapshot(arr: np.ndarray, copies: int) -> bool:
@@ -656,6 +684,17 @@ def _numpy_with_missing(data: Any) -> tuple[np.ndarray, int]:
 
 def _canonicalize(data: Any) -> tuple[npt.NDArray[np.float64], str, int]:
     """To contiguous f64 (+ time detection), counting copies honestly (§29)."""
+    # Only a plain ndarray can skip the missing-value and type adapters.
+    # Subclasses can carry masks or mapping metadata. The ownership check
+    # still runs in the store, including for writable canonical inputs.
+    if (
+        type(data) is np.ndarray
+        and data.ndim == 1
+        and data.dtype == np.float64
+        and data.flags.c_contiguous
+        and data.flags.aligned
+    ):
+        return data, "float", 0
     arrow_copies = 0
     arrow = _arrow_to_numpy(data)
     if arrow is not None:

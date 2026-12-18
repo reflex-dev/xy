@@ -24,7 +24,7 @@ import numpy.typing as npt
 
 from .config import MAX_CONTOUR_WORK, MAX_SCREEN_DIM
 
-ABI_VERSION = 48
+ABI_VERSION = 49
 
 # Rust reports invalid arguments (and, via the ffi_guard panic shield, any
 # internal panic) by returning `usize::MAX` from size-returning entry points.
@@ -431,6 +431,8 @@ def _load() -> ctypes.CDLL:
     ]
     lib.xy_min_max.restype = ctypes.c_int32
     lib.xy_min_max.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+    lib.xy_snapshot_bounds.restype = ctypes.c_int32
+    lib.xy_snapshot_bounds.argtypes = [*lib.xy_min_max.argtypes, ctypes.c_void_p]
     lib.xy_is_sorted.restype = ctypes.c_int32
     lib.xy_is_sorted.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     lib.xy_bin_2d.restype = ctypes.c_int32
@@ -2543,6 +2545,24 @@ def is_sorted(data: npt.NDArray[np.float64]) -> bool:
     if len(data) < 2:
         return True
     return bool(_lib.xy_is_sorted(_ptr_f64(data), len(data)))
+
+
+def _snapshot_bounds(
+    values: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], tuple[float, float] | None]:
+    """Capture writable channel data and find its finite bounds."""
+    data = _as_f64(values)
+    if not np.shares_memory(data, values):
+        # Converting a strided or unaligned view already captured the input.
+        return data, min_max(data)
+    out = np.empty_like(data)
+    lo, hi = ctypes.c_double(), ctypes.c_double()
+    status = _lib.xy_snapshot_bounds(
+        _ptr_f64(data), len(data), _ptr_f64(out), ctypes.byref(lo), ctypes.byref(hi)
+    )
+    if status < 0:
+        raise RuntimeError("xy native channel snapshot failed")
+    return out, (lo.value, hi.value) if status else None
 
 
 def min_max(data: npt.NDArray[np.float64]) -> Optional[tuple[float, float]]:
