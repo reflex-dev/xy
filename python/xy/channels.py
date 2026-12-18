@@ -493,10 +493,14 @@ def _continuous_values(
         bounds = kernels.min_max(values)
     else:
         values, bounds = store.continuous_channel(values)
-    return values, _continuous_domain(bounds)
+    return values, _domain_from_bounds(bounds)
 
 
-def _continuous_domain(bounds: tuple[float, float] | None) -> tuple[float, float]:
+def _continuous_domain(values: npt.NDArray[np.float64]) -> tuple[float, float]:
+    return _domain_from_bounds(kernels.min_max(values))
+
+
+def _domain_from_bounds(bounds: tuple[float, float] | None) -> tuple[float, float]:
     if bounds is None:
         return (0.0, 1.0)
     lo, hi = bounds
@@ -545,7 +549,7 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
 
     finite = tail[np.isfinite(tail)]
     if len(finite):
-        lo, hi = channel.domain or _continuous_domain(kernels.min_max(current))
+        lo, hi = channel.domain or _continuous_domain(current)
         channel.domain = (min(lo, float(finite.min())), max(hi, float(finite.max())))
 
 
@@ -706,14 +710,16 @@ def resolve_color(
         )
 
     vals = _as_real_array(arr, "color array")
-    if domain is None:
-        vals, domain = _continuous_values(vals, _store)
-    elif _store is not None:
+    if _store is not None:
+        if domain is None:
+            # Keep inferred bounds distinct from a domain fixed by the user.
+            vals, inferred = _continuous_values(vals, _store)
+            return ColorChannel(mode="continuous", values=vals, domain=inferred, colormap=colormap)
         vals = _store.snapshot_channel(vals)
     return ColorChannel(
         mode="continuous",
         values=vals,
-        domain=domain,
+        domain=domain if domain is not None else _continuous_domain(vals),
         colormap=colormap,
     )
 
