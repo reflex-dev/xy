@@ -538,3 +538,43 @@ def test_channel_report_includes_direct_rgba_and_style_arrays():
     trace = chart.figure().traces[0]
     expected = trace.color_ch.rgba.nbytes + trace.style_channels["opacity"].values.nbytes
     assert chart.memory_report()["channel_bytes"] == expected
+
+
+@pytest.mark.parametrize("offset", [0, 6, 14, 16])
+def test_channel_report_counts_overlapping_rgba_and_opacity_once(offset):
+    n = 4
+    data = np.linspace(0, 1, 5 * n)
+    rgba = data[: 4 * n].reshape(n, 4)
+    opacity = data[offset : offset + n]
+    chart = xy.chart(xy.scatter(np.arange(n), np.arange(n), color=rgba, opacity=opacity))
+    assert chart.memory_report()["channel_bytes"] == max(4 * n, offset + n) * data.itemsize
+
+
+def test_channel_report_counts_only_bytes_outside_a_shared_column():
+    data = np.linspace(0, 1, 6)
+    data.flags.writeable = False
+    chart = xy.chart(xy.scatter(data[:4], np.arange(4), opacity=data[2:]))
+    assert chart.memory_report()["channel_bytes"] == 2 * data.itemsize
+
+
+def test_channel_report_counts_interleaved_views_without_padding():
+    data = np.linspace(0, 1, 8)
+    data.flags.writeable = False
+    chart = xy.chart(xy.scatter(np.arange(4), np.arange(4), color=data[::2], size=data[6::-2]))
+    assert chart.memory_report()["channel_bytes"] == 4 * data.itemsize
+
+
+@pytest.mark.parametrize(("offset", "samples"), [(1, 8), (2, 5)])
+def test_channel_report_counts_strided_views_by_sample_address(offset, samples):
+    data = np.linspace(0, 1, 10)
+    data.flags.writeable = False
+    chart = xy.chart(
+        xy.scatter(np.arange(4), np.arange(4), color=data[:8:2], size=data[offset::2][:4])
+    )
+    assert chart.memory_report()["channel_bytes"] == samples * data.itemsize
+
+
+def test_channel_report_counts_broadcast_storage_once():
+    repeated = np.broadcast_to(np.array([0.5]), (8,))
+    chart = xy.chart(xy.scatter(np.arange(8), np.arange(8), color=repeated))
+    assert chart.memory_report()["channel_bytes"] == repeated.itemsize

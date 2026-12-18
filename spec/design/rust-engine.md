@@ -411,6 +411,12 @@ A declarative colorbar follows its own continuous channel when its inferred
 domain grows. The browser rebuilds its tick labels, positions and title
 when either endpoint changes on a direct or animated append. During context
 loss, the guide updates with the first restored frame. Fixed domains remain
-fixed. Memory reports count direct RGBA,
-stroke, secondary paint and per-point style arrays once, excluding borrowed
-columns and deduplicating backing allocations.
+fixed.
+
+Memory reports count each byte covered by direct RGBA, stroke, secondary
+paint, continuous channels, category codes and counts, and per-point styles
+once. `channel_bytes` includes the full capacity of growth buffers. For
+overlapping views it includes only the union of their addressed bytes,
+excluding bytes already covered by canonical columns. Reversing a channel
+or changing a view's starting offset does not charge shared bytes again.
+Strided views exclude gaps between samples.
