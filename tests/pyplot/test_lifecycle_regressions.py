@@ -339,3 +339,89 @@ def test_triplot_marker_edits_and_removal_follow_the_line():
     assert ax.get_legend_handles_labels()[1] == ["Edges"]
     line.remove()
     assert b"#da3261" not in _export(fig)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_clear_after_shared_source_removal_preserves_group(axis):
+    _, (old, first, last) = plt.subplots(1, 3, **{f"share{axis}": True})
+    for panel in (old, first, last):
+        panel.plot([1, 2], [1, 2])
+    getattr(old, f"set_{axis}lim")(5, 10)
+    old.remove()
+    first.clear()
+    assert not first.lines
+    for panel in (first, last):
+        assert getattr(panel, f"get_{axis}lim")() == (5, 10)
+    getattr(last, f"set_{axis}lim")(3, 1)
+    assert getattr(first, f"get_{axis}lim")() == (3, 1)
+
+
+@pytest.mark.parametrize("num", [1, 3])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"nrows": 0},
+        {"ncols": 2, "width_ratios": [1]},
+        {"sharex": "typo"},
+        {"subplot_kw": {"projection": "typo"}},
+    ],
+)
+def test_subplots_rejection_preserves_registry_and_contents(num, kwargs):
+    existing, old = plt.subplots(num=1)
+    old.plot([0, 1])
+    active, current = plt.subplots(num=2)
+    with pytest.raises(ValueError):
+        plt.subplots(num=num, clear=True, **kwargs)
+    assert plt.get_fignums() == [1, 2]
+    assert plt.gcf() is active and plt.gca() is current
+    assert existing.axes == [old] and old.figure is existing and len(old.lines) == 1
+    assert existing.figure_tree.for_owner(old) is not None
+
+
+@pytest.mark.parametrize(
+    "styles",
+    [
+        {"c": ["r", "g", "b"]},
+        {"s": [4, 9, 16]},
+        {"alpha": [0.5, 0.6, 0.7]},
+        {"edgecolors": ["b", "r", "g"], "linewidths": [1, 2, 3]},
+        {"c": [0.1, 0.3, 0.8]},
+    ],
+)
+def test_scatter_row_styles_survive_offset_edits(styles):
+    fig, ax = plt.subplots()
+    original = [[0, 0], [1, 1], [2, 2]]
+    points = ax.scatter(*np.transpose(original), **styles)
+    before = _export(fig, "png")
+    points.set_offsets([0.5, 0.5])
+    np.testing.assert_array_equal(points.get_offsets(), [[0.5, 0.5]])
+    assert _export(fig, "png") != before
+    if styles.get("c") == ["r", "g", "b"]:
+        np.testing.assert_array_equal(points.get_facecolors(), [[1, 0, 0, 1]])
+    points.set_offsets([*original, [3, 3]])
+    if styles.get("c") == ["r", "g", "b"]:
+        colors = points.get_facecolors()
+        assert colors.shape == (4, 4)
+        np.testing.assert_array_equal(colors[0], colors[3])
+    assert _export(fig, "png") != before
+    points.set_offsets(original)
+    assert _export(fig, "png") == before
+
+
+@pytest.mark.parametrize("method", ["plot", "triplot"])
+def test_marked_line_visibility_includes_overlay(method):
+    image = pytest.importorskip("PIL.Image")
+    fig, ax = plt.subplots()
+    kw = {"triangles": [[0, 1, 2]]} if method == "triplot" else {}
+    (line,) = getattr(ax, method)([0, 1, 2], [1, 2, 1], "-o", color="red", markersize=16, **kw)
+
+    def red_pixels():
+        pixels = np.asarray(image.open(BytesIO(_export(fig, "png"))).convert("RGB"))
+        return np.all(pixels == [255, 0, 0], axis=2).sum()
+
+    count = red_pixels()
+    assert count > 0
+    line.set_visible(False)
+    assert red_pixels() == 0
+    line.set_visible(True)
+    assert red_pixels() == count
