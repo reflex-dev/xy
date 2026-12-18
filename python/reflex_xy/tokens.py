@@ -58,6 +58,8 @@ _STATE_TOKEN_BODY = (
     r"\|(?P<state>[A-Za-z0-9_.]{1,512})"
     r"\|(?P<var>[A-Za-z_][A-Za-z0-9_]{0,255})$"
 )
+# Prefix, digest, data prefix, client, state, variable and five separators.
+_MAX_PLAN_TOKEN_LENGTH = len(_PLAN_PREFIX) + 64 + len(_DATA_PREFIX) + 256 + 512 + 256 + 5
 _TOKEN_RE = re.compile(r"^(?P<prefix>xyv1|xyd1)\|" + _STATE_TOKEN_BODY)
 # Plan digests are lowercase sha256 hex prefixes (plan.py).
 _PLAN_RE = re.compile(r"^xyp1\|(?P<digest>[0-9a-f]{8,64})\|(?P<data>xyd1\|.+)$")
@@ -92,7 +94,7 @@ class ParsedPlanToken:
 
 def _build_state_token(prefix: str, client_token: str, state_full_name: str, var_name: str) -> str:
     token = _SEP.join((prefix, client_token, state_full_name, var_name))
-    if _TOKEN_RE.match(token) is None:
+    if _TOKEN_RE.fullmatch(token) is None:
         # Defensive: a state or client token that defeats the grammar would
         # otherwise mint a token the namespace can never resolve.
         msg = f"cannot build a valid {prefix} token from {client_token!r}/{state_full_name!r}/{var_name!r}"
@@ -124,7 +126,7 @@ def parse_token(token: str) -> Optional[ParsedToken]:
     (fail closed). Composite plan tokens parse via :func:`parse_plan_token`."""
     if not isinstance(token, str):
         return None
-    match = _TOKEN_RE.match(token)
+    match = _TOKEN_RE.fullmatch(token)
     if match is None:
         return None
     return ParsedToken(
@@ -139,7 +141,7 @@ def parse_plan_token(token: str) -> Optional[ParsedPlanToken]:
     """Parse a composite plan token; None for anything else (fail closed)."""
     if not isinstance(token, str):
         return None
-    match = _PLAN_RE.match(token)
+    match = _PLAN_RE.fullmatch(token)
     if match is None:
         return None
     data = parse_token(match["data"])

@@ -72,7 +72,7 @@ def test_wrapper_speaks_the_namespace_protocol():
     # Each subscription is a fresh comparison epoch (a reconnect may land on
     # a worker whose rebuilt cache starts at version 1). Kernel traffic is
     # gated until its authoritative payload arrives.
-    reset_epoch = jsx.split("const resetEpoch = () => {", 1)[1].split("};", 1)[0]
+    cancel = jsx.split("const cancelDeferredCallbacks = () => {", 1)[1].split("};", 1)[0]
     for needle in (
         "clearTimeout(hoverTimer)",
         "clearTimeout(viewTimer)",
@@ -81,6 +81,11 @@ def test_wrapper_speaks_the_namespace_protocol():
         "pendingHover = null",
         "pendingView = null",
         "pendingClickInput = null",
+    ):
+        assert needle in cancel
+    reset_epoch = jsx.split("const resetEpoch = () => {", 1)[1].split("};", 1)[0]
+    for needle in (
+        "cancelDeferredCallbacks()",
         "payloadVersion = null",
         "awaitingPayload = true",
         "clickInputs.clear()",

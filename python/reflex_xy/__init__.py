@@ -56,8 +56,6 @@ rendered with ``reflex_xy.chart(figure=Dash.built)`` and probed at compile
 
 from __future__ import annotations
 
-import hashlib
-import json
 import sys
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
@@ -336,18 +334,20 @@ def __dir__() -> list[str]:
 def register(chart_or_figure: Any) -> "FigureHandle":
     """Imperatively register a chart; returns a typed handle for state.
 
-    The handle's ``.token`` is the registry key; pass the handle itself to
+    Each registration owns its own snapshot, including when the same chart
+    is registered twice. The handle's ``.token`` is the registry key. Pass it to
     ``chart(figure=...)`` (or store it in state). Dev-tier API: the figure
     lives only in this process and cannot be rebuilt after a worker restart
     or on another node — prefer `@reflex_xy.figure` for anything long-lived
     (see the module doc).
     """
+    from ._snapshot import fixed_figure
     from .handles import FigureHandle
     from .registry import _figure_of, registry
 
     globals()["registry"] = registry
 
-    return FigureHandle(registry.register(_figure_of(chart_or_figure)))
+    return FigureHandle(registry.register(fixed_figure(_figure_of(chart_or_figure))))
 
 
 def inline(chart_or_figure: Any) -> "FigureHandle":
@@ -375,16 +375,14 @@ def inline(chart_or_figure: Any) -> "FigureHandle":
     no kernel at all can be passed straight to `reflex_xy.chart()` (static
     payload tier).
     """
+    from ._snapshot import fixed_figure, inline_digest
     from .handles import FigureHandle
     from .registry import _figure_of, registry
 
     globals()["registry"] = registry
 
-    fig = _figure_of(chart_or_figure)
-    spec, blob = fig.build_payload()
-    canonical = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
-    digest = hashlib.sha256(canonical + blob).hexdigest()[:20]
-    token = f"xyin-{digest}"
+    fig = fixed_figure(_figure_of(chart_or_figure))
+    token = f"xyin-{inline_digest(fig)}"
     registry.publish(token, fig, broadcast=False, pinned=True)
     return FigureHandle(token)
 

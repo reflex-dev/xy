@@ -26,6 +26,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
+from ._snapshot import copy_input
+
 if TYPE_CHECKING:
     from xy._figure import Figure
 
@@ -189,7 +191,9 @@ class FigureRegistry:
     def on_error(self, callback: Callable[[str, str, bool], Awaitable[None]]) -> None:
         self._on_error = callback
 
-    def _schedule_error(self, token: str, error: str, *, resync: bool) -> None:
+    def _schedule_error(
+        self, token: str, error: str, *, resync: bool, generation: ColumnEntry
+    ) -> None:
         """Fan an out-of-band failure to a figure room from any thread."""
         callback = self._on_error
         loop = self._loop
@@ -197,6 +201,14 @@ class FigureRegistry:
             return
 
         async def _run() -> None:
+            # A retry can publish correct columns before the event loop gets
+            # a chance to deliver the failure. Never resync a recovered room.
+            with self._mutex:
+                if (
+                    self._column_entries.get(generation.token) is not generation
+                    or token in self._entries
+                ):
+                    return
             await callback(token, error, resync)
 
         try:
@@ -255,6 +267,12 @@ class FigureRegistry:
                     return
                 queued = entry._push_queue.popleft()
             try:
+                if queued.message.get("type") == "append" and not self.is_current(
+                    queued.token, entry
+                ):
+                    if queued.completion is not None and not queued.completion.done():
+                        queued.completion.set_result(None)
+                    continue
                 await queued.callback(
                     queued.token,
                     queued.message,
@@ -308,11 +326,13 @@ class FigureRegistry:
         with self._mutex:
             return self._entries.get(token) is entry
 
-    def _acquire_operation(self, token: str) -> Optional[FigureEntry]:
+    def _acquire_operation(
+        self, token: str, *, expected: Optional[FigureEntry] = None
+    ) -> Optional[FigureEntry]:
         """Lease and return the token's current immutable generation."""
         with self._mutex:
             entry = self._entries.get(token)
-            if entry is None:
+            if entry is None or (expected is not None and entry is not expected):
                 return None
             entry.active_operations += 1
             entry.touch()
@@ -582,6 +602,9 @@ class FigureRegistry:
         bound to it (fresh figures under the composite tokens, broadcast by
         the ordinary publish fan-out). Entries are immutable generations: a
         republish replaces the whole entry and bumps its version."""
+        # Copy outside the mutex. Plans can be bound long after publication,
+        # including on another thread after the caller has reused its inputs.
+        columns = {key: copy_input(value) for key, value in columns.items()}
         with self._mutex:
             previous = self._column_entries.get(token)
             version = 1 if previous is None else previous.version + 1
@@ -669,8 +692,9 @@ class FigureRegistry:
                 self._invalidate_rebuild_guards_locked(composite)
                 removed = self._entries.pop(composite, None)
                 self._retain_removed_version_locked(composite, removed)
+                self._unbind_plan_if_unmounted_locked(composite)
             _logger.warning("republish of %s failed: %s", composite, exc)
-            self._schedule_error(composite, str(exc), resync=True)
+            self._schedule_error(composite, str(exc), resync=True, generation=column_entry)
             return
         with self._mutex:
             if self._column_entries.get(data_token) is not column_entry:
@@ -758,8 +782,15 @@ class FigureRegistry:
                 self._release_operation(entry)
             return
 
+        # Bind at submission. Multiple pending appends share an entry even
+        # though each successful append advances its wire version.
+        target = self.get(token)
+        if target is None:
+            return
+        x, y, color, size = (copy_input(v) for v in (x, y, color, size))
+
         async def _do() -> None:
-            entry = self._acquire_operation(token)
+            entry = self._acquire_operation(token, expected=target)
             if entry is None:
                 return
             try:
@@ -770,6 +801,8 @@ class FigureRegistry:
                         Optional[int], bool, Optional[asyncio.AbstractEventLoop]
                     ]:
                         with entry.sync_lock:
+                            if not self.is_current(token, entry):
+                                return None, False, None
                             message, buffers = entry.figure.append(
                                 trace, x, y, color=color, size=size
                             )

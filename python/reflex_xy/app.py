@@ -49,12 +49,15 @@ __all__ = [
 ]
 
 _namespace: Optional[XYNamespace] = None
+_installed_app: Any = None
 
 
 def setup(app: Any) -> XYNamespace:
     """Attach the xy data plane to a Reflex app (idempotent)."""
-    global _namespace
+    global _namespace, _installed_app
     if _namespace is not None:
+        if app is not _installed_app:
+            raise RuntimeError("reflex_xy.setup() already serves a different app in this process")
         return _namespace
     sio = getattr(app, "sio", None)
     if sio is None:
@@ -81,6 +84,7 @@ def setup(app: Any) -> XYNamespace:
 
     app.register_lifespan_task(_lifespan)
     _namespace = namespace
+    _installed_app = app
     return namespace
 
 
@@ -332,5 +336,6 @@ def clear_selection(token: "str | FigureHandle") -> None:
 
 def reset_setup_for_tests() -> None:
     """Forget the wired namespace (test isolation only)."""
-    global _namespace
+    global _namespace, _installed_app
     _namespace = None
+    _installed_app = None

@@ -6,6 +6,7 @@ from typing import Any
 
 from xy._figure import Selection
 
+from ._visibility import mount_visibility
 from .registry import registry
 
 __all__ = ["resolve_selection"]
@@ -32,17 +33,20 @@ def resolve_selection(event: Any) -> Selection | None:
         entry = registry.get(token)
         if entry is None:
             return None
-        kind = selection.get("kind")
-        if kind == "box":
-            bounds = selection["data_bounds"]
-            per_trace = entry.figure.select_range(
-                bounds["x0"], bounds["x1"], bounds["y0"], bounds["y1"]
-            )
-        elif kind == "lasso":
-            per_trace = entry.figure.select_polygon(selection["polygon"])
-        else:
-            return None
-        resolved = Selection(entry.figure, per_trace)
-        return resolved if len(resolved) else None
+        with entry.sync_lock, mount_visibility(entry.figure, selection.get("hidden")):
+            if not registry.is_current(token, entry):
+                return None
+            kind = selection.get("kind")
+            if kind == "box":
+                bounds = selection["data_bounds"]
+                per_trace = entry.figure.select_range(
+                    bounds["x0"], bounds["x1"], bounds["y0"], bounds["y1"]
+                )
+            elif kind == "lasso":
+                per_trace = entry.figure.select_polygon(selection["polygon"])
+            else:
+                return None
+            resolved = Selection(entry.figure, per_trace)
+            return resolved if len(resolved) else None
     except (IndexError, KeyError, TypeError, ValueError):
         return None

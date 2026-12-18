@@ -16,9 +16,9 @@
 // lifecycle, same auth surface, same proxy config.
 //
 // Live data protocol (namespace.py):
-//   out:  sub {fig, px, mid, token} | unsub {fig, mid} | msg {fig, v?, mid, m}
+//   out:  sub {fig, px, mid, token} | unsub {fig, mid} | msg {fig, v?, mid, hidden?, m}
 //   in:   payload {fig, version, spec, buffers, mid?} — direct replies carry mid
-//         msg {fig, version?, mid?, message, buffers} — replies carry our mid
+//         msg {fig, version?, mid?, message, buffers, buffer_layout?} — replies carry our mid
 //         err {fig, error, resync?}
 // A subscribe/reconnect starts a version epoch: no msg is applied until its
 // authoritative payload arrives. Replies and room-wide pushes carry the
@@ -362,6 +362,7 @@ export function XYChart(props) {
   hasTooltipChildrenRef.current = Boolean(children);
   dbg("render", { id: divProps.id, token: String(liveToken).slice(0, 30), src });
   // Live callback refs so socket handlers never close over stale props.
+  const localEventsReady = useRef(Boolean(src));
   const cbRef = useRef({});
   cbRef.current = {
     onPointHover, onPointClick, onSelectEnd, onViewChange, onHover,
@@ -394,11 +395,16 @@ export function XYChart(props) {
   useEffect(() => {
     const el = outerRef.current;
     if (!el) return undefined;
-    const start = (event) => cbRef.current.onAnimationStart?.(event.detail);
-    const end = (event) => cbRef.current.onAnimationEnd?.(event.detail);
+    const start = (event) => {
+      if (localEventsReady.current) cbRef.current.onAnimationStart?.(event.detail);
+    };
+    const end = (event) => {
+      if (localEventsReady.current) cbRef.current.onAnimationEnd?.(event.detail);
+    };
     // view-state.md §7.1: the full payload rides the client's hover/leave
     // events (bubbling CustomEvents), resolved without any kernel.
     const hover = (event) => {
+      if (!localEventsReady.current) return;
       const d = event.detail || {};
       if (d.cursor) {
         const payload = {
@@ -414,6 +420,7 @@ export function XYChart(props) {
       }
     };
     const leave = () => {
+      if (!localEventsReady.current) return;
       cbRef.current.onHover?.({ active: false, cursor: null, points: [] });
       if (hasTooltipChildrenRef.current) setHoverPayload(null);
     };
@@ -433,6 +440,7 @@ export function XYChart(props) {
   useEffect(() => {
     const el = elRef.current;
     if (!src || !el) return undefined;
+    localEventsReady.current = true;
     // Registry key captured once per mount: React clears DOM refs before
     // passive effect cleanup, so cleanup must not re-read outerRef.
     const key = outerRef.current?.id || `src:${src}`;
@@ -508,7 +516,7 @@ export function XYChart(props) {
     // resubscribes on its own).
     let errResyncs = 0;
 
-    const resetEpoch = () => {
+    const cancelDeferredCallbacks = () => {
       // Timer callbacks capture row/domain data from the preceding figure
       // generation. Cancel them as part of the same reset as wire-version and
       // synthetic-reply bookkeeping so no old epoch can update Reflex state.
@@ -519,6 +527,12 @@ export function XYChart(props) {
       pendingHover = null;
       pendingView = null;
       pendingClickInput = null;
+      if (hasTooltipChildrenRef.current) setHoverPayload(null);
+    };
+
+    const resetEpoch = () => {
+      cancelDeferredCallbacks();
+      localEventsReady.current = false;
       payloadVersion = null;
       awaitingPayload = true;
       clickInputs.clear();
@@ -542,7 +556,22 @@ export function XYChart(props) {
       // socket.io flushes its sendBuffer before firing `connect`; never queue
       // an old-epoch request while the namespace is disconnected.
       if (awaitingPayload || !socket.connected) return;
+      // Legend visibility belongs to this view, not the room. Send only
+      // active exclusions, including when a reconnect preserves a view.
+      if (m.type === "legend_toggle") return;
       const envelope = { fig: liveToken, mid, m };
+      const hidden = [];
+      for (const index of view?._legendOffTraces || []) {
+        const trace = view.spec.traces[index]?.id;
+        if (trace != null) hidden.push({ trace });
+      }
+      for (const [index, categories] of view?._legendOffCats || []) {
+        const trace = view.spec.traces[index]?.id;
+        if (trace != null) {
+          for (const category of categories) hidden.push({ trace, category });
+        }
+      }
+      if (hidden.length) envelope.hidden = hidden;
       if (payloadVersion !== null) envelope.v = payloadVersion;
       socket.emit("msg", envelope);
     };
@@ -793,6 +822,8 @@ export function XYChart(props) {
         && payloadVersion !== null
         && data.version < payloadVersion
       ) return;
+      cancelDeferredCallbacks();
+      localEventsReady.current = false;
       errResyncs = 0; // an applied payload proves resubscription works again
       const nextPayloadVersion = Number.isInteger(data.version) ? data.version : null;
       const sameGenerationAddressedReplacement =
@@ -845,6 +876,7 @@ export function XYChart(props) {
           hydrateSelectionForRepublish(selectionToRestore);
         }
         awaitingPayload = false;
+        localEventsReady.current = true;
         restoreSelectionMask(selectionMaskRequest);
         replayPendingStatePushes(nextPayloadVersion);
         return;
@@ -869,6 +901,7 @@ export function XYChart(props) {
         hydrateSelectionForRepublish(selectionToRestore);
       }
       awaitingPayload = false;
+      localEventsReady.current = true;
       restoreSelectionMask(selectionMaskRequest);
       // Debug/e2e handle (same spirit as the standalone example's
       // window.xyLiveDrilldown): headless probes assert on live views.
@@ -882,6 +915,16 @@ export function XYChart(props) {
       if (data.mid !== undefined && data.mid !== null && data.mid !== mid) return;
       const message = data.message;
       if (!message) return;
+      if (data.buffer_layout === "xybf") {
+        // XYBF spans stay on the aligned frame. The message's original
+        // buffer indices are valid for both packed and split transports.
+        try {
+          data = { ...data, buffers: decodeFrame(data.buffers[0]).buffers };
+        } catch (error) {
+          console.warn("xy: invalid packed channel message", error);
+          return;
+        }
+      }
       if (awaitingPayload) {
         if (!deferStatePush(data, message)) discardPendingReply(message);
         return;
@@ -957,6 +1000,7 @@ export function XYChart(props) {
               data_bounds: message.bounds || fallbackBounds,
               polygon: message.polygon
                 || (lastSelect?.type === "select_polygon" ? lastSelect.points : null),
+              ...(message.hidden ? { hidden: message.hidden } : {}),
               canonical_row_ids: message.canonical_row_ids || [],
               rows: message.rows || [],
               total_count: message.total ?? 0,
@@ -1014,7 +1058,7 @@ export function XYChart(props) {
     if (socket.connected) subscribe();
 
     const rememberClick = (event) => {
-      if (!cbRef.current.onPointClick) return;
+      if (!localEventsReady.current || !cbRef.current.onPointClick) return;
       const rect = view?.canvas?.getBoundingClientRect?.() || el.getBoundingClientRect();
       pendingClickInput = {
         screen: {
@@ -1038,6 +1082,7 @@ export function XYChart(props) {
     // stand in for that — a band has one per series, and only the view knows
     // which replies are still current.
     const exactHover = (event) => {
+      if (!localEventsReady.current || !socket.connected) return;
       const d = event.detail;
       if (d && d.exact === true && d.row && cbRef.current.onPointHover) dispatchHover(d.row);
     };
