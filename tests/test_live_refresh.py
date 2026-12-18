@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -173,6 +174,8 @@ def test_live_refresh(tmp_path, group):
 
     chrome = find_chromium()
     if chrome is None:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium installation was found")
         pytest.skip("Chromium unavailable")
     result = run_browser_probe(
         chrome, document(group), tmp_path / "live.html", "data-live", label=group
