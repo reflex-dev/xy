@@ -90,8 +90,13 @@ always request.
 *shipped-vertex* index, translated kernel-side to a canonical row when the
 shipped copy dropped non-finite rows, applied a scale filter, sampled the
 trace or expanded points into multiple segments. `drill_seq` identifies a
-drilled point subset or a refined M4 window. Overview samples use an
-unversioned index. A versioned M4 pick or non-current drill seq translates
+drilled point subset, an M4 window or a width-dependent overview.
+The client echoes this ID even on first paint and when drawing the retained
+overview during refinement. Different widths can yield different rows for the
+same vertex. The kernel keeps up to eight distinct overview maps per trace,
+independent of refinement traffic. When several maps exist, a remote
+index without an ID yields no row. Local `Figure.pick` still defaults to the
+latest build. A versioned pick translates
 through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.
@@ -620,9 +625,11 @@ Two independent version constants:
   advance to 15: the existing first-paint handshake rejects either mixed pair
   before hover requests can be sent. There is no index-only fallback for M4
   band picks. Static HTML has no kernel and retains local sample readouts.
-  In v16, picks on refined lines, areas and error bands echo the window's
-  `drill_seq`. A v15 client would omit the sequence and the kernel would
-  read the same vertex index from the overview, returning a different row.
+  In v16, picks on sampled lines, areas and error bands echo the window's
+  `drill_seq`, including on initial paint. Stem and error-bar traces large
+  enough for sampling also echo this field, even when a wide mount displays
+  every point. A v15 client would omit the sequence and the kernel could
+  read the same vertex index from another window, returning a different row.
   The first-paint handshake rejects mixed versions before interaction.
   The optional `legend.auto_loc` field described in §5.1 deliberately did
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a

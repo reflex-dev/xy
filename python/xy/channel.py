@@ -125,6 +125,18 @@ def _wire_row(row: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _wire_pick(
+    fig: "Figure", trace_id: int, index: int, drill_seq: int | None
+) -> dict[str, Any] | None:
+    # Only the local Figure.pick caller knows it means the last build.
+    # A remote unversioned index is ambiguous across concurrent mounts.
+    if drill_seq is None and 0 <= trace_id < len(fig.traces):
+        overviews = fig.traces[trace_id].overviews
+        if overviews and len(overviews) > 1:
+            return None
+    return fig.pick(trace_id, index, drill_seq)
+
+
 def _selection_reply(
     fig: "Figure",
     selected: dict[int, Any],
@@ -302,7 +314,7 @@ def handle_message(
             if "along" in content:
                 row = pick_along(fig, trace_id, content["along"], content.get("value"))
             else:
-                row = fig.pick(trace_id, index, drill_seq)
+                row = _wire_pick(fig, trace_id, index, drill_seq)
         except (TypeError, ValueError, OverflowError):
             return None
         # A shared-axis band picks every row it shows; all but its primary row
@@ -321,7 +333,7 @@ def handle_message(
             trace_id = _integer_id(content.get("trace", -1), "trace")
             index = _integer_id(content.get("index", -1), "index")
             drill_seq = None if dseq is None else _integer_id(dseq, DRILL_SEQ_KEY)
-            row = fig.pick(trace_id, index, drill_seq)
+            row = _wire_pick(fig, trace_id, index, drill_seq)
         except (TypeError, ValueError):
             return None
         if row is not None and callbacks.on_click is not None:

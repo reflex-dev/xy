@@ -194,7 +194,9 @@ def pick(
         dseq = None if drill_seq is None else _integer_id(drill_seq, DRILL_SEQ_KEY)
     except ValueError:
         return None
-    if dseq is not None and (dseq != t.drill_seq or t.kind in {"line", "area", "error_band"}):
+    if dseq is not None and t.overviews is not None and dseq in t.overviews:
+        shipped_sel = t.overviews[dseq]
+    elif dseq is not None and (dseq != t.drill_seq or t.kind in {"line", "area", "error_band"}):
         # The client may pick against a RETIRED cached point window (LOD doc
         # T13) whose subset version is no longer the current drill. Recent
         # subsets stay resolvable through the bounded history; anything older
@@ -637,7 +639,7 @@ def decimate_view(
         )
         update = {
             "id": t.id,
-            # Unversioned picks continue to address the retained overview.
+            # Refinements and retained overviews use distinct subset IDs.
             DRILL_SEQ_KEY: lod.remember_subset(t, idx),
             # The client retains the home M4 buffer as T1's covering
             # representation.  Record the exact window served by this reply
