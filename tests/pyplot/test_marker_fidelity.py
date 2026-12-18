@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -89,8 +90,8 @@ def test_svg_diamond_markers_match_matplotlib_path_extents(
 @pytest.mark.parametrize(
     ("symbol", "expected_path"),
     (
-        ("horizontal_line", '<path d="M 5 20 H 15" fill="none"'),
-        ("vertical_line", '<path d="M 10 15 V 25" fill="none"'),
+        ("horizontal_line", '<path d="M 5 20 H 15"'),
+        ("vertical_line", '<path d="M 10 15 V 25"'),
     ),
 )
 def test_svg_line_markers_have_one_point_space_orientation(
@@ -99,6 +100,11 @@ def test_svg_line_markers_have_one_point_space_orientation(
 ) -> None:
     path = _svg._SYMBOL_BUILDERS[symbol](10.0, 20.0, 5.0)
     assert path == expected_path
+    chart = xy.chart(xy.scatter([0], [0], symbol=symbol, size=10))
+    root = ET.fromstring(chart.to_svg())
+    stroke = next(node for node in root.findall(".//{*}path") if node.get("stroke"))
+    assert stroke.get("fill") == "none"
+    assert (" H " if symbol == "horizontal_line" else " V ") in stroke.attrib["d"]
 
 
 def test_line_marker_codes_stay_aligned_across_renderers() -> None:

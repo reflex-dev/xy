@@ -1679,7 +1679,7 @@ def _emit_line(
     elif style.get("curve") == "smooth" and len(xv) >= 3 and affine_fast_path(sx, sy, polar):
         cmd.smooth_stroke(xv, yv, sx, sy, width, c, dash=style.get("dash"), cap=cap)
     else:
-        pts = _scene.curve_points(xv, yv, sx, sy, False)
+        pts = _scene.curve_points(xv, yv, sx, sy, style.get("curve") == "smooth")
         cmd.stroke(pts, width, c, dash=style.get("dash"), cap=cap)
 
 
@@ -2013,7 +2013,7 @@ def _emit_area(
             pieces.append((run_top, run_base))
     else:
         top = _scene.curve_points(xv, yv, sx, sy, smooth)
-        base = _scene.curve_points(xv[::-1], bv[::-1], sx, sy, smooth)
+        base = _scene.curve_points(xv, bv, sx, sy, smooth)[::-1]
         pieces = [(top, base)]
     op = _fill_opacity(style, 0.35)
     fill_spec = style.get("fill")
@@ -2217,8 +2217,8 @@ def _emit_scatter(
         stroke_op *= scalar_alpha
     sw = float(style.get("stroke_width", 0.0))
     sym = _SYMBOLS.get(style.get("symbol", "circle"), 0)
-    # Transparent is the private wire sentinel for edgecolors="face".  The
-    # native point painter replaces it with each point's resolved RGBA fill.
+    if 15 <= sym <= 18 and sw <= 0:
+        sw = 1.0
     stroke_value = style.get("stroke")
     stroke = (
         _rgba(stroke_value, color, stroke_op)
@@ -2226,10 +2226,14 @@ def _emit_scatter(
         else (0, 0, 0, 0)
     )
 
+    # Only affine batches use a transparent stroke to request the face
+    # paint. Send literal zero-alpha strokes through the explicit RGBA path.
+    shared_edge = sw <= 0 or (stroke_value is None and stroke_op == fill_op) or stroke[3] > 0
     color_mode = ch.get("mode")
     size_mode = size_ch.get("mode")
     if (
         affine_fast_path(sx, sy, polar)
+        and shared_edge
         and not t.get("channels")
         and (t.get("stroke") is None or t["stroke"].get("mode") == "match_fill")
         and (color_mode in {"continuous", "categorical"} or size_mode == "continuous")
@@ -2257,6 +2261,7 @@ def _emit_scatter(
     # command as the full-fidelity fallback for log axes and channel styling.
     if (
         affine_fast_path(sx, sy, polar)
+        and shared_edge
         and ch.get("mode") not in {"continuous", "categorical", "direct_rgba"}
         and size_ch.get("mode") != "continuous"
         and not t.get("channels")
@@ -2294,6 +2299,7 @@ def _emit_scatter(
         if symbol_channel is not None
         else np.full(n, sym, dtype=np.uint8)
     )
+    widths = np.where((symbols >= 15) & (symbols <= 18) & (widths <= 0), 1.0, widths)
     if (t.get("stroke") or {}).get("mode") == "match_fill":
         stroke_intrinsic = face_intrinsic
     elif t.get("stroke") is not None:
@@ -2793,10 +2799,11 @@ def _bar_geom(
     stroke_c: tuple[int, ...],
     sw: float,
     tip_top: bool,
+    horizontal: bool = False,
 ) -> None:
     r_tip, r_base = _corner_radii(style)
     if r_tip or r_base:
-        poly = _scene.rounded_rect_poly(x, y, w, h, r_tip, r_base, tip_top)
+        poly = _scene.rounded_rect_poly(x, y, w, h, r_tip, r_base, tip_top, horizontal)
         fill_cmd(poly)
         if sw > 0:
             cmd.stroke(poly, sw, stroke_c, closed=True)
@@ -2978,11 +2985,11 @@ def _emit_bars(
             if horizontal:
                 x0, x1 = float(sx(min(v0[i], v1[i]))), float(sx(max(v0[i], v1[i])))
                 y0, y1 = float(sy(pos[i] + half)), float(sy(pos[i] - half))
-                tip_top = True
+                tip_top = bool(sx(v1[i]) <= sx(v0[i]))
             else:
                 x0, x1 = float(sx(pos[i] - half)), float(sx(pos[i] + half))
                 y0, y1 = float(sy(max(v0[i], v1[i]))), float(sy(min(v0[i], v1[i])))
-                tip_top = bool(v1[i] >= v0[i])
+                tip_top = bool(sy(v1[i]) <= sy(v0[i]))
             item_style = dict(style)
             item_style["corner_radius"] = (
                 float(radii[i, 0])
@@ -3004,6 +3011,7 @@ def _emit_bars(
                 tuple(int(value) for value in strokes[i]),
                 float(widths[i]),
                 tip_top,
+                horizontal,
             )
         return
     fill_cmd, stroke_c, sw = _fill_maker(cmd, style, color, plot)
@@ -3011,13 +3019,25 @@ def _emit_bars(
         if horizontal:
             x0, x1 = float(sx(min(v0[i], v1[i]))), float(sx(max(v0[i], v1[i])))
             y0, y1 = float(sy(pos[i] + half)), float(sy(pos[i] - half))
-            tip_top = True
+            tip_top = bool(sx(v1[i]) <= sx(v0[i]))
         else:
             x0, x1 = float(sx(pos[i] - half)), float(sx(pos[i] + half))
             y0, y1 = float(sy(max(v0[i], v1[i]))), float(sy(min(v0[i], v1[i])))
-            tip_top = v1[i] >= v0[i]
+            tip_top = bool(sy(v1[i]) <= sy(v0[i]))
         x, y = min(x0, x1), min(y0, y1)
-        _bar_geom(cmd, x, y, abs(x1 - x0), abs(y1 - y0), style, fill_cmd, stroke_c, sw, tip_top)
+        _bar_geom(
+            cmd,
+            x,
+            y,
+            abs(x1 - x0),
+            abs(y1 - y0),
+            style,
+            fill_cmd,
+            stroke_c,
+            sw,
+            tip_top,
+            horizontal,
+        )
 
 
 def _emit_rects(
