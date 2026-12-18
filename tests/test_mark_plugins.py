@@ -297,3 +297,14 @@ def test_wrapper_defaults_apply_to_children_with_their_own_data():
         assert child.class_name is child.key is child.animation is None
     finally:
         xy.unregister_mark(plugin.name)
+
+
+def test_facets_validate_declared_plugin_columns(hilo) -> None:
+    frame = dict(t=[1, 2, 3, 4], lo=[1, 2, 3, 4], hi=[2, 3, 4, 5], group=["A", "B", "A", "B"])
+    raw = xy.mark("hilo", t=frame["t"], low=frame["lo"], high=frame["hi"])
+    with pytest.raises(ValueError, match=r"cannot split raw hilo t="):
+        xy.facet_chart(raw, data=frame, by="group").figure()
+
+    named = xy.mark("hilo", t="t", low="lo", high="hi")
+    panels = xy.facet_chart(named, data=frame, by="group").figure().figures
+    assert [panel.traces[1].x.values.tolist() for panel in panels] == [[1, 3], [2, 4]]

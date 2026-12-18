@@ -440,3 +440,25 @@ def test_selection_only_facet_links_have_no_axis_policy(link):
     policies = [fig.build_payload()[0]["interaction"] for fig in grid.figures]
     assert len({opts["link_group"] for opts in policies}) == 1
     assert all(opts["link_axes"] == [] and opts["link_select"] for opts in policies)
+
+
+def test_mapping_facets_preserve_timezone_and_missing_dates() -> None:
+    pd = pytest.importorskip("pandas")
+    dates = pd.Series(
+        pd.DatetimeIndex(
+            ["2026-01-01", "2026-01-02", None, "2026-01-04"], tz="America/Los_Angeles"
+        ),
+        index=[11, 12, 13, 14],
+    )
+    chart = xy.facet_chart(
+        xy.scatter("x", "y"),
+        data=dict(x=dates, y=[1, 2, 3, 4], g=["A", "B", "A", "B"]),
+        by="g",
+    )
+    first, second = chart.figure().figures
+    assert first.build_payload()[0]["traces"][0]["n_marks"] == 1
+    assert second.build_payload()[0]["traces"][0]["n_marks"] == 2
+    utc = np.array(["2026-01-01T08", "2026-01-02T08", "2026-01-04T08"], dtype="datetime64[ms]")
+    a, b, c = utc.astype(np.int64)
+    np.testing.assert_equal(first.traces[0].x.values, [a, np.nan])
+    np.testing.assert_equal(second.traces[0].x.values, [b, c])
