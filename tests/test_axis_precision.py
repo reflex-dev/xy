@@ -316,3 +316,47 @@ def test_minor_locator_preserves_custom_category_labels():
         assert _labels(ax._build_chart(500, 290)) == ["A", "O"]
     finally:
         plt.close(fig)
+
+
+@pytest.mark.parametrize("lo,hi", [(1, 1.000001), (1000000, 1000001)])
+def test_automatic_colorbar_preserves_distinct_values(monkeypatch, lo, hi):
+    labels = []
+    original = _raster._Cmd.text
+
+    def record(self, x, y, anchor, size, color, s, **kwargs):
+        labels.append(s)
+        return original(self, x, y, anchor, size, color, s, **kwargs)
+
+    monkeypatch.setattr(_raster._Cmd, "text", record)
+    chart = xy.chart(xy.scatter([0, 1], [0, 1], color=[lo, hi]), xy.colorbar())
+    ticks = [t.text for t in ET.fromstring(chart.to_svg()).findall("./{*}text")]
+    assert len(set(ticks)) == len(ticks) > 1
+    chart.to_png(scale=1)
+    assert all(value in labels for value in ticks)
+
+
+@pytest.mark.parametrize("start,end", [("0001", "0003"), ("275759", "275762")])
+def test_client_calendar_keeps_utc_year_and_stops_at_date_limit(start, end):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    lo, hi = np.array([start, end], dtype="datetime64[ms]").astype(int).tolist()
+    script = """
+    import { timeTicks } from './js/src/30_ticks.ts';
+    const {ticks} = timeTicks(...JSON.parse(process.argv[1]));
+    console.log(JSON.stringify(ticks));
+    """
+    output = subprocess.check_output(
+        [node, "--input-type=module", "-e", script, json.dumps([lo, hi])],
+        cwd=Path(__file__).resolve().parents[1],
+        text=True,
+        timeout=5,
+    )
+    ticks = json.loads(output)
+    assert len(ticks) >= 2
+    assert ticks == sorted(set(ticks))
+    assert ticks[0] == lo and ticks[-1] <= hi
