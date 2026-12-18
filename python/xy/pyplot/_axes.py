@@ -32,6 +32,7 @@ from .. import _textblock
 from .._typing import ArrayLike, ColorLike, ColorsLike, LimitsLike, Scalar
 from ..components import _polar_axis_kwargs
 from ._artists import (
+    _LINE_MARKER,
     Artist,
     AxesImage,
     BarContainer,
@@ -2255,6 +2256,7 @@ class Axes(PlotTypeMixin):
                 # The overlay marks the same Line2D; it must not claim its own
                 # legend slot when labels are assigned positionally.
                 overlay["_legend_skip"] = True
+                entry[_LINE_MARKER] = overlay
         handle = Line2D(self, entry)
         if transform is not None:
             handle._transform = transform
@@ -5525,6 +5527,11 @@ class Axes(PlotTypeMixin):
             for container in self._containers
             if isinstance(container, BarContainer) and container._entry.get("kind") == "bar"
         }
+        owned = {
+            id(artist._entry): artist
+            for artist in self._owned_artists
+            if isinstance(artist, Artist)
+        }
         handles: list[Any] = []
         labels: list[str] = []
         for entry in self._legend_entries():
@@ -5545,7 +5552,8 @@ class Axes(PlotTypeMixin):
                 continue
             label = entry.get("kwargs", {}).get("name")
             if label and not str(label).startswith("_"):
-                handles.append(Artist(self, entry))
+                handle = owned.get(id(entry))
+                handles.append(handle if handle is not None else Artist(self, entry))
                 labels.append(str(label))
         for container in self._containers:
             if not isinstance(container, (BarContainer, ErrorbarContainer)):
@@ -6551,16 +6559,16 @@ class Axes(PlotTypeMixin):
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
         if scale == "symlog" and new["subs"] is not None:
             new["subs"] = tuple(float(value) for value in new["subs"])
-        if scale == "asinh" and new["linear_width"] <= 0:
-            raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
         self._apply_scale(axis, new)
 
     def _apply_scale(self, axis: str, new: dict[str, Any]) -> None:
-        """Re-express this panel's data and ticks with an already validated scale."""
+        """Re-express this panel's data and ticks with a parsed or shared scale."""
         scale = new["name"]
         host = self._y2_of or self
         key = "y2" if axis == "y" and self._y2_of is not None else axis
         old = host._scale_specs[key]
+        if scale == "asinh" and new["linear_width"] <= 0:
+            raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
         for entry in host._entries:
             if axis == "y" and entry.get("y_axis", "y") != key:
                 continue
@@ -8003,7 +8011,7 @@ class Axes(PlotTypeMixin):
         claimed = set() if claimed_trace_ids is None else claimed_trace_ids
         traces = list(core_figure.traces)
         line_factories = {"segments", "step", "stairs", "errorbar"}
-        for index, entry in enumerate(self._entries):
+        for entry in self._entries:
             kwargs = entry.get("kwargs") or {}
             name = kwargs.get("name")
             if not name or str(name).startswith("_"):
@@ -8031,12 +8039,8 @@ class Axes(PlotTypeMixin):
             gap_color = kwargs.get("_gapcolor")
             if isinstance(gap_color, str):
                 target.style["legend_gap_color"] = gap_color
-            if index + 1 >= len(self._entries):
-                continue
-            marker_entry = self._entries[index + 1]
-            if marker_entry.get("kind") != "scatter" or not marker_entry.get("_legend_skip"):
-                continue
-            target.style["legend_marker"] = _legend_marker_style(marker_entry)
+            if (marker_entry := entry.get(_LINE_MARKER)) is not None:
+                target.style["legend_marker"] = _legend_marker_style(marker_entry)
         return claimed
 
     def _plot_rect_px(
@@ -8716,7 +8720,18 @@ class Axes(PlotTypeMixin):
                 chart_padding = list(map(float, chart_padding))
                 chart_padding[1] += 26.0
         anchored_legends: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-        if self._legend and self._legend_artist is None and self._legend_options.get("anchor"):
+        legend_items = self._legend_items
+        if (
+            legend_items is None
+            and self._twin is not None
+            and self._legend_handle is not None
+            and self._legend_artist is None
+        ):
+            legend_items = self._legend_handle.spec()["items"]
+        # Empty explicit legends must not fall back to all named traces in a
+        # shared panel. The twin's legend remains an independent layer.
+        show_primary = self._legend and self._legend_artist is None and legend_items != []
+        if show_primary and self._legend_options.get("anchor"):
             _, labels = self.get_legend_handles_labels()
             if labels:
                 anchored_legends.append(
@@ -8935,9 +8950,9 @@ class Axes(PlotTypeMixin):
             children.extend(self._twin._chart_children(resolved_domains=twin_domains))
             children.append(xy.y_axis(id="y2", side="right", **y2_props))
         legend_needs_best = False
-        if self._legend and self._legend_artist is not None:
+        if self._legend and not show_primary:
             children.append(xy.legend(show=False))
-        elif self._legend:
+        elif show_primary:
             legend_options = dict(self._legend_options)
             if legend_options.get("loc") in (None, "best"):
                 # Left unresolved here on purpose and filled in below, once the
@@ -9025,14 +9040,8 @@ class Axes(PlotTypeMixin):
             self._twin._apply_legend_handle_styles(core_figure, claimed_legend_traces)
         if self._legend and self._legend_artist is None and "border_pad" in self._legend_options:
             core_figure.legend_options["border_pad"] = self._legend_options["border_pad"]
-        if self._legend_items is not None:
-            core_figure.legend_options["items"] = list(self._legend_items)
-        elif (
-            self._twin is not None
-            and self._legend_handle is not None
-            and self._legend_artist is None
-        ):
-            core_figure.legend_options["items"] = list(self._legend_handle.spec()["items"])
+        if legend_items is not None:
+            core_figure.legend_options["items"] = list(legend_items)
         best_ranges: Optional[
             tuple[Optional[tuple[float, float]], Optional[tuple[float, float]]]
         ] = None

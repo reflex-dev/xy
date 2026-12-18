@@ -19,6 +19,8 @@ from ._colors import resolve_color, resolve_rgba_array, scalar_float
 from ._rc import rcParams
 from ._transforms import Bbox, IdentityTransform
 
+_LINE_MARKER = "_line_marker"
+
 
 class _PatchFacade:
     """Stable facecolor facade for the figure and axes background patches."""
@@ -254,32 +256,11 @@ class Artist:
         return self._entry["kwargs"].get("color")
 
     def _marker_entries(self) -> list[dict[str, Any]]:
-        """Return marker specs controlled by this matplotlib-style handle.
-
-        ``plot(..., marker=...)`` is represented internally as a line entry
-        followed by a scatter overlay.  Matplotlib exposes one ``Line2D`` for
-        both, so visible marker mutations need to follow that adjacent overlay.
-        Marker-only plots are already backed directly by a scatter entry.
-        """
-
+        """A marker-only line is itself a scatter. A marked line owns its overlay."""
         if self._entry.get("kind") == "scatter":
             return [self._entry]
-
-        entries = getattr(self._axes, "_entries", [])
-        try:
-            index = next(i for i, entry in enumerate(entries) if entry is self._entry)
-        except StopIteration:
-            return []
-        if index + 1 >= len(entries):
-            return []
-
-        candidate = entries[index + 1]
-        if candidate.get("kind") != "scatter":
-            return []
-        kwargs = candidate.get("kwargs", {})
-        if "symbol" not in kwargs:
-            return []
-        return [candidate]
+        overlay = self._entry.get(_LINE_MARKER)
+        return [] if overlay is None else [overlay]
 
     def set_markerfacecolor(self, color: Any) -> None:
         for entry in self._marker_entries():
@@ -320,6 +301,18 @@ class Artist:
 
 class Line2D(Artist):
     """Handle for plt.plot lines (and their marker overlays)."""
+
+    def remove(self) -> None:
+        overlay = self._entry.get(_LINE_MARKER)
+        if overlay is not None:
+            self._axes._remove_entry(overlay)
+        super().remove()
+
+    def set_zorder(self, level: float) -> None:
+        overlay = self._entry.get(_LINE_MARKER)
+        if overlay is not None:
+            overlay["_zorder"] = float(level)
+        super().set_zorder(level)
 
     @staticmethod
     def _segment_args_from_xy(x: Any, y: Any) -> tuple[Any, Any, Any, Any]:

@@ -261,3 +261,64 @@ def test_twin_legends_are_owned_and_exported_independently():
     twin.clear()
     svg = _export(fig)
     assert b"Primary" in svg and b"Revised" not in svg
+
+
+@pytest.mark.parametrize("style", ["o-", "s--"])
+def test_twin_legends_keep_original_line_handles_and_markers(style):
+    fig, host = plt.subplots()
+    twin = host.twinx()
+    for axis, name, color in ((host, "Primary", "#126aa2"), (twin, "Secondary", "#dd3851")):
+        (line,) = axis.plot([3, 1, 2], style, label=name)
+        line.set_markerfacecolor(color)
+        handles, labels = axis.get_legend_handles_labels()
+        assert handles == [line] and labels == [name]
+        legend = axis.legend(loc="upper left" if axis is host else "upper right")
+        marker = legend.spec()["items"][0]["style"]["legend_marker"]
+        assert marker["symbol"] == ("circle" if style == "o-" else "square")
+        assert marker["color"] == color
+    svg = _export(fig)
+    assert svg.count(b"#126aa2") == svg.count(b"#dd3851") == 4
+    assert [item["style"]["legend_marker"]["color"] for item in fig.legend().spec()["items"]] == [
+        "#126aa2",
+        "#dd3851",
+    ]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_empty_host_legend_never_borrows_twin_labels(explicit):
+    def make_figure(add_empty):
+        fig, host = plt.subplots()
+        twin = host.twinx()
+        host.plot([1, 2])
+        twin.plot([30, 20], label="Secondary")
+        if add_empty:
+            host.legend([], []) if explicit else host.legend()
+        twin.legend(loc="upper right")
+        return fig
+
+    fig = make_figure(True)
+    reference = make_figure(False)
+    assert _export(fig).count(b"Secondary") == 1
+    assert _export(fig, "png") == _export(reference, "png")
+    assert fig._charts()[0].figure().build_payload()[0]["show_legend"] is False
+
+
+def test_neighboring_scatter_is_not_a_line_marker():
+    _, host = plt.subplots()
+    twin = host.twinx()
+    (line,) = host.plot([3, 1, 2], label="Plain")
+    (other,) = twin.plot([2, 3, 1], "s", label="Squares")
+    line.set_markerfacecolor("red")
+    assert other.get_color() != "red"
+    assert "legend_marker" not in host.legend().spec()["items"][0]["style"]
+
+
+@pytest.mark.parametrize("side", ["host", "twin"])
+def test_removing_a_marked_line_removes_its_marker_overlay(side):
+    fig, host = plt.subplots()
+    twin = host.twinx()
+    axis = host if side == "host" else twin
+    (line,) = axis.plot([3, 1, 2], "o-", color="#dd3851", label="Removed")
+    assert b"#dd3851" in _export(fig)
+    line.remove()
+    assert b"#dd3851" not in _export(fig)

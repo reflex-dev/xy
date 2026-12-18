@@ -2,7 +2,7 @@
 
 Each example exports the live XY Figure as SVG. Chromium renders four exports,
 their observed return values and any raised exceptions on each page.
-Use --review to compare the original PR head 1b775b1 with its follow-up.
+Use --review for the 1b775b1 comparison and --markers for the 8db9c49 comparison.
 """
 
 import base64
@@ -171,7 +171,44 @@ def reuse_numbered(shape):
     return current, f"New lines on the old axes = {len(old.lines) - 1}"
 
 
-def capture(stage, *, review=False):
+def marked_lines(*, only_right=False):
+    fig, ax = plt.subplots(figsize=SIZE)
+    twin = ax.twinx()
+    ax.plot([2, 4, 3], "o-", color=BLUE, label=None if only_right else "Primary", markersize=9)
+    twin.plot([15, 14, 13], "s--", color=RED, label="Secondary", markersize=9)
+    ax.set_ylim(1, 6)
+    twin.set_ylim(12, 18)
+    left = ax.legend(loc="upper left")
+    right = twin.legend(loc="upper right")
+    if only_right:
+        return fig, f"Primary labels = {len(left.spec()['items'])}"
+    marks = sum(
+        "legend_marker" in item["style"]
+        for legend in (left, right)
+        for item in legend.spec()["items"]
+    )
+    return fig, f"Legend markers = {marks}"
+
+
+def neighbors():
+    fig, ax = plt.subplots(figsize=SIZE)
+    (line,) = ax.plot([3, 1, 2], color=BLUE, label="Plain")
+    twin = ax.twinx()
+    (dots,) = twin.plot([2, 3, 1], "s", color=BLUE, markersize=10)
+    line.set_markerfacecolor(RED)
+    return fig, f"Square color = {dots.get_color()}"
+
+
+def removed_markers():
+    fig, ax = plt.subplots(figsize=SIZE)
+    twin = ax.twinx()
+    ax.plot([1, 2, 1], color=BLUE)
+    (line,) = twin.plot([3, 1, 2], "o-", color=RED, markersize=10)
+    line.remove()
+    return fig, f"Remaining right-axis lines = {len(twin.lines)}"
+
+
+def capture(stage, *, review=False, markers=False):
     pages = {
         "figures": [
             ("Close an old figure after reusing 7", stale_close),
@@ -199,6 +236,15 @@ def capture(stage, *, review=False):
                 ("Figure legend with both owners", lambda: legend_owners(True)),
                 ("Reuse figure 7 without clearing", lambda: reuse_numbered((1, 1))),
                 ("Request two panels on figure 7", lambda: reuse_numbered((1, 2))),
+            ],
+        }
+    if markers:
+        pages = {
+            "markers": [
+                ("Lines with circle and square markers", marked_lines),
+                ("Only the right axis has a label", lambda: marked_lines(only_right=True)),
+                ("Change the marker color on a plain line", neighbors),
+                ("Remove the red line and its markers", removed_markers),
             ],
         }
     style = """<style>
@@ -239,6 +285,10 @@ const renders = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] not in (["before"], ["after"]) or sys.argv[2:] not in ([], ["--review"]):
-        raise SystemExit("Pass before or after, optionally followed by --review")
-    capture(sys.argv[1], review="--review" in sys.argv)
+    if sys.argv[1:2] not in (["before"], ["after"]) or sys.argv[2:] not in (
+        [],
+        ["--review"],
+        ["--markers"],
+    ):
+        raise SystemExit("Pass before or after, optionally followed by --review or --markers")
+    capture(sys.argv[1], review="--review" in sys.argv, markers="--markers" in sys.argv)
