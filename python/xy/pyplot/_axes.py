@@ -70,6 +70,7 @@ from ._ticker import (
     LogFormatterSciNotation,
     LogitFormatter,
     LogitLocator,
+    MultipleLocator,
     NullFormatter,
     NullLocator,
     ScalarFormatter,
@@ -7517,6 +7518,17 @@ class Axes(PlotTypeMixin):
             props["tick_labels"] = authored_labels
         elif spec.get("name") != "linear":
             props["tick_labels"] = [f"{value:g}" for value in ticks]
+        elif (
+            isinstance(locator, MultipleLocator)
+            and not locator._offset
+            and not props.get("format")
+            and not self._axis_holds_datetimes("y" if key == "y2" else key)
+        ):
+            # A computed ladder such as pi/2 needs the precision of its step.
+            # Supplying generated positions alone treats them as authored ticks.
+            from .._svg import _fmt_linear
+
+            props["tick_labels"] = [_fmt_linear(value, locator._base) for value in ticks]
         else:
             props.pop("tick_labels", None)
         if len(ticks):
