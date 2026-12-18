@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from xml.etree import ElementTree
 
 import numpy as np
 import pytest
@@ -406,6 +407,33 @@ def test_scatter_row_styles_survive_offset_edits(styles):
     assert _export(fig, "png") != before
     points.set_offsets(original)
     assert _export(fig, "png") == before
+
+
+@pytest.mark.parametrize(
+    ("areas", "diameters"),
+    [
+        ([4, 9, 16], [2, 3]),
+        ([4, 9, 16], [2]),
+        ([4, 4, 16], [2, 2]),
+        ([9, 9, 9], [3, 3]),
+        (9, [3, 3]),
+        ([4, 9, 16], [2, 3, 4, 2]),
+    ],
+)
+def test_scatter_offset_edits_keep_absolute_marker_sizes(areas, diameters):
+    fig, ax = plt.subplots(dpi=72)
+    points = ax.scatter([0, 1, 2], [0, 1, 2], s=areas, linewidths=0)
+
+    def exported_diameters():
+        svg = ElementTree.fromstring(_export(fig))
+        return [2 * float(c.attrib["r"]) for c in svg.findall(".//{*}circle")]
+
+    points.set_offsets([[i, i] for i in range(len(diameters))])
+    assert exported_diameters() == pytest.approx(diameters)
+    points.set_sizes([25, 36, 49])
+    assert exported_diameters() == pytest.approx([5, 6, 7, 5][: len(diameters)])
+    points.set_offsets([[0, 0], [1, 1], [2, 2]])
+    assert exported_diameters() == pytest.approx([5, 6, 7])
 
 
 @pytest.mark.parametrize("method", ["plot", "triplot"])
