@@ -70,12 +70,9 @@ def test_strict_trace_id_for_programmatic_rows(chart, bad_id):
 def test_duplicate_trace_alias_never_double_counts(chart, monkeypatch):
     sent = []
     monkeypatch.setattr(chart.widget(), "send", lambda msg, **kw: sent.append(msg))
-    try:
+    with pytest.raises(ValueError):
         chart.select(rows={0: [0], "0": [0]})
-    except ValueError:
-        assert not sent
-        return
-    assert sent[0]["total"] == 1 and len(sent[0]["traces"]) == 1, sent
+    assert not sent
 
 
 def test_closed_widget_can_be_reopened(chart):

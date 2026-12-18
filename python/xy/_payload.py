@@ -83,6 +83,7 @@ class _PayloadWriter:
         self,
         *,
         split: bool = False,
+        append_id: int | None = None,
         borrow_heatmaps: bool = False,
         point_overlay: bool = True,
     ) -> None:
@@ -100,6 +101,7 @@ class _PayloadWriter:
         self._column_arrays: list[np.ndarray] = []
         self._pos = 0
         self._split = split
+        self.append_id = append_id
         self.borrow_heatmaps = borrow_heatmaps
         self.borrowed: list[np.ndarray] = []
         # point_overlay=False: skip the density tier's sampled point overlay.
@@ -255,6 +257,8 @@ class _PayloadWriter:
 
 
 class PayloadMixin(_Host):
+    _overview_px_width: int | None = None
+
     def build_payload(self, px_width: Optional[int] = None) -> tuple[dict[str, Any], bytes]:
         """Encode every trace for first paint: (spec, binary buffer blob).
 
@@ -281,7 +285,12 @@ class PayloadMixin(_Host):
         multi-buffer messages on the update path; this extends it to first
         paint).
         """
-        pw = _PayloadWriter(split=True)
+        return self._split_payload(px_width, append_id=None)
+
+    def _split_payload(
+        self, px_width: int | None, *, append_id: int | None
+    ) -> tuple[dict[str, Any], list[memoryview]]:
+        pw = _PayloadWriter(split=True, append_id=append_id)
         spec = self._payload_spec(pw, self._resolve_px_width(px_width))
         spec["buffer_layout"] = "split"
         return spec, pw.buffers()
@@ -450,6 +459,7 @@ class PayloadMixin(_Host):
             spec["legend"] = legend
         # Outside a build the layout is recomputed on demand, never stale.
         self._dodge_build_cache = None
+        self._overview_px_width = px_width
         return spec
 
     @staticmethod
@@ -646,7 +656,13 @@ class PayloadMixin(_Host):
     ) -> dict[str, Any]:
         # Polar keeps input order and always ships direct (polar-axes §7).
         decimate = self.coords != "polar" and t.n_points > DECIMATION_THRESHOLD
-        sel = self._m4_rows(t, xr, px_width) if decimate else self._direct_rows(t)
+        if not decimate:
+            sel = self._direct_rows(t)
+        elif pw.append_id is not None and pw.append_id != t.id and t.shipped_sel is not None:
+            # The client keeps this overview even if another trace expands the shared axis.
+            sel = t.shipped_sel
+        else:
+            sel = self._m4_rows(t, xr, px_width)
         take = slice(None) if sel is None else sel
         tier = "decimated" if decimate else "direct"
         entry = self._base_entry(

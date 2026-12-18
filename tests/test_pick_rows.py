@@ -7,6 +7,7 @@ import pytest
 
 import xy
 from xy.channel import ChannelCallbacks, handle_message
+from xy.config import SCATTER_DENSITY_THRESHOLD
 
 
 def _values(meta, buffers):
@@ -126,6 +127,49 @@ def test_logarithmic_windows_filter_before_reduction_and_keep_source_ids():
     assert fig.pick(0, 4)["key"] == 6
     fig.append(0, [1001.0], [1001.0])
     assert fig.pick(0, 4, seq) is None
+
+
+def test_append_crossing_into_density_retires_only_the_changed_trace_mapping():
+    n = SCATTER_DENSITY_THRESHOLD
+    x = np.arange(n, dtype=float)
+    x[0] = np.nan
+    chart = xy.chart(xy.scatter(x, np.ones(n)), xy.scatter([0], [1]))
+    fig = chart.figure()
+    assert fig.build_payload()[0]["traces"][0]["tier"] == "direct"
+    assert chart.pick(0, 0)["index"] == 1
+
+    update, _ = fig.append(0, [n], [1])
+    assert update["spec"]["traces"][0]["tier"] == "density"
+    assert chart.pick(0, 0) is None
+    assert fig.to_shipped_indices(0, np.array([1])).size == 0
+
+    reply, _ = fig.density_view(0, 0, 2, 0, 2, 512, 384)
+    seq = reply["traces"][0]["drill_seq"]
+    assert fig.pick(0, 0, seq)["index"] == 1
+    chart.append(1, [1], [1])
+    assert chart.pick(0, 0)["index"] == 1
+    assert fig.pick(0, 0, seq)["index"] == 1
+    chart.append(0, [n + 1], [1])
+    assert chart.pick(0, 0) is None
+    assert fig.pick(0, 0, seq) is None
+
+
+@pytest.mark.parametrize("right", [4, 120000])
+def test_unrelated_append_keeps_the_displayed_overview_in_the_full_payload(right):
+    x = np.arange(30000.0)
+    fig = xy.chart(xy.line(x, np.sin(x)), xy.scatter([0], [1])).figure()
+    spec, buffers = fig.build_payload_split(px_width=100)
+    line = spec["traces"][0]
+    overview = _values(spec["columns"][line["x"]], buffers)
+    first = fig.pick(0, 5)
+    assert first["x"] == overview[5]
+
+    update, buffers = fig.append(1, [right], [5])
+    assert fig.pick(0, 5) == first
+    spec = update["spec"]
+    retained = spec["traces"][0]
+    assert retained["decimation_px"] == line["decimation_px"]
+    np.testing.assert_array_equal(_values(spec["columns"][retained["x"]], buffers), overview)
 
 
 def test_export_and_inspection_preserve_drill_and_custom_width_overview():

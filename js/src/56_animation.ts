@@ -239,9 +239,9 @@ Object.assign(ChartView.prototype, {
   _finishDataAnimation(phase) {
     this._dataAnim = null;
     if (this._transitionView) {
-      const moved = this._transitionView.moved;
+      const { append } = this._transitionView;
       this.view = { ...this._transitionView.to };
-      if (moved?.length) this._emitViewChange("append", { axes: moved });
+      if (append) this._emitSettledView(append.navigation, append.moved);
       this._transitionView = null;
     }
     this._destroyTransitionOldTraces();
@@ -604,15 +604,15 @@ Object.assign(ChartView.prototype, {
       return this._animationEnabled(config) && config.update === "interpolate" &&
         (config.interpolate || []).includes("domain");
     });
-    this._transitionView = animateDomain ? { from: fromView, to: target, moved: append?.moved } : null;
+    this._transitionView = animateDomain ? { from: fromView, to: target, append } : null;
     if (!animateDomain) this.view = { ...target };
     this._updatePickable();
     if (!this._runDataAnimation("update", this.gpuTraces, previous)) {
       this.view = { ...target };
       this._transitionView = null;
     }
-    if (!this._transitionView && append?.moved.length) {
-      this._emitViewChange("append", { axes: append.moved });
+    if (!this._transitionView && append) {
+      this._emitSettledView(append.navigation, append.moved);
     }
     return true;
   },

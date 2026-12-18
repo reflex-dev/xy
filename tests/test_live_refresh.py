@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -20,15 +21,22 @@ def _pack(c):
     return dict(spec=spec, data=base64.b64encode(data).decode())
 
 
-def _frames(*, animate=False):
+def _frames(*, animate=False, link_group=None):
     parts = [
         xy.scatter([1, 2], [1, 2], size=13, color="#0057ab"),
         xy.scatter([1, 2], [16, 11], size=13, color="#dd6011", y_axis="y2"),
-        xy.y_axis(id="y2", side="right"),
+        xy.y_axis(id="y2", side="right", domain=(10, 20) if link_group else None),
     ]
     if animate:
         parts.append(xy.animation(match="append", duration=40))
-    widget = xy.chart(*parts, width=360, height=220).widget()
+    if link_group:
+        parts.extend(
+            [
+                xy.x_axis(domain=(0, 5)),
+                xy.y_axis(domain=(0, 4)),
+            ]
+        )
+    widget = xy.chart(*parts, width=360, height=220, link_group=link_group).widget()
     frames = []
 
     def capture(key=None):
@@ -42,6 +50,8 @@ def _frames(*, animate=False):
         with widget.hold_sync():
             widget.append(0, [4], [3])
             widget.append(1, [3], [15])
+        if link_group:
+            widget.append(0, [3], [2])
     finally:
         widget.close()
     return frames
@@ -92,6 +102,11 @@ def _line(*, secondary=False):
 
 
 def _inputs(group):
+    if group == "navigation":
+        return dict(
+            direct=_frames(link_group="direct"),
+            animated=_frames(animate=True, link_group="animated"),
+        )
     if group == "append":
         return dict(batch=_frames(), animated=_frames(animate=True))
     if group == "selection":
@@ -151,12 +166,16 @@ def document(group):
     </script>"""
 
 
-@pytest.mark.parametrize("group", ["append", "selection", "history", "links", "refine"])
+@pytest.mark.parametrize(
+    "group", ["append", "navigation", "selection", "history", "links", "refine"]
+)
 def test_live_refresh(tmp_path, group):
     from conftest import run_browser_probe
 
     chrome = find_chromium()
     if chrome is None:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium installation was found")
         pytest.skip("Chromium unavailable")
     result = run_browser_probe(
         chrome, document(group), tmp_path / "live.html", "data-live", label=group

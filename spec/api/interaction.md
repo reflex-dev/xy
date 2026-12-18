@@ -197,6 +197,12 @@ cache and then invokes the callback when one is registered (`channel.py`).
 There is no public `view_change`
 configuration flag; linked-figure broadcast is separate again (§4).
 
+If an append finishes an animated zoom, the settled event still reports
+the zoomed axes even when the data uses fixed domains. Its source and
+interaction ID stay with the zoom unless the append also moves an axis.
+In that case the final event uses `append` and reports both changes.
+The zoom retains its original broadcast policy in either case.
+
 Three further events report GL context lifecycle rather than user intent.
 They carry no `view`, and no interaction switch gates them:
 
@@ -836,9 +842,11 @@ non-finite coordinates, log-axis restrictions and area baselines. Direct
 picks use these rules before first paint too. Both error-bar caps resolve
 to their original point, even after sampling. A stem resolves to its tip.
 Polar scatter uses the effective direct tier. A density grid has no point
-identity until drill-in. A decimated line, area or error band needs a
-payload to establish its overview positions. Subsequent refinements carry
-a subset version so a delayed event still names the drawn row or expires.
+identity until drill-in. When an append moves a scatter from direct
+points to density, it retires that trace's point mapping. Appending to
+another trace preserves the active drill. A decimated line, area or error
+band needs a payload to establish its overview positions. Each refinement
+carries a subset version so a delayed event still names the drawn row or expires.
 Arrow table keys preserve row order across chunks.
 
 ### 11.3 Links: `href=`, `href_target=`
@@ -922,7 +930,7 @@ window ships its subset's values again (`_drill_points`; the client stores
 them on the drilled window's trace) — recorded in dossier §28. A streaming
 `append` gives its new rows no link, name, key, text or event fields (`None`),
 keeping every list aligned with the canonical rows.
-The fields are additive and the protocol stays at 15: a cached client that
+These fields are additive. A client that
 ignores them draws the same scene and only forgoes links, names and the extra
 tooltip lines (wire-protocol §7).
 
