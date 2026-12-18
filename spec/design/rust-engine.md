@@ -81,7 +81,14 @@ statistics in the same pass. The call returns the chunk count, or
 original `xy_zone_maps_pair` symbol requests no snapshots and retains its
 signature. The Python public kernel also retains its result shape.
 
-The single pass avoids a second read of each writable source. Each snapshot
+The single and paired paths share one ordered scalar fold. Only finite
+values contribute to the extrema and sums. Signed-zero ties retain the
+platform's f64 min/max behavior. At the end of a chunk, the finite count
+is the row count minus the null count. A positive maximum is the overall
+maximum if it is positive, and negative infinity otherwise. The sums
+still accumulate in original row order.
+
+The paired loop supplies each source value to both operations. Each snapshot
 still needs one allocation and one write per row. Unaligned f64 views and
 non-contiguous inputs become aligned, contiguous arrays before the native
 call, and that conversion counts as their copy. Never modify source buffers

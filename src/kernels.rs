@@ -758,25 +758,43 @@ fn zone_map_threads_for(n: usize, chunk_size: usize, cores: usize, codspeed: boo
 fn zone_map_one(chunk: &[f64]) -> ZoneMap {
     let mut zm = ZoneMap::empty();
     for &v in chunk {
-        zone_map_update(&mut zm, v);
+        zm.observe(v);
     }
-    zm
+    zm.finish(chunk.len())
 }
 
-#[inline(always)]
-fn zone_map_update(zm: &mut ZoneMap, value: f64) {
-    if !value.is_finite() {
-        zm.null_count += 1;
-    } else {
-        zm.count += 1;
-        zm.min = zm.min.min(value);
-        zm.max = zm.max.max(value);
-        if value > 0.0 {
-            zm.positive_min = zm.positive_min.min(value);
-            zm.positive_max = zm.positive_max.max(value);
+impl ZoneMap {
+    #[inline(always)]
+    fn observe(&mut self, value: f64) {
+        if !value.is_finite() {
+            self.null_count += 1;
+            return;
         }
-        zm.sum += value;
-        zm.sum_sq += value * value;
+        // Both bounds start at infinities and never see a NaN. Plain ordered
+        // comparisons suffice, except that signed zero needs the original
+        // platform's min/max tie behavior.
+        if value == 0.0 {
+            self.min = self.min.min(value);
+            self.max = self.max.max(value);
+        } else {
+            self.min = if self.min < value { self.min } else { value };
+            self.max = if self.max > value { self.max } else { value };
+        }
+        let positive = if value > 0.0 { value } else { f64::INFINITY };
+        if positive < self.positive_min {
+            self.positive_min = positive;
+        }
+        self.sum += value;
+        self.sum_sq += value * value;
+    }
+
+    fn finish(mut self, rows: usize) -> Self {
+        self.count = rows as u64 - self.null_count;
+        // When any positive value exists, it also wins the overall maximum.
+        if self.max > 0.0 {
+            self.positive_max = self.max;
+        }
+        self
     }
 }
 
@@ -796,14 +814,19 @@ fn zone_map_pairs<'a>(
     mut x_out: Snapshot<'a>,
     mut y_out: Snapshot<'a>,
 ) -> impl Iterator<Item = (ZoneMap, ZoneMap)> + 'a {
-    fn fold(x: impl Iterator<Item = f64>, y: impl Iterator<Item = f64>) -> (ZoneMap, ZoneMap) {
+    fn fold(
+        x: impl ExactSizeIterator<Item = f64>,
+        y: impl ExactSizeIterator<Item = f64>,
+    ) -> (ZoneMap, ZoneMap) {
+        let n = x.len();
+        debug_assert_eq!(n, y.len());
         let mut x_map = ZoneMap::empty();
         let mut y_map = ZoneMap::empty();
         for (x_value, y_value) in x.zip(y) {
-            zone_map_update(&mut x_map, x_value);
-            zone_map_update(&mut y_map, y_value);
+            x_map.observe(x_value);
+            y_map.observe(y_value);
         }
-        (x_map, y_map)
+        (x_map.finish(n), y_map.finish(n))
     }
     // Select the copy policy per chunk, outside the reduction loop. The
     // exact same value feeds each destination and its statistics.
@@ -824,9 +847,9 @@ fn zone_map_pairs<'a>(
 }
 
 fn snapshot_values<'a>(
-    input: impl Iterator<Item = f64> + 'a,
+    input: impl ExactSizeIterator<Item = f64> + 'a,
     output: &'a mut [MaybeUninit<f64>],
-) -> impl Iterator<Item = f64> + 'a {
+) -> impl ExactSizeIterator<Item = f64> + 'a {
     input.zip(output).map(|(value, slot)| {
         slot.write(value);
         value
@@ -6858,6 +6881,58 @@ mod tests {
         assert_eq!(zms[2].min, 8.0);
         assert_eq!(zms[2].max, 9.0);
         assert_eq!(zms[2].count, 2);
+    }
+
+    #[test]
+    fn zone_maps_match_ordered_reference_including_signed_zero_and_nulls() {
+        let edge = [
+            -0.0,
+            0.0,
+            -0.0,
+            -1.0,
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::from_bits(1),
+            1e18,
+            0.75,
+            -1e18,
+            f64::MAX,
+            -f64::MAX,
+            2.0,
+        ];
+        for start in 0..edge.len() {
+            for end in start + 1..=edge.len() {
+                let input = &edge[start..end];
+                let mut reference = ZoneMap::empty();
+                for &v in input {
+                    if !v.is_finite() {
+                        reference.null_count += 1;
+                        continue;
+                    }
+                    reference.count += 1;
+                    reference.min = reference.min.min(v);
+                    reference.max = reference.max.max(v);
+                    if v > 0.0 {
+                        reference.positive_min = reference.positive_min.min(v);
+                        reference.positive_max = reference.positive_max.max(v);
+                    }
+                    reference.sum += v;
+                    reference.sum_sq += v * v;
+                }
+                let mut out = vec![MaybeUninit::new(0.0); input.len()];
+                let (a, b) =
+                    zone_maps_pair_snapshot(input, input, input.len(), Some(&mut out), None)
+                        .unwrap();
+                for actual in [zone_map_one(input), a[0], b[0]] {
+                    assert_eq!(actual, reference);
+                    assert_eq!(actual.min.to_bits(), reference.min.to_bits());
+                    assert_eq!(actual.max.to_bits(), reference.max.to_bits());
+                    assert_eq!(actual.sum.to_bits(), reference.sum.to_bits());
+                    assert_eq!(actual.sum_sq.to_bits(), reference.sum_sq.to_bits());
+                }
+            }
+        }
     }
 
     #[test]
