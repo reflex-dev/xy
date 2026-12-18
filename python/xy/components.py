@@ -4791,10 +4791,8 @@ class Chart(Component):
         """
         live = self._widget is not None and getattr(self._widget, "comm", True) is not None
         target = self._widget if live else self.figure()
-        target.append(
-            trace_id,
-            x,
-            y,
+        # Older widget adapters accept only a subset of the optional tails.
+        tails = dict(
             color=color,
             size=size,
             stroke=stroke,
@@ -4803,6 +4801,7 @@ class Chart(Component):
             stroke_width=stroke_width,
             symbol=symbol,
         )
+        target.append(trace_id, x, y, **{k: v for k, v in tails.items() if v is not None})
 
     def pick(self, trace_id: int, index: int) -> Optional[dict[str, Any]]:
         """Exact source-row readout from the canonical f64 store.
