@@ -4,6 +4,7 @@
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
+const { EventEmitter } = require("node:events");
 const { resolve } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { test } = require("node:test");
@@ -22,10 +23,11 @@ async function until(check, label) {
   }
 }
 
-function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion = "test") {
+function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion = "test", transport = io) {
   let effects = [];
   const renders = [];
   const windows = {};
+  const outer = new Map();
   class ChartView {
     constructor(el, spec, buffers, comm) {
       this.el = el;
@@ -33,6 +35,9 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
       this.buffers = buffers;
       this.comm = comm;
       renders.push(this);
+      if (spec.animation) {
+        el.parentElement.dispatchEvent({ type: "xy:animation_start", detail: { phase: "enter" } });
+      }
     }
     destroy() { this.destroyed = true; }
   }
@@ -55,6 +60,8 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
         for (const callback of [...(listeners.get(event.type) || [])]) callback(event);
       },
     };
+    if (props.id) outer.set(props.id, el);
+    for (const child of children) if (child) child.parentElement = el;
     if (typeof props.ref === "function") props.ref(el);
     else if (props.ref) props.ref.current = el;
     if (props.ref) attachedRefs.push(props.ref);
@@ -71,7 +78,7 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
     `${wrapper}\nreturn {XYChart, xySocket, getSocket: () => sharedSocket};`,
   );
   const loaded = factory(
-    io, { EVENT: endpoint, TRANSPORT: "websocket" }, { version: reflexVersion },
+    transport, { EVENT: endpoint, TRANSPORT: "websocket" }, { version: reflexVersion },
     (url) => new URL(url), getToken,
     (callback) => effects.push(callback), (current) => ({ current }),
     (value) => [value, () => {}], jsx, ChartView, windows,
@@ -81,6 +88,7 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
     ...loaded,
     renders,
     windows,
+    outer,
     mount(id, props = { figure: { token: "figure-token" } }) {
       effects = [];
       attachedRefs = [];
@@ -610,5 +618,114 @@ test("on_point_click carries the clicked mark's key, series and event fields", a
     loaded.getSocket()?.disconnect();
     app.disconnect();
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+
+test("a live mount and updates forward synchronous animation events only after accepting a payload", () => {
+  const socket = Object.assign(new EventEmitter(), {
+    connected: true, active: true, io: { _readyState: "open" },
+  });
+  const loaded = loadWrapper("http://xy.test/_event", () => "tab", "test", () => socket);
+  const events = [];
+  const cleanup = loaded.mount("chart", {
+    figure: { token: "orders" },
+    onAnimationStart: event => events.push(["start", event.phase]),
+    onAnimationEnd: event => events.push(["end", event.phase, !!event.cancelled]),
+  });
+  const publish = version => socket.emit("payload", {
+    fig: "orders", version, spec: { traces: [], animation: { enabled: true } }, buffers: [],
+  });
+  const emit = (stage, phase, cancelled = false) => loaded.outer.get("chart").dispatchEvent({
+    type: `xy:animation_${stage}`, detail: { phase, cancelled },
+  });
+  try {
+    publish(1);
+    loaded.renders[0].updatePayload = () => {
+      emit("end", "enter", true);
+      emit("start", "update");
+      return true;
+    };
+    publish(2);
+    emit("end", "update");
+    socket.connected = false;
+    socket.emit("disconnect");
+    emit("start", "update");
+    socket.connected = true;
+    socket.emit("connect");
+    emit("end", "update");
+    assert.deepEqual(events, [
+      ["start", "enter"], ["end", "enter", true], ["start", "update"], ["end", "update", false],
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("replacing a payload cancels pending rows and domains, including during reconnect", async () => {
+  const socket = Object.assign(new EventEmitter(), {
+    connected: true, active: true, io: { _readyState: "open" },
+  });
+  const loaded = loadWrapper("http://xy.test/_event", () => "tab", "test", () => socket);
+  const point = [], domains = [], local = [], sent = [];
+  const fig = "orders";
+  socket.on("msg", (request) => sent.push(request));
+  const cleanup = loaded.mount("chart", {
+    figure: { token: fig },
+    onPointHover: e => point.push(e.key),
+    onViewChange: e => domains.push(e.x_domain),
+    onHover: e => local.push(e.points[0].key),
+  });
+  const publish = version => socket.emit("payload", {
+    fig, version, spec: { traces: [{ id: 0 }, { id: 1 }], title: String(version) },
+    buffers: [new ArrayBuffer(4)],
+  });
+  const hover = key => {
+    const row = { trace: 0, index: 0, x: 1, y: 2, key };
+    const event = { type: "xy:hover", detail: { exact: true, row, points: [row], cursor: {} } };
+    loaded.renders.at(-1).el.dispatchEvent(event);
+    loaded.outer.get("chart").dispatchEvent(event);
+  };
+  const gesture = x0 => loaded.renders.at(-1).comm.send({
+    type: "view_change", phase: "end", x0, x1: x0 + 2, y0: 1, y1: 2,
+  });
+  try {
+    publish(1);
+    hover("original");
+    gesture(1);
+    gesture(2);
+    publish(2);
+    await delay(200);
+    assert.deepEqual(domains, [[1, 3]]);
+    assert.deepEqual(point, []);
+    socket.connected = false;
+    socket.emit("disconnect");
+    hover("disconnected");
+    socket.connected = true;
+    socket.emit("connect");
+    hover("waiting");
+    await delay(200);
+    assert.deepEqual(point, []);
+    publish(1);
+    hover("fresh");
+    gesture(3);
+    gesture(4);
+    await until(() => point.length && domains.length === 3, "fresh callbacks");
+    assert.deepEqual(point, ["fresh"]);
+    assert.deepEqual(local, ["original", "fresh"]);
+    assert.deepEqual(domains, [[1, 3], [3, 5], [4, 6]]);
+
+    // The active mount's complete legend predicate travels with requests.
+    const view = loaded.renders.at(-1);
+    view._legendOffTraces = new Set([1]);
+    view._legendOffCats = new Map([[0, new Set([3])]]);
+    view.comm.send({ type: "select_clear" });
+    assert.deepEqual(sent.at(-1).hidden, [{ trace: 1 }, { trace: 0, category: 3 }]);
+    view._legendOffTraces.clear();
+    view._legendOffCats.clear();
+    view.comm.send({ type: "select_clear" });
+    assert.equal(sent.at(-1).hidden, undefined);
+  } finally {
+    cleanup();
   }
 });

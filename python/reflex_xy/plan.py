@@ -279,7 +279,9 @@ class ChartPlan:
 
     def chart(self, data: Any) -> Chart:
         """A fresh ``Chart`` over ``data`` (X3: never reuse a compiled one)."""
-        return _chart(self.kind, self.children, data, self.chart_props)
+        return _chart(
+            self.kind, copy.deepcopy(self.children), data, copy.deepcopy(self.chart_props)
+        )
 
     def bind(self, columns: Mapping[str, Any], *, source: str = "the data var") -> Chart:
         """Bind real columns; missing bindings name both sides."""

@@ -11,19 +11,19 @@ the data plane gets for free, because it *is* the same connection.
 Wire shape: metadata is one small JSON object per event; every data column
 rides as a native socket.io binary attachment (`bytes` values below), which
 the browser receives as `ArrayBuffer`s in-place. No JSON numbers for data,
-no base64 (§29) — and no custom length-prefix framing needed, because the
-socket.io protocol already delimits attachments.
+no base64 (§29). Over the ten-attachment cap, a refinement or selection
+uses one XYBF frame containing all its original buffers.
 
 Events, client -> server:
     sub     {fig, px?, mid?, token?}  subscribe; joins the figure room, replies
                          `payload`; `token` replaces the connection's client
                          token (session-backed Reflex issues it late)
     unsub   {fig}         leave the figure room
-    msg     {fig, v?, mid?, m}  one channel.handle_message dispatch, reply `msg`
+    msg     {fig, v?, mid?, hidden?, m}  one channel.handle_message dispatch, reply `msg`
 
 Events, server -> client:
     payload {fig, version, spec, buffers, mid?} first paint / full refresh
-    msg     {fig, version?, mid?, message, buffers}  reply or room-wide push
+    msg     {fig, version?, mid?, message, buffers, buffer_layout?}  reply or room-wide push
     err     {fig, error, resync?}            failure; resync requests a new `sub`
 
 Each successful `sub` begins an authoritative client comparison epoch. Replies
@@ -46,11 +46,12 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from socketio import AsyncNamespace
 
-from xy.channel import handle_message
+from xy.channel import FrameEncodeError, encode_frame, handle_message
 
+from ._visibility import HIDDEN_KEY, mount_visibility
 from .plan import PlanError, PlanMissError
 from .registry import FigureEntry, FigureRegistry
-from .tokens import parse_plan_token, parse_token
+from .tokens import _MAX_PLAN_TOKEN_LENGTH, parse_plan_token, parse_token
 
 if TYPE_CHECKING:
     from xy._figure import Figure
@@ -100,10 +101,21 @@ def _build_entry_payload(
         return _build_wire_payload(entry.figure, px)
 
 
-def _handle_entry_message(entry: FigureEntry, content: Any) -> Any:
+def _handle_entry_message(entry: FigureEntry, content: Any, hidden: Any) -> Any:
     """Dispatch under ``sync_lock``; the async caller already holds ``lock``."""
+    # Each mount sends its current predicate with requests. A standalone
+    # toggle cannot safely mutate a figure shared by multiple mounts.
+    if isinstance(content, dict) and content.get("type") == "legend_toggle":
+        return None
     with entry.sync_lock:
-        return handle_message(entry.figure, content, None)
+        try:
+            with mount_visibility(entry.figure, hidden):
+                reply = handle_message(entry.figure, content, None)
+        except (TypeError, IndexError, ValueError):
+            return None
+    if reply is not None and reply[0].get("type") == "selection" and hidden:
+        reply[0][HIDDEN_KEY] = hidden
+    return reply
 
 
 # An async callable(token) -> Figure | None: given a parseable figure token,
@@ -161,6 +173,28 @@ def _plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return value
+
+
+async def _message_buffers(
+    message: dict[str, Any], buffers: Sequence[bytes | bytearray | memoryview] | None
+) -> dict[str, Any] | None:
+    """Preserve logical column indices across the Socket.IO attachment cap."""
+    if not buffers or len(buffers) <= _MAX_WIRE_ATTACHMENTS:
+        return {"buffers": _buffer_bytes(buffers)}
+    if message.get("type") not in {
+        "tier_update",
+        "density_update",
+        "selection",
+        "selection_rows",
+    } or not message.get("traces"):
+        return None
+    try:
+        # The outer message remains ordinary JSON. Assembly is a single copy,
+        # off the serving loop, and the client can read aligned spans in place.
+        packed = await asyncio.to_thread(encode_frame, {}, buffers)
+    except FrameEncodeError:
+        return None
+    return {"buffer_layout": "xybf", "buffers": [packed]}
 
 
 def _buffer_bytes(
@@ -359,17 +393,20 @@ class XYNamespace(AsyncNamespace):
             # ``entry.lock`` -> ``entry.sync_lock`` is the same order used by
             # payload builds and wired append; synchronous view pushes take
             # only the latter and therefore cannot deadlock this path.
-            reply = await asyncio.to_thread(_handle_entry_message, entry, content)
+            reply = await asyncio.to_thread(
+                _handle_entry_message, entry, content, data.get(HIDDEN_KEY)
+            )
             if not self.registry.is_current(token, entry) or entry.version != operation_version:
                 return
         if reply is None:
             return
         message, buffers = reply
-        wire_buffers = _buffer_bytes(buffers)
-        if len(wire_buffers) > _MAX_WIRE_ATTACHMENTS:
-            # Never exceed the browser parser's attachment limit: one oversized
-            # packet closes the shared websocket for the whole app. Channel
-            # replies are bounded by construction, so this is a contract check.
+        attachment_fields = await _message_buffers(message, buffers)
+        if not self.registry.is_current(token, entry) or entry.version != operation_version:
+            return
+        if attachment_fields is None:
+            # Never exceed the browser parser's attachment limit, even for
+            # malformed replies or frames outside the XYBF resource limits.
             await self.emit(
                 "err", {"fig": token, "error": "reply exceeds wire attachment limit"}, to=sid
             )
@@ -378,7 +415,7 @@ class XYNamespace(AsyncNamespace):
             "fig": token,
             "version": operation_version,
             "message": _plain(message),
-            "buffers": wire_buffers,
+            **attachment_fields,
         }
         # Replies are mount-addressed: several charts on one page share one
         # socket, so the client tags requests with a mount id and we echo it.
@@ -397,8 +434,8 @@ class XYNamespace(AsyncNamespace):
         version: Optional[int] = None,
     ) -> None:
         """Push one channel message to every subscriber of a figure."""
-        wire_buffers = _buffer_bytes(buffers)
-        if len(wire_buffers) > _MAX_WIRE_ATTACHMENTS:
+        attachment_fields = await _message_buffers(message, buffers)
+        if attachment_fields is None:
             # This packet goes to a room: one oversized push would close every
             # subscriber's shared websocket at once (see _MAX_WIRE_ATTACHMENTS).
             # Fail loud instead of emitting it. Append pushes also ask clients
@@ -417,7 +454,7 @@ class XYNamespace(AsyncNamespace):
         envelope = {
             "fig": token,
             "message": _plain(message),
-            "buffers": wire_buffers,
+            **attachment_fields,
         }
         if version is not None:
             envelope["version"] = version
@@ -451,7 +488,10 @@ class XYNamespace(AsyncNamespace):
         if not isinstance(data, dict):
             return None
         token = data.get("fig")
-        if not isinstance(token, str) or not token or len(token) > 512:
+        if not isinstance(token, str) or not token or len(token) > _MAX_PLAN_TOKEN_LENGTH:
+            return None
+        # The state grammar admits longer names than the opaque token cap.
+        if len(token) > 512 and parse_token(token) is None and parse_plan_token(token) is None:
             return None
         return token
 
