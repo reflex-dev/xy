@@ -674,7 +674,7 @@ def _numpy_with_missing(data: Any) -> tuple[np.ndarray, int]:
     if mask is np.ma.nomask or not np.any(mask):
         return arr, 0
     if arr.dtype.kind == "M":
-        return data.filled("NaT"), 1
+        return data.filled(np.array("NaT", dtype=arr.dtype)[()]), 1
     if arr.dtype.kind not in "iuf":
         raise ValueError("masked columns must be real numeric or datetime-like")
     values = arr.astype(np.float64)

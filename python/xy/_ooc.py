@@ -30,6 +30,7 @@ Pure NumPy; no ``reflex``/widget/pyarrow imports, matching ``columns.py``.
 
 from __future__ import annotations
 
+import mmap
 import os
 from typing import Any
 
@@ -112,9 +113,10 @@ def is_memmapped(arr: Any) -> bool:
     ``ascontiguousarray`` on a memmap may return a plain-``ndarray`` view that
     still shares the mapped buffer.
     """
+    # A detached copy can retain the memmap subclass without a mapping.
     seen = arr
     while seen is not None:
-        if isinstance(seen, np.memmap):
+        if isinstance(seen, mmap.mmap):
             return True
         seen = getattr(seen, "base", None)
     return False

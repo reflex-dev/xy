@@ -123,13 +123,18 @@ persistent sidecar. The loader records the file identity and timestamps from
 the opened descriptor. Cache version 2 checks these alongside size, row
 count and chunk size. A slice, offset, unverified external mapping or private
 copy-on-write view computes statistics directly from its own bytes. Cache
-misses and unavailable filesystems leave the actual data usable.
+misses and unavailable filesystems leave the actual data usable. Only arrays
+with a live mapping in their backing chain count toward mapped bytes. A
+writable copy of a mapping stored in RAM gets an ordinary snapshot.
 
 Masked numeric values and missing durations are missing samples. Bar and
 column marks omit rows with a missing position or value in the affected
 series. Histograms exclude those samples from both the automatic range and
 the counts. A masked numeric column uses one owned float64 array with the
-mask applied in place. Finite durations retain their input unit.
+mask applied in place. A masked timestamp uses its own unit’s NaT before
+conversion to epoch milliseconds. Continuous color and size channels omit
+masked samples from inferred bounds and return null for those values in
+exact picks. Finite durations retain their input unit.
 Timezone-bearing timestamps use the UTC instant in epoch milliseconds.
 Date positions on bar and column plots use the same units as lines,
 including horizontal orientation.

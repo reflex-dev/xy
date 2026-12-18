@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeAlias, Union
 import numpy as np
 import numpy.typing as npt
 
-from . import _validate, config, kernels
+from . import _validate, columns, config, kernels
 
 if TYPE_CHECKING:
     from .columns import ColumnStore
@@ -553,6 +553,19 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
         channel.domain = (min(lo, float(finite.min())), max(hi, float(finite.max())))
 
 
+def _channel_array(data: Any) -> np.ndarray:
+    """Preserve numeric masks before discarding NumPy subclass metadata."""
+    if hasattr(data, "to_numpy"):
+        data = data.to_numpy()
+    if isinstance(data, np.ma.MaskedArray) and data.dtype.kind in "iuf":
+        values, copies = columns._numpy_with_missing(data)
+        if copies:
+            # The masked conversion already owns the channel snapshot.
+            values.flags.writeable = False
+        return values
+    return np.asarray(data)
+
+
 def resolve_color(
     color: Any,
     n: int,
@@ -601,9 +614,7 @@ def resolve_color(
             mode="constant", constant=_validate.css_color(color, "color"), colormap=colormap
         )
 
-    if hasattr(color, "to_numpy"):
-        color = color.to_numpy()
-    arr = np.asarray(color)
+    arr = _channel_array(color)
     if arr.ndim == 2 and arr.shape in {(n, 3), (n, 4)}:
         try:
             rgba = np.asarray(arr, dtype=np.float64)
@@ -744,9 +755,7 @@ def resolve_size(
             raise ValueError("size must be non-negative")
         return SizeChannel(mode="constant", constant=constant)
 
-    if hasattr(size, "to_numpy"):
-        size = size.to_numpy()
-    arr = np.asarray(size)
+    arr = _channel_array(size)
     if arr.ndim != 1 or len(arr) != n:
         raise ValueError(f"size array must be 1-D length {n}, got shape {arr.shape}")
     vals, domain = _continuous_values(_as_real_array(arr, "size array"), _store)
