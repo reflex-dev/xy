@@ -823,7 +823,6 @@ export function XYChart(props) {
         && data.version < payloadVersion
       ) return;
       cancelDeferredCallbacks();
-      localEventsReady.current = false;
       errResyncs = 0; // an applied payload proves resubscription works again
       const nextPayloadVersion = Number.isInteger(data.version) ? data.version : null;
       const sameGenerationAddressedReplacement =
@@ -865,6 +864,9 @@ export function XYChart(props) {
       const spec = withHoverFlag(eventSpec(data.spec, cbRef.current));
       const nextBuffers = toSpans(data.spec, data.buffers);
       const chromeChanged = Boolean(view && !sameMountedChromeSpec(view.spec, spec));
+      // Both mount paths emit animation events synchronously. Keep wire
+      // requests gated until the view and its selection are ready.
+      localEventsReady.current = true;
       if (!chromeChanged && view?.updatePayload?.(spec, nextBuffers)) {
         // updatePayload re-homes the viewport and rebuilds trace state, so pin
         // the domain and re-request the selection mask after the in-place swap.
@@ -876,7 +878,6 @@ export function XYChart(props) {
           hydrateSelectionForRepublish(selectionToRestore);
         }
         awaitingPayload = false;
-        localEventsReady.current = true;
         restoreSelectionMask(selectionMaskRequest);
         replayPendingStatePushes(nextPayloadVersion);
         return;
@@ -901,7 +902,6 @@ export function XYChart(props) {
         hydrateSelectionForRepublish(selectionToRestore);
       }
       awaitingPayload = false;
-      localEventsReady.current = true;
       restoreSelectionMask(selectionMaskRequest);
       // Debug/e2e handle (same spirit as the standalone example's
       // window.xyLiveDrilldown): headless probes assert on live views.

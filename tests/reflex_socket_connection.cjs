@@ -35,6 +35,9 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
       this.buffers = buffers;
       this.comm = comm;
       renders.push(this);
+      if (spec.animation) {
+        el.parentElement.dispatchEvent({ type: "xy:animation_start", detail: { phase: "enter" } });
+      }
     }
     destroy() { this.destroyed = true; }
   }
@@ -58,6 +61,7 @@ function loadWrapper(endpoint, getToken = () => "session-token", reflexVersion =
       },
     };
     if (props.id) outer.set(props.id, el);
+    for (const child of children) if (child) child.parentElement = el;
     if (typeof props.ref === "function") props.ref(el);
     else if (props.ref) props.ref.current = el;
     if (props.ref) attachedRefs.push(props.ref);
@@ -617,6 +621,46 @@ test("on_point_click carries the clicked mark's key, series and event fields", a
   }
 });
 
+
+test("a live mount and updates forward synchronous animation events only after accepting a payload", () => {
+  const socket = Object.assign(new EventEmitter(), {
+    connected: true, active: true, io: { _readyState: "open" },
+  });
+  const loaded = loadWrapper("http://xy.test/_event", () => "tab", "test", () => socket);
+  const events = [];
+  const cleanup = loaded.mount("chart", {
+    figure: { token: "orders" },
+    onAnimationStart: event => events.push(["start", event.phase]),
+    onAnimationEnd: event => events.push(["end", event.phase, !!event.cancelled]),
+  });
+  const publish = version => socket.emit("payload", {
+    fig: "orders", version, spec: { traces: [], animation: { enabled: true } }, buffers: [],
+  });
+  const emit = (stage, phase, cancelled = false) => loaded.outer.get("chart").dispatchEvent({
+    type: `xy:animation_${stage}`, detail: { phase, cancelled },
+  });
+  try {
+    publish(1);
+    loaded.renders[0].updatePayload = () => {
+      emit("end", "enter", true);
+      emit("start", "update");
+      return true;
+    };
+    publish(2);
+    emit("end", "update");
+    socket.connected = false;
+    socket.emit("disconnect");
+    emit("start", "update");
+    socket.connected = true;
+    socket.emit("connect");
+    emit("end", "update");
+    assert.deepEqual(events, [
+      ["start", "enter"], ["end", "enter", true], ["start", "update"], ["end", "update", false],
+    ]);
+  } finally {
+    cleanup();
+  }
+});
 
 test("replacing a payload cancels pending rows and domains, including during reconnect", async () => {
   const socket = Object.assign(new EventEmitter(), {

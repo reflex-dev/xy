@@ -3,6 +3,9 @@
     .venv/bin/python /path/to/capture.py before
     .venv/bin/python /path/to/capture.py after
 
+For the callback regression, run with lifecycle-before on a25a30b4
+and lifecycle-after on the fixed checkout.
+
 Output files sit beside this script. Build XY and install npm dependencies first.
 """
 
@@ -38,6 +41,14 @@ def frame(body):
 
 
 async def run():
+    if sys.argv[1].startswith("lifecycle-"):
+        animated = xy.chart(
+            xy.scatter([1, 2, 3], [4, 5, 6]), xy.animation(duration=70, enabled=True)
+        )
+        spec, blob = animated.figure().build_payload()
+        payload = frame(dict(fig="live", spec=spec, buffers=[blob], version=1))
+        capture(dict(cards=[], payload=payload, lifecycle=True))
+        return
     cards = []
 
     def card(title, figure, caption=None):
@@ -114,7 +125,10 @@ async def run():
     payload = frame(ns.emit.await_args.args[1])
     await ns.on_msg("visitor", dict(fig=token, m=dict(type="view", seq=1, x0=30, x1=100, px=700)))
     kind, body = ns.emit.await_args.args
-    result = dict(cards=cards, payload=payload, event=kind, body=frame(body))
+    capture(dict(cards=cards, payload=payload, event=kind, body=frame(body)))
+
+
+def capture(result):
     subprocess.run(
         ["node", HERE / "capture.cjs", sys.argv[1]], input=json.dumps(result), text=True, check=True
     )

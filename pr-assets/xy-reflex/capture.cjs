@@ -63,13 +63,41 @@ const wrapper = readFileSync("python/reflex_xy/assets/XYChart.jsx", "utf8")
       };
       const mount = new Function(...Object.keys(stubs), wrapper + "\nreturn XYChart;")(...Object.values(stubs));
       const el = card("zoom", "Zoom into six lines with 20,000 samples each", "");
-      const points = [], hover = [], viewChanges = [];
+      const points = [], hover = [], viewChanges = [], callbacks = [], dom = [];
+      const record = (list, stage, event) => list.push(
+        event.phase + " " + stage + (event.cancelled ? " (cancelled)" : ""),
+      );
+      for (const stage of ["start", "end"]) {
+        el.addEventListener("xy:animation_" + stage, e => record(dom, stage, e.detail));
+      }
       el.append(mount({
         id: "probe", figure: { token: d.payload.fig }, style: { width:"700px", height:"315px" },
         onPointHover: e => points.push(e.key), onHover: e => e.active && hover.push(e.points[0].key),
         onViewChange: e => viewChanges.push(e.x_domain),
+        onAnimationStart: e => record(callbacks, "start", e),
+        onAnimationEnd: e => record(callbacks, "end", e),
       }));
       effects.forEach(f => f());
+      if (d.lifecycle) {
+        const settled = () => new Promise(resolve => el.addEventListener(
+          "xy:animation_end", resolve, { once: true },
+        ));
+        const enter = settled();
+        handlers.payload(unpack(d.payload));
+        await enter;
+        handlers.payload({ ...unpack(d.payload), version: 2 });
+        handlers.payload({ ...unpack(d.payload), version: 3 });
+        await settled();
+        const log = card("registry", "Animation events", "Mount and two consecutive updates");
+        document.querySelector("#registry").style.gridTemplateColumns = "1fr";
+        log.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:12px";
+        for (const [label, events] of [["Chart DOM", dom], ["Reflex callbacks", callbacks]]) {
+          const column = log.appendChild(document.createElement("div"));
+          column.style.cssText = "white-space:pre; font:16px/1.6 monospace";
+          column.textContent = [label, ...events.map((text, i) => (i + 1) + ". " + text)].join("\n");
+        }
+        return { dom, callbacks };
+      }
       handlers.payload(unpack(d.payload));
       const view = window.__xy_views.get("probe");
       view.setView({ x: [30, 100] });
@@ -110,6 +138,14 @@ const wrapper = readFileSync("python/reflex_xy/assets/XYChart.jsx", "utf8")
       return { refined: n, event: d.event };
     }, { wrapper, d: input });
     console.log(status);
+    if (input.lifecycle) {
+      await page.locator("#registry").screenshot({ path: join(__dirname, process.argv[2] + ".png") });
+      if (process.argv[2] === "lifecycle-after" &&
+          (status.dom.length !== 6 || JSON.stringify(status.dom) !== JSON.stringify(status.callbacks))) {
+        throw Error("Animation lifecycle events differ");
+      }
+      return;
+    }
     if (status.event === "msg" && status.refined !== 6) throw Error("Refinement did not reach all six lines");
     await page.evaluate(() => {
       const events = document.createElement("section");

@@ -319,7 +319,7 @@ def test_line_refinement_preserves_every_column_across_attachment_cap(count):
             collector = Collector(client)
             await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
             await collector.next(collector.payloads)
-            msg = dict(type="view", x0=1, x1=100, px=500, seq=2)
+            msg = dict(type="view", x0=1, x1=100.5, px=500, seq=2)
             await client.emit("msg", {"fig": token, "mid": "m1", "m": msg}, namespace="/_xy")
             update = await collector.next(collector.messages)
             await client.disconnect()
@@ -339,7 +339,7 @@ def test_line_refinement_preserves_every_column_across_attachment_cap(count):
                 values = np.frombuffer(buffers[col["buf"]], np.float32)
                 assert len(values) == col["len"]
                 np.testing.assert_allclose(
-                    values * col["scale"] + col["offset"], np.arange(1, 100) + delta
+                    values / col["scale"] + col["offset"], np.arange(1, 101) + delta
                 )
 
     run(main())

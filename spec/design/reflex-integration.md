@@ -264,7 +264,11 @@ advancing it. Each accepted payload replacement cancels pending hover and
 view throttles, including addressed pixel-width refinements at the same version.
 Resetting an epoch also cancels pending hover/view throttles, and
 the still-mounted old view cannot emit new semantic callbacks while the
-replacement payload is in flight. Generation-stamped programmatic
+replacement payload is in flight. Once the wrapper accepts a payload,
+it forwards animation events immediately. Mounting starts the entrance
+animation synchronously. A refresh can cancel a running animation and start
+its replacement before the renderer returns. Wire requests still wait until
+the wrapper restores the view and selection. Generation-stamped programmatic
 view/selection pushes that arrive before the payload mounts are buffered in
 wire order and replayed only after a matching-generation payload or append;
 newer generations remain queued while addressed and older-generation messages
