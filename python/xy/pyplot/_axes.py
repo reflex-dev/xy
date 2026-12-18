@@ -275,6 +275,24 @@ def _rc_chrome_snapshot(dpi: float) -> dict[str, Any]:
     }
 
 
+def _hist_series(values: Any) -> list[np.ndarray]:
+    """Both x and weights use columns for matrices and rows for nested lists."""
+    if np.isscalar(values):
+        return [np.atleast_1d(np.asarray(values, dtype=np.float64))]
+    if isinstance(values, np.ndarray):
+        if values.ndim > 2:
+            raise ValueError("hist datasets must be 1-D or 2-D")
+        if values.ndim == 0:
+            return [np.atleast_1d(np.asarray(values, dtype=np.float64))]
+        if values.ndim == 2:
+            return [np.asarray(column, dtype=np.float64) for column in values.T]
+    # Never box a numeric array just to inspect its shape. Nested sequences
+    # can contain ragged series, so infer their layout before coercion.
+    if not len(values) or np.isscalar(next(iter(values))):
+        return [np.asarray(values, dtype=np.float64)]
+    return [np.asarray(series, dtype=np.float64) for series in values]
+
+
 def _identity_transform() -> Any:
     return IdentityTransform()
 
@@ -2315,9 +2333,8 @@ class Axes(PlotTypeMixin):
             alpha = np.asarray(alpha_arr)
         if linewidth_arr is not None:
             linewidths = np.asarray(linewidth_arr)
-        x, y = xv, yv
         if transform is not None:
-            x, y = self._transform_points(x, y, transform)
+            xv, yv = self._transform_points(xv, yv, transform)
         source_color = None
         c_array = None if c is None or isinstance(c, str) else np.ma.asarray(c)
         single_numeric_color = bool(
@@ -2355,8 +2372,9 @@ class Axes(PlotTypeMixin):
                     edge_array = np.asarray(edgecolors)
                     if edge_array.ndim >= 1 and edge_array.shape[0] == len(finite_color):
                         edgecolors = edge_array[finite_color]
-            x, y, c = xv, yv, cv
+            c = cv
 
+        x, y = xv, yv
         marker_spec = marker_render_spec(marker) if marker is not None else {"symbol": "circle"}
         symbol = str(marker_spec["symbol"])
         marker_path_px = marker_size_to_scatter_size(
@@ -2752,22 +2770,14 @@ class Axes(PlotTypeMixin):
         if histtype not in {"bar", "barstacked", "step", "stepfilled"}:
             raise ValueError(f"unsupported histtype {histtype!r}")
 
-        if np.isscalar(x):
-            datasets = [np.atleast_1d(np.asarray(x, dtype=np.float64))]
-        elif isinstance(x, np.ndarray) and x.ndim == 1 and x.dtype.kind in "fiub":
-            # The common numeric-array call must not round-trip through an
-            # object array: boxing every element just to sniff the input shape
-            # is an O(n) cost per build (tests/pyplot/test_perf_guardrail.py).
-            datasets = [np.asarray(x, dtype=np.float64)]
-        elif isinstance(x, np.ndarray) and x.ndim == 2:
-            # NB: iterate columns via .T — `range` here is the bin-range parameter.
-            datasets = [np.asarray(column, dtype=np.float64) for column in x.T]
+        datasets = _hist_series(x)
+        weight_sets: list[np.ndarray | None]
+        if weights is None:
+            weight_sets = [None] * len(datasets)
         else:
-            raw = np.asarray(x, dtype=object)
-            if raw.ndim == 1 and (len(raw) == 0 or np.isscalar(raw[0])):
-                datasets = [np.asarray(x, dtype=np.float64)]
-            else:
-                datasets = [np.asarray(values, dtype=np.float64) for values in x]
+            weight_sets = list(_hist_series(weights))
+            if len(weight_sets) != len(datasets):
+                raise ValueError("weights must have the same number of datasets as x")
         if isinstance(bins, (int, np.integer)) and not isinstance(bins, bool):
             # Fixed bin count: the edges depend only on the finite data range,
             # so a native NaN-skipping min/max scan replaces the filtered
@@ -2786,12 +2796,6 @@ class Axes(PlotTypeMixin):
         else:
             all_finite = np.concatenate([values[np.isfinite(values)] for values in datasets])
             edges = np.histogram_bin_edges(all_finite, bins=bins, range=range)
-        if weights is None:
-            weight_sets = [None] * len(datasets)
-        elif len(datasets) == 1:
-            weight_sets = [np.asarray(weights, dtype=np.float64)]
-        else:
-            weight_sets = [np.asarray(value, dtype=np.float64) for value in weights]
         stacked = stacked or histtype == "barstacked"
         # Matplotlib bins stacked inputs as raw (possibly weighted) mass,
         # cumulatively stacks the datasets, and only then normalizes the top
@@ -3460,7 +3464,13 @@ class Axes(PlotTypeMixin):
             boundary_colors = prepared_boundary.band_colors
             vmin, vmax = resolved_norm_domain
             truecolor = True
-        bounded_norm = isinstance(norm, str) or type(norm).__name__ in {"Normalize", "LogNorm"}
+        # Resolve a missing endpoint against the original finite pixels,
+        # before interpolation can change the extrema of the render grid.
+        bounded_norm = (
+            isinstance(norm, str)
+            or type(norm).__name__ in {"Normalize", "LogNorm"}
+            or (norm is None and (vmin is None) != (vmax is None))
+        )
         if prepared_boundary is None and not truecolor and bounded_norm:
             mapped_grid, resolved_norm_domain, norm_scale = normalize_scalar_grid(
                 masked_grid, norm, vmin, vmax

@@ -5885,12 +5885,17 @@ HEX_RING = (
 )
 
 
-def hexbin_ring(style: dict) -> tuple[np.ndarray, np.ndarray]:
-    """Data-space hexagon vertex offsets (6) for a hexbin trace's cell pitch."""
+def hexbin_vertices(cx: np.ndarray, cy: np.ndarray, style: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Expand the two cell pitches in their respective binning spaces."""
     ring = np.asarray(HEX_RING, dtype=np.float64)
-    return ring[:, 0] * float(style.get("hex_dx", 0.0)), ring[:, 1] * float(
-        style.get("hex_dy", 0.0)
-    )
+
+    def expand(centers: np.ndarray, axis: str, unit: np.ndarray) -> np.ndarray:
+        delta = unit * float(style.get(f"hex_d{axis}", 0.0))
+        if style.get(f"hex_log_{axis}"):
+            return centers[:, None] * np.power(10.0, delta)
+        return centers[:, None] + delta
+
+    return expand(cx, "x", ring[:, 0]), expand(cy, "y", ring[:, 1])
 
 
 def _mesh_fills(t: dict, blob: bytes, cols: list, n: int, fallback: str) -> list[str]:
@@ -5916,9 +5921,9 @@ def _hexbin_marks(
     cy = _column(blob, cols[t["y"]])
     n = min(len(cx), len(cy))
     fills = _mesh_fills(t, blob, cols, n, fallback)
-    ring_x, ring_y = hexbin_ring(style)
-    xs = np.asarray(sx(cx[:n, None] + ring_x[None, :]), dtype=np.float64)
-    ys = np.asarray(sy(cy[:n, None] + ring_y[None, :]), dtype=np.float64)
+    vx, vy = hexbin_vertices(cx[:n], cy[:n], style)
+    xs = np.asarray(sx(vx), dtype=np.float64)
+    ys = np.asarray(sy(vy), dtype=np.float64)
     fill_op = _fill_opacity(style)
     group_attr = (
         f' fill-opacity="{_num(fill_op)}" stroke-opacity="{_num(fill_op)}"' if fill_op < 1 else ""

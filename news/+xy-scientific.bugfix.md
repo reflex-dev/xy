@@ -1,0 +1,1 @@
+Correct weighted histogram columns, horizontal ECDF steps, logarithmic hexbin placement and scatter transforms in native pyplot. Preserve spectral amplitudes and phase when padding, reject unsupported complex input and single-window coherence, honor individual color limits, and interpolate vertex colors for Gouraud triangle shading.

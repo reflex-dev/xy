@@ -127,6 +127,14 @@ def _masked_float(value: Any) -> np.ndarray:
     return np.ma.asarray(value, dtype=np.float64).filled(np.nan)
 
 
+def _real_signal(value: Any, data: Any) -> np.ndarray:
+    """Reject complex input before a real cast can discard half the signal."""
+    signal = np.asarray(_from_data(value, data))
+    if np.iscomplexobj(signal):
+        raise not_implemented("complex spectra", alternative="real-valued samples")
+    return np.asarray(signal, dtype=np.float64)
+
+
 def _reject_spectral_options(where: str, **options: Any) -> None:
     specified = {name: value for name, value in options.items() if value is not None}
     if specified:
@@ -1117,6 +1125,60 @@ def _uniform_mesh_axes(
     return x_centers, y_centers
 
 
+def _gouraud_texture(
+    x: np.ndarray, y: np.ndarray, topology: np.ndarray, values: np.ndarray, cmap: Any
+) -> tuple[np.ndarray, np.ndarray, Callable[[tuple[float, float]], np.ndarray]]:
+    """Interpolate vertex colors inside each face of a bounded RGBA texture."""
+    if values.shape != x.shape:
+        raise ValueError("tripcolor Gouraud shading needs one value per vertex")
+    if not len(topology) or np.any(topology < 0) or np.any(topology >= len(x)):
+        raise ValueError("tripcolor needs triangles with valid vertex indices")
+    # Keep independent geometry for subsequent set_clim calls. A masked-out
+    # face contributes neither pixels nor bounds, and gaps stay transparent.
+    vx, vy = x[topology], y[topology]
+    if not np.isfinite(vx).all() or not np.isfinite(vy).all():
+        raise ValueError("tripcolor requires finite vertex coordinates")
+    topology = topology.copy()
+
+    def centers(vertices: np.ndarray) -> np.ndarray:
+        lo, hi = float(vertices.min()), float(vertices.max())
+        if lo == hi:
+            raise ValueError("tripcolor requires a nondegenerate mesh")
+        # Sample cell centers, so the native heatmap reconstructs the exact
+        # outer mesh bounds. Match the regular Gouraud mesh resolution cap.
+        return lo + (np.arange(512) + 0.5) * ((hi - lo) / 512)
+
+    gx, gy = centers(vx), centers(vy)
+    left = np.searchsorted(gx, vx.min(axis=1))
+    right = np.searchsorted(gx, vx.max(axis=1), side="right")
+    bottom = np.searchsorted(gy, vy.min(axis=1))
+    top = np.searchsorted(gy, vy.max(axis=1), side="right")
+
+    def render(domain: tuple[float, float]) -> np.ndarray:
+        lo, hi = domain
+        normalized = (values - lo) / (hi - lo) if hi > lo else np.zeros_like(values)
+        rgba = scalar_grid_rgba(normalized, cmap)
+        image = np.zeros((len(gy), len(gx), 4), dtype=np.float32)
+        for i, face in enumerate(topology):
+            a, b, c = vx[i]
+            d, e, f = vy[i]
+            det = (e - f) * (a - c) + (c - b) * (d - f)
+            if det == 0 or left[i] == right[i] or bottom[i] == top[i]:
+                continue
+            cols = slice(left[i], right[i])
+            rows = slice(bottom[i], top[i])
+            dx, dy = gx[None, cols] - c, gy[rows, None] - f
+            wa = ((e - f) * dx + (c - b) * dy) / det
+            wb = ((f - d) * dx + (a - c) * dy) / det
+            wc = 1.0 - wa - wb
+            inside = np.minimum(np.minimum(wa, wb), wc) >= -1e-12
+            weights = np.column_stack((wa[inside], wb[inside], wc[inside]))
+            image[rows, cols][inside] = weights @ rgba[face]
+        return np.clip(image, 0, 1, out=image)
+
+    return gx, gy, render
+
+
 def _gouraud_rect_axes(
     x: Any, y: Any, shape: tuple[int, int]
 ) -> Optional[tuple[np.ndarray, np.ndarray]]:
@@ -1899,12 +1961,17 @@ class PlotTypeMixin:
         _reject_spectral_options("magnitude_spectrum()", window=window, sides=sides)
         if scale not in (None, "linear", "dB"):
             raise ValueError("magnitude_spectrum scale must be 'linear' or 'dB'")
-        values = np.asarray(_from_data(x, data), dtype=np.float64)
+        values = _real_signal(x, data)
         nfft = len(values) if pad_to is None else int(pad_to)
         from xy import kernels
 
         frequency, real, imag = kernels.rfft(values, nfft=nfft, sample_rate=float(Fs))
-        magnitude = np.hypot(real, imag) / max(1.0, nfft * 0.5)
+        # The symmetric Hann window sums to (N - 1)/2 for N >= 3.
+        # One sample has unit weight, two samples are both endpoints.
+        if len(values) == 2:
+            raise ValueError("magnitude_spectrum requires a nonzero Hann window")
+        weight = 1.0 if len(values) == 1 else (len(values) - 1) / 2
+        magnitude = np.hypot(real, imag) / weight
         shown = (
             20.0 * np.log10(np.maximum(magnitude, np.finfo(float).tiny))
             if scale == "dB"
@@ -1933,7 +2000,7 @@ class PlotTypeMixin:
         style the curve. Returns ``(spectrum, freqs, line)``.
         """
         _reject_spectral_options("angle_spectrum()", window=window, sides=sides)
-        values = np.asarray(_from_data(x, data), dtype=np.float64)
+        values = _real_signal(x, data)
         nfft = len(values) if pad_to is None else int(pad_to)
         from xy import kernels
 
@@ -1962,7 +2029,7 @@ class PlotTypeMixin:
         style the curve. Returns ``(spectrum, freqs, line)``.
         """
         _reject_spectral_options("phase_spectrum()", window=window, sides=sides)
-        values = np.asarray(_from_data(x, data), dtype=np.float64)
+        values = _real_signal(x, data)
         nfft = len(values) if pad_to is None else int(pad_to)
         from xy import kernels
 
@@ -2197,7 +2264,7 @@ class PlotTypeMixin:
             sides=sides,
             scale_by_freq=scale_by_freq,
         )
-        values = np.asarray(_from_data(x, data), dtype=np.float64)
+        values = _real_signal(x, data)
         from xy import kernels
 
         frequency, pxx, _pyy, _cross_real, _cross_imag = kernels.welch_spectra(
@@ -2242,8 +2309,8 @@ class PlotTypeMixin:
             sides=sides,
             scale_by_freq=scale_by_freq,
         )
-        xv = np.asarray(_from_data(x, data), dtype=np.float64)
-        yv = np.asarray(_from_data(y, data), dtype=np.float64)
+        xv = _real_signal(x, data)
+        yv = _real_signal(y, data)
         from xy import kernels
 
         frequency, _pxx, _pyy, real, imag = kernels.welch_spectra(
@@ -2287,10 +2354,14 @@ class PlotTypeMixin:
             sides=sides,
             scale_by_freq=scale_by_freq,
         )
-        xv = np.asarray(_from_data(x, data), dtype=np.float64)
-        yv = np.asarray(_from_data(y, data), dtype=np.float64)
+        xv = _real_signal(x, data)
+        yv = _real_signal(y, data)
         from xy import kernels
 
+        # A single segment yields unity for unrelated signals. Matplotlib
+        # requires two full windows of input, even when they overlap.
+        if len(xv) < 2 * int(NFFT):
+            raise ValueError("cohere requires at least two NFFT windows of input")
         frequency, pxx, pyy, real, imag = kernels.welch_spectra(
             xv, yv, nfft=int(NFFT), noverlap=int(noverlap), sample_rate=float(Fs)
         )
@@ -2339,7 +2410,7 @@ class PlotTypeMixin:
             mode=mode,
             scale=scale,
         )
-        values = np.asarray(_from_data(x, data), dtype=np.float64)
+        values = _real_signal(x, data)
         from xy import kernels
 
         power, frequency, time = kernels.spectrogram(
@@ -2362,8 +2433,8 @@ class PlotTypeMixin:
             "colormap": resolve_cmap(cmap) if cmap is not None else "viridis",
             "opacity": 1.0 if alpha is None else float(alpha),
         }
-        if vmin is not None and vmax is not None:
-            mark_kwargs["domain"] = (float(vmin), float(vmax))
+        if vmin is not None or vmax is not None:
+            _, mark_kwargs["domain"], _ = normalize_scalar_grid(shown, None, vmin, vmax)
         entry = self._add(
             "@mark", {"factory": "heatmap", "args": (shown.T,), "kwargs": mark_kwargs}
         )
@@ -2863,10 +2934,17 @@ class PlotTypeMixin:
             cumulative = 1.0 - cumulative
         sx = np.concatenate(([unique[0]], unique))
         sy = np.concatenate(([1.0 if complementary else 0.0], cumulative))
+        where = "post"
         if orientation == "vertical":
             args = (sx, sy)
         elif orientation == "horizontal":
-            args = (sy, sx)
+            # Transposing the step swaps pre and post. Reverse the entire
+            # survival path to keep x ascending, swapping them back again.
+            if complementary:
+                args = (sy[::-1], sx[::-1])
+            else:
+                args = (sy, sx)
+                where = "pre"
         else:
             raise ValueError("ecdf orientation must be 'vertical' or 'horizontal'")
         entry = self._add(
@@ -2874,7 +2952,7 @@ class PlotTypeMixin:
             {
                 "factory": "step",
                 "args": args,
-                "kwargs": {"where": "post", **props},
+                "kwargs": {"where": where, **props},
                 "_mpl_sticky_edges": {"y" if orientation == "vertical" else "x": (0.0, 1.0)},
             },
         )
@@ -3406,6 +3484,8 @@ class PlotTypeMixin:
         With ``C`` given, each hexagon shows ``reduce_C_function`` of the
         values that fall in it instead of a count. ``gridsize`` sets the
         number of hexagons across, ``bins="log"`` log-scales the counts,
+        ``xscale="log"`` or ``yscale="log"`` places bins and interprets
+        that dimension's extent in base-10 exponents,
         ``mincnt`` hides sparse cells, and ``cmap``/``alpha``/``extent``
         style the mesh. ``norm``, ``vmin``/``vmax``, ``marginals``,
         ``colorizer``, ``linewidths``, non-``"face"`` ``edgecolors``, and
@@ -3448,6 +3528,8 @@ class PlotTypeMixin:
                     "gridsize": gridsize,
                     "range": data_range,
                     "bins": mode,
+                    "xscale": "log" if xscale == "log" else "linear",
+                    "yscale": "log" if yscale == "log" else "linear",
                     "C": None if C is None else _from_data(C, data),
                     "reduce_C_function": reduce_C_function,
                     "mincnt": mincnt,
@@ -5935,7 +6017,9 @@ class PlotTypeMixin:
 
         Call as ``tripcolor(x, y, values)`` with optional ``triangles``
         indices (Delaunay otherwise), or pass ``facecolors`` for per-triangle
-        values. Supported keywords: ``cmap``, ``alpha``, ``vmin``/``vmax``,
+        values. Gouraud shading interpolates vertex colors in a bounded
+        texture and requires per-vertex data without edge strokes.
+        Supported keywords: ``cmap``, ``alpha``, ``vmin``/``vmax``,
         ``edgecolors``/``edgecolor``, ``linewidth``/``linewidths``,
         ``label``, and ``norm`` (linear ``Normalize`` only); unknown
         keywords raise loudly.
@@ -5972,6 +6056,40 @@ class PlotTypeMixin:
             vmax = getattr(norm, "vmax", None)
         _reject_non_default("tripcolor", "antialiased", kwargs.pop("antialiased", None), False)
         check_unsupported(kwargs, "tripcolor()")
+        if shading == "gouraud":
+            if facecolors is not None:
+                raise ValueError("tripcolor Gouraud shading requires vertex values")
+            if edgecolors is not None and str(edgecolors).lower() != "none":
+                raise not_implemented(
+                    "tripcolor Gouraud edge strokes", alternative="shading='flat'"
+                )
+            if not np.all(np.isfinite(values)):
+                raise ValueError("tripcolor Gouraud shading requires finite values")
+            values = values.copy()
+            cmap_value = "viridis" if cmap is None else cmap
+            gx, gy, render = _gouraud_texture(x, y, topology, values, cmap_value)
+            _, domain, _ = normalize_scalar_grid(values, None, vmin, vmax)
+            if domain is None:
+                domain = (float(values.min()), float(values.max()))
+            entry = self._add(
+                "@mark",
+                {
+                    "factory": "heatmap",
+                    "args": (render(domain),),
+                    "kwargs": {
+                        "x": gx,
+                        "y": gy,
+                        "colormap": resolve_cmap(cmap_value),
+                        "domain": domain,
+                        "name": None if label is None else str(label),
+                        "opacity": 1.0 if alpha is None else float(alpha),
+                    },
+                    "source_z": values,
+                    "_gouraud_render": render,
+                },
+            )
+            return PolyCollection(self, entry)
+
         from xy import kernels
 
         x0, y0, x1, y1, x2, y2, scalar = kernels.indexed_triangles(
@@ -5983,8 +6101,8 @@ class PlotTypeMixin:
             "name": None if label is None else str(label),
             "opacity": 1.0 if alpha is None else float(alpha),
         }
-        if vmin is not None and vmax is not None:
-            mark_kwargs["domain"] = (float(vmin), float(vmax))
+        if vmin is not None or vmax is not None:
+            _, mark_kwargs["domain"], _ = normalize_scalar_grid(scalar, None, vmin, vmax)
         if edgecolors is not None and not (
             isinstance(edgecolors, str) and edgecolors.lower() == "none"
         ):

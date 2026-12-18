@@ -1150,9 +1150,12 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   `decimate_view`) so each bucket is one screen column; the selected rows ship
   raw. Monotone y transforms preserve per-bucket argmin/argmax, so y never
   transforms.
-- **Hexbin** stays data-uniform by design — its cells are explicit data-space
-  geometry whose vertices transform individually, so cells *render* warped
-  and merely have data-dependent screen sizes, like matplotlib's.
+- **Hexbin** defaults to a data-uniform lattice. Explicit `xscale="log"`
+  or `yscale="log"` on the mark bins that dimension in base-10 exponents.
+  The corresponding range is in exponents too. Canonical centers remain
+  in data coordinates. Each renderer expands log pitches multiplicatively
+  before applying the display transform. Axis configuration alone does
+  not change membership. The pyplot log option sets both scales together.
 - **Static exports**: density images are scale-coordinate-uniform and stretch
   linearly between transformed endpoints (exact); heatmap grids are
   *data*-uniform, so SVG/PNG resample them per pixel through the inverse

@@ -68,6 +68,10 @@ def _set_entry_clim(artist: "Artist", vmin: Any = None, vmax: Any = None) -> Non
         vmin = current[0] if vmin is None else vmin
         vmax = current[1] if vmax is None else vmax
     domain = (float(vmin), float(vmax))
+    if "_gouraud_render" in entry:
+        # Gouraud shading interpolates mapped vertex colors, so recolor the
+        # texture as well as its guide when the scalar domain changes.
+        entry["args"] = (entry["_gouraud_render"](domain),)
     entry["kwargs"]["domain"] = domain
     axes = artist._axes
     # A live colorbar derived from this mappable tracks the new limits, as in

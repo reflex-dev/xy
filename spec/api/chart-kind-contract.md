@@ -369,9 +369,9 @@ constant (`hex_dx`/`hex_dy`). Each renderer expands the six-triangle fan locally
 so the wire cost stays O(cells) instead of O(cells × vertices × channels).
 
 Three renderers expand it today and must agree exactly: `_buildHexbinMark`
-(`js/src/50_chartview.ts:2038`, WebGL), `HEX_RING`/`hexbin_ring()`
+(`js/src/50_chartview.ts:2038`, WebGL), `HEX_RING`/`hexbin_vertices()`
 (`python/xy/_svg.py:2074`, the reference ring), and `_emit_hexbin`
-(`python/xy/_raster.py:1413`, raster export, consuming `hexbin_ring`). Only code
+(`python/xy/_raster.py:1413`, raster export, consuming `hexbin_vertices`). Only code
 comments bind them; changing one without the others silently desynchronizes
 exports from the live chart, which has already produced a CI-red payload
 regression once. The rest of this section is normative — a fourth renderer
@@ -388,7 +388,8 @@ needs:
 | `n_marks` | occupied cell count — the length of `x`/`y` |
 | `n_points` | input row count before binning; reporting only |
 | `color` | channel record from `_ship_channels`: `constant`, `continuous` (`buf` + `colormap`), or `categorical` (`buf` + `palette`), one value per **cell** |
-| `style.hex_dx`, `style.hex_dy` | data-space cell pitch — the x/y range divided by `gridsize` (`python/xy/marks.py`) |
+| `style.hex_dx`, `style.hex_dy` | cell pitch in each dimension’s bin coordinates, the x/y range divided by `gridsize` |
+| `style.hex_log_x`, `style.hex_log_y` | optional flags for base-10 bin coordinates on the corresponding dimension. Both default to false. |
 
 There is no size channel (`_emit_hexbin` resolves one and discards it), and no
 vertex, index, or per-triangle column ever ships.
@@ -405,6 +406,15 @@ ry: -1/3    -1/6    +1/6    +1/3    +1/6    -1/6
 
 The ring is closed — vertex 5 connects back to vertex 0 — and runs
 counter-clockwise in data space (y up).
+
+For a dimension with `xscale="log"` or `yscale="log"`, require positive
+samples after joint finite filtering. Take base-10 logs before assigning
+cells. Explicit ranges already contain exponents. Convert occupied centers
+back to raw data values and set the corresponding flag. Each renderer then
+expands that dimension with `center * 10**(fraction * pitch)` in decoded
+coordinates. Keep the additive rule on linear dimensions. The choice of
+`bins="log"` for color normalization is independent of both geometry flags
+and the display scale.
 
 **Geometry convention.** Pointy-top hexagons: one vertex directly above and one
 directly below the center, and two vertical sides at `x = center ± hex_dx/2`.

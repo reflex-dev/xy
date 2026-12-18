@@ -70,7 +70,7 @@ from ._svg import (
     annotation_scales,
     apply_export_background,
     axis_ticks,
-    hexbin_ring,
+    hexbin_vertices,
     layout,
     legend_clip_rect,
     legend_items,
@@ -2535,14 +2535,14 @@ def _emit_hexbin(
     cx = _column(blob, cols[t["x"]])
     cy = _column(blob, cols[t["y"]])
     n = min(len(cx), len(cy))
-    ring_x, ring_y = hexbin_ring(style)
-    ring_x, ring_y = np.append(ring_x, ring_x[0]), np.append(ring_y, ring_y[0])
+    vx, vy = hexbin_vertices(cx[:n], cy[:n], style)
     x0 = np.repeat(sx(cx[:n]), 6)
     y0 = np.repeat(sy(cy[:n]), 6)
-    x1 = np.asarray(sx(cx[:n, None] + ring_x[None, :-1]), dtype=np.float64).reshape(-1)
-    y1 = np.asarray(sy(cy[:n, None] + ring_y[None, :-1]), dtype=np.float64).reshape(-1)
-    x2 = np.asarray(sx(cx[:n, None] + ring_x[None, 1:]), dtype=np.float64).reshape(-1)
-    y2 = np.asarray(sy(cy[:n, None] + ring_y[None, 1:]), dtype=np.float64).reshape(-1)
+    xs = np.asarray(sx(vx), dtype=np.float64)
+    ys = np.asarray(sy(vy), dtype=np.float64)
+    x1, y1 = xs.reshape(-1), ys.reshape(-1)
+    x2 = np.roll(xs, -1, axis=1).reshape(-1)
+    y2 = np.roll(ys, -1, axis=1).reshape(-1)
     fills = np.repeat(_mesh_fill_rgba(t, blob, cols, n, style, color), 6, axis=0)
     cmd.triangles(x0, y0, x1, y1, x2, y2, fills, 0.0, (0, 0, 0, 0))
 
