@@ -1778,3 +1778,13 @@ browser a CSS `border`, both inherently four-sided; the native rasterizer
 strokes the four corner points as a *closed* polyline, since stroking them open
 paints top/right/bottom and silently drops the left edge. Fill and stroke both
 carry `framealpha`, and `frameon=False` drops the box entirely.
+
+### Native mark geometry
+
+In static output, open plus, cross, horizontal and vertical symbols use a
+centered stroke and no fill. Their default stroke is one pixel. An authored
+transparent stroke preserves zero alpha even when the marker has an opaque
+fill. For cartesian bars the projected value and baseline coordinates determine
+which end receives each corner radius, including reversed axes. Smooth
+cartesian curves on log and symlog axes fit their tangents after the axis
+transformation. Polar paths retain straight chords between projected samples.

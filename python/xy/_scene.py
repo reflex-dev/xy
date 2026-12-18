@@ -15,7 +15,14 @@ from typing import Any
 
 import numpy as np
 
-from ._svg import _column, _density_column, _lut, _monotone_tangents
+from ._svg import (
+    _column,
+    _corner_values,
+    _curve_coordinates,
+    _density_column,
+    _lut,
+    _monotone_tangents,
+)
 
 # Samples per smooth Bézier span when flattening to a polyline for the raster
 # filler. The curve is screen-bounded (M4-decimated), so this stays cheap and
@@ -107,9 +114,12 @@ def curve_points(xv: np.ndarray, yv: np.ndarray, sx: Any, sy: Any, smooth: bool)
     """Pixel-space polyline for a series. Smooth flattens the monotone-cubic
     Hermite (the same tangents `_svg._curve_path` emits as Béziers) into short
     line segments; else it's the mapped polyline."""
+    if smooth and len(xv) >= 3:
+        xv, sx = _curve_coordinates(xv, sx)
+        yv, sy = _curve_coordinates(yv, sy)
     px = np.asarray(sx(xv), dtype=np.float64)
     py = np.asarray(sy(yv), dtype=np.float64)
-    if not smooth or len(xv) < 3 or not (sx.affine and sy.affine):
+    if not smooth or len(xv) < 3:
         return np.column_stack([px, py])
     m = _monotone_tangents(np.asarray(xv, float), np.asarray(yv, float))
     ts = np.linspace(0.0, 1.0, _BEZIER_STEPS, endpoint=False)
@@ -140,19 +150,24 @@ def _arc(cx: float, cy: float, r: float, a0: float, a1: float, steps: int = 5) -
 
 
 def rounded_rect_poly(
-    x: float, y: float, w: float, h: float, r_tip: float, r_base: float, tip_top: bool
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    r_tip: float,
+    r_base: float,
+    tip_top: bool,
+    horizontal: bool = False,
 ) -> list:
     """Outline polygon (CW) for a rect with independent tip/base corner radii —
     the raster tessellation of `_svg._rounded_rect_path`. `tip_top` puts the
     value end (tip radius) on the top edge."""
-    rt = max(0.0, min(r_tip, w / 2, h / 2))
-    rb = max(0.0, min(r_base, w / 2, h / 2))
-    top_r, bot_r = (rt, rb) if tip_top else (rb, rt)
+    tl, tr, br, bl = _corner_values(w, h, r_tip, r_base, tip_top, horizontal)
     pts: list = []
-    pts += _arc(x + top_r, y + top_r, top_r, np.pi, 1.5 * np.pi)  # top-left
-    pts += _arc(x + w - top_r, y + top_r, top_r, 1.5 * np.pi, 2 * np.pi)  # top-right
-    pts += _arc(x + w - bot_r, y + h - bot_r, bot_r, 0.0, 0.5 * np.pi)  # bottom-right
-    pts += _arc(x + bot_r, y + h - bot_r, bot_r, 0.5 * np.pi, np.pi)  # bottom-left
+    pts += _arc(x + tl, y + tl, tl, np.pi, 1.5 * np.pi)
+    pts += _arc(x + w - tr, y + tr, tr, 1.5 * np.pi, 2 * np.pi)
+    pts += _arc(x + w - br, y + h - br, br, 0.0, 0.5 * np.pi)
+    pts += _arc(x + bl, y + h - bl, bl, 0.5 * np.pi, np.pi)
     return pts
 
 
