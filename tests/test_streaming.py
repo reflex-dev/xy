@@ -583,3 +583,18 @@ def test_channel_report_counts_broadcast_storage_once():
     repeated = np.broadcast_to(np.array([0.5]), (8,))
     chart = xy.chart(xy.scatter(np.arange(8), np.arange(8), color=repeated))
     assert chart.memory_report()["channel_bytes"] == repeated.itemsize
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.int64])
+def test_append_masked_channel_values_do_not_expand_guides(dtype):
+    chart = xy.chart(xy.scatter([1, 2], [1, 2], color=[1, 3], size=[1, 3]), xy.colorbar())
+    tail = np.ma.array([900, 5], dtype=dtype, mask=[True, False])
+    chart.append(0, [3, 4], [3, 4], color=tail, size=tail)
+    spec = chart.figure().build_payload()[0]
+    trace = spec["traces"][0]
+    assert spec["colorbar"]["domain"] == trace["color"]["domain"] == [1, 5]
+    assert trace["size"]["domain"] == [1, 5]
+    row = chart.pick(0, 2)
+    assert row["color_value"] is row["size_value"] is None
+    assert chart.pick(0, 3)["color_value"] == 5
+    assert tail.data[0] == 900
