@@ -16,7 +16,14 @@ from benchmarks import _ux_probe
 
 @pytest.mark.parametrize(
     ("case", "expected"),
-    [("steady", "UX_BENCH "), ("missing", "render_incorrect"), ("alpha", "render_unstable")],
+    [
+        ("blank_layers", "render_incorrect"),
+        ("transparent_rgb", "render_incorrect"),
+        ("layered_marks", "UX_BENCH "),
+        ("steady", "UX_BENCH "),
+        ("missing", "render_incorrect"),
+        ("alpha", "render_unstable"),
+    ],
 )
 def test_home_requires_all_sentinels_and_stable_alpha(case, expected):
     if not shutil.which("node"):
@@ -40,7 +47,16 @@ def test_home_requires_all_sentinels_and_stable_alpha(case, expected):
         const data = new Uint8ClampedArray(32*32*4);
         data[(16*32+8)*4+3] = scenario === "alpha" && ++calls%2 ? 100 : 255;
         data[(16*32+24)*4+3] = 255;
-        return [{data, w:32, h:32, topDown:true}];
+        const top = {data, w:32, h:32, topDown:true};
+        if (scenario === "blank_layers" || scenario === "layered_marks") {
+          if (scenario === "blank_layers") data.fill(0);
+          return [{...top, data:new Uint8ClampedArray(data.length).fill(255)}, top];
+        }
+        if (scenario === "transparent_rgb") {
+          data.fill(0);
+          data[(16*32+8)*4] = data[(16*32+24)*4] = 255;
+        }
+        return [top];
       },
       zoomInput: () => { zoom = true; },
     };
