@@ -12,7 +12,8 @@
 //! deterministic and count-conserving, and free of the beat banding a
 //! center-only assignment shows when the level packs 1–2 source cells per
 //! output bin (#153); upsampling instead pulls the source cell under each
-//! output pixel (filled blocks, no sparse "grid of points"). Windows that
+//! output pixel (filled blocks, no sparse "grid of points"). Each axis uses
+//! its own rule for both counts and mean colors. Windows that
 //! outresolve the finest level past `max_upsample` are refused (caller falls
 //! back to an exact re-bin, disclosed per §28).
 //!
@@ -384,27 +385,19 @@ pub fn compose(
     let sy = h as f64 / (hi_y - lo_y);
     let (cx0, cx1) = center_range(lo_x, hi_x, p.x0, p.x1, dim);
     let (cy0, cy1) = center_range(lo_y, hi_y, p.y0, p.y1, dim);
-    // Upsampling when the window spans fewer source cells than output pixels on
-    // either axis: pushing each source cell to its center pixel would leave a
-    // sparse lattice of lit dots on black (the "grid of points" artifact). Pull
-    // instead — every output pixel samples the source cell under it — so a
-    // coarse level renders as filled blocks, a proper (if blocky) density.
-    let upsampling = (cx1 - cx0) < w || (cy1 - cy0) < h;
-    if upsampling {
-        let inv_cell_x = 1.0 / cell_x;
-        let inv_cell_y = 1.0 / cell_y;
-        for (oy, out_row) in out.chunks_exact_mut(w).enumerate() {
-            let ydata = lo_y + (oy as f64 + 0.5) / sy;
-            let cy = ((ydata - p.y0) * inv_cell_y) as isize;
-            if cy < 0 || cy as usize >= dim {
-                continue;
-            }
-            let base = cy as usize * dim;
-            for (ox, o) in out_row.iter_mut().enumerate() {
-                let xdata = lo_x + (ox as f64 + 0.5) / sx;
-                let cx = ((xdata - p.x0) * inv_cell_x) as isize;
-                if cx >= 0 && (cx as usize) < dim {
-                    *o = lvl[base + cx as usize] as f32;
+    // Each axis has its own scale. A narrow x window can magnify a
+    // single column while the y direction still compresses thousands of
+    // rows. Nearest-neighbour sampling on both would skip entire stripes.
+    if cx1 - cx0 < w || cy1 - cy0 < h {
+        let xs = axis_taps((p.x0, p.x1), (lo_x, hi_x), dim, w);
+        let ys = axis_taps((p.y0, p.y1), (lo_y, hi_y), dim, h);
+        for (oy, row) in out.chunks_exact_mut(w).enumerate() {
+            for (ox, dst) in row.iter_mut().enumerate() {
+                for &(cy, wy) in ys.at(oy) {
+                    let base = cy as usize * dim;
+                    for &(cx, wx) in xs.at(ox) {
+                        *dst += lvl[base + cx as usize] as f32 * wx * wy;
+                    }
                 }
             }
         }
@@ -412,9 +405,8 @@ pub fn compose(
         // Downsample / 1:1 — area-weighted resampling (§28, #153): a source cell
         // straddling an output-bin edge splits its count across both bins in
         // proportion to overlap, rather than dumping the whole count into the
-        // bin under its center. Not upsampling means the window holds between w
-        // and 2w source cells (source→output ratio in [1, 2)); assigning by
-        // center alone then hands adjacent output bins 1 vs 2 source cells
+        // bin under its center. At a source→output ratio in [1, 2), assigning
+        // by center alone hands adjacent output bins 1 vs 2 source cells
         // apiece — a beat against the output grid that reads as the
         // vertical/horizontal banding seen in a zoom's interim aggregate frames.
         // Count-conserving (weights sum to 1 per interior cell). The split
@@ -427,7 +419,7 @@ pub fn compose(
         // passes: gather each source row into a w-wide scratch row by the x
         // weights, then distribute that row into its 1–2 output rows as
         // contiguous scale-and-add loops the compiler vectorizes. The x pass
-        // is pull-based — per output bin, sum the 1–3 source taps transposed
+        // is pull-based — per output bin, sum the source taps transposed
         // from axis_weights — because both push formulations lose: the fused
         // 2D scatter costs 4 read-modify-writes per cell, and a 1D x scatter
         // chains through memory (adjacent cells hit the same bin, stalling on
@@ -504,8 +496,8 @@ fn axis_weights(
     let none = u32::MAX;
     let mut v = Vec::with_capacity(c1.saturating_sub(c0));
     for c in c0..c1 {
-        let left = (full_lo + c as f64 * cell - lo) * s;
-        let right = (full_lo + (c as f64 + 1.0) * cell - lo) * s;
+        let left = (full_lo - lo + c as f64 * cell) * s;
+        let right = (full_lo - lo + (c as f64 + 1.0) * cell) * s;
         let width = right - left;
         let center = 0.5 * (left + right);
         let b = (center.floor().max(0.0) as usize).min(n_out - 1);
@@ -574,6 +566,52 @@ fn transpose_to_taps(
     (counts, taps)
 }
 
+/// Contributions to all output bins on one axis, in source order.
+struct AxisTaps {
+    offsets: Vec<usize>,
+    cells: Vec<(u32, f32)>,
+}
+
+impl AxisTaps {
+    fn at(&self, bin: usize) -> &[(u32, f32)] {
+        &self.cells[self.offsets[bin]..self.offsets[bin + 1]]
+    }
+}
+
+/// Magnified axes sample the source cell underneath each pixel. Compressed
+/// axes integrate the same weighted cells as the fast two-pass count path.
+fn axis_taps(full: (f64, f64), view: (f64, f64), dim: usize, n: usize) -> AxisTaps {
+    let (lo, hi) = view;
+    let (start, stop) = center_range(lo, hi, full.0, full.1, dim);
+    let cell = (full.1 - full.0) / dim as f64;
+    let scale = n as f64 / (hi - lo);
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0);
+    if stop - start < n {
+        let mut cells = Vec::with_capacity(n);
+        for bin in 0..n {
+            let pos = (lo - full.0 + (bin as f64 + 0.5) / scale) / cell;
+            // Check the continuous position first. Casting -0.5 gives zero,
+            // painting a point just beyond the left or bottom edge.
+            if pos >= 0.0 && pos < dim as f64 {
+                cells.push((pos as u32, 1.0));
+            }
+            offsets.push(cells.len());
+        }
+        AxisTaps { offsets, cells }
+    } else {
+        let weights = axis_weights(start, stop, full.0, cell, lo, scale, n);
+        let (counts, mut cells) = transpose_to_taps(&weights, n);
+        for count in counts {
+            offsets.push(offsets.last().copied().unwrap() + count as usize);
+        }
+        for (source, _) in &mut cells {
+            *source += start as u32;
+        }
+        AxisTaps { offsets, cells }
+    }
+}
+
 /// `compose` plus the mean-color plane: fills the identical f32 count grid
 /// (delegates to `compose`, so counts are bit-identical to the count-only
 /// entry point by construction) and a `w*h*4` straight-alpha RGBA8 grid whose
@@ -584,10 +622,8 @@ fn transpose_to_taps(
 /// output bins it overlaps (the color plane splits by the same
 /// `axis_weights` as the counts, matching the #153 area-weighted compose),
 /// and upsampling pulls the source cell under each output pixel. The color
-/// pass keeps the one-pass 2D splat rather than `compose`'s separable
-/// resample: its five planes accumulate in f64 keyed on count > 0 cells, and
-/// this path only runs for color-channelled traces. f64 accumulation in a
-/// fixed traversal order keeps the result deterministic. Returns `None` for
+/// pass pulls the same contributions for each output bin and accumulates
+/// its weighted components in source order, using f64. Returns `None` for
 /// windows the pyramid cannot serve and for pyramids built without color
 /// planes; the caller re-bins exactly either way.
 #[allow(clippy::too_many_arguments)]
@@ -612,108 +648,40 @@ pub fn compose_color(
     let dim = p.dims[level];
     let lvl = &p.levels[level];
     let clvl = &color_levels[level];
-    let cell_x = (p.x1 - p.x0) / dim as f64;
-    let cell_y = (p.y1 - p.y0) / dim as f64;
-    let sx = w as f64 / (hi_x - lo_x);
-    let sy = h as f64 / (hi_y - lo_y);
-    let (cx0, cx1) = center_range(lo_x, hi_x, p.x0, p.x1, dim);
-    let (cy0, cy1) = center_range(lo_y, hi_y, p.y0, p.y1, dim);
-    let upsampling = (cx1 - cx0) < w || (cy1 - cy0) < h;
-    if upsampling {
-        // Pull, exactly like `compose`: each output pixel wears the mean
-        // color of the single source cell under it.
-        let inv_cell_x = 1.0 / cell_x;
-        let inv_cell_y = 1.0 / cell_y;
-        for (oy, quad_row) in out_rgba.chunks_exact_mut(w * 4).enumerate() {
-            let ydata = lo_y + (oy as f64 + 0.5) / sy;
-            let cy = ((ydata - p.y0) * inv_cell_y) as isize;
-            if cy < 0 || cy as usize >= dim {
-                continue;
-            }
-            let base = cy as usize * dim;
-            for (ox, quad) in quad_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let xdata = lo_x + (ox as f64 + 0.5) / sx;
-                let cx = ((xdata - p.x0) * inv_cell_x) as isize;
-                if cx < 0 || cx as usize >= dim {
-                    continue;
-                }
-                let cell = base + cx as usize;
-                if lvl[cell] == 0 {
-                    continue;
-                }
-                let [r, g, b, alpha] = clvl[cell];
-                quad[0] = kernels::linear_u16_to_srgb_u8(r);
-                quad[1] = kernels::linear_u16_to_srgb_u8(g);
-                quad[2] = kernels::linear_u16_to_srgb_u8(b);
-                quad[3] = ((u32::from(alpha) + 128) / 257).min(255) as u8;
-            }
-        }
-        return Some(level);
-    }
-    if cx0 >= cx1 || cy0 >= cy1 {
-        return Some(level);
-    }
-    // Downsample / 1:1 — the same area-weighted splits as the count pass
-    // (`axis_weights`), accumulating per output bin: `weight_sum` carries
-    // fraction × count × mean-alpha (the color weights), `count_sum` carries
-    // fraction × count (the mean-alpha denominator).
-    let none = u32::MAX;
-    let xw = axis_weights(cx0, cx1, p.x0, cell_x, lo_x, sx, w);
-    let yw = axis_weights(cy0, cy1, p.y0, cell_y, lo_y, sy, h);
-    let mut count_sum = vec![0.0f64; w * h];
-    let mut weight_sum = vec![0.0f64; w * h];
-    let mut red = vec![0.0f64; w * h];
-    let mut green = vec![0.0f64; w * h];
-    let mut blue = vec![0.0f64; w * h];
-    for (cy, &(by, wpy, nby, wny)) in (cy0..cy1).zip(yw.iter()) {
-        let row = &lvl[cy * dim + cx0..cy * dim + cx1];
-        let crow = &clvl[cy * dim + cx0..cy * dim + cx1];
-        let by = by as usize;
-        for ((&c, &[r, g, b, alpha]), &(bx, wpx, nbx, wnx)) in
-            row.iter().zip(crow.iter()).zip(xw.iter())
-        {
-            if c == 0 {
-                continue;
-            }
-            let cf = f64::from(c);
-            let af = f64::from(alpha);
-            let (rf, gf, bf) = (f64::from(r), f64::from(g), f64::from(b));
-            let bx = bx as usize;
-            let mut splat = |bin: usize, frac: f64| {
-                let effective = frac * cf;
-                let weight = effective * af;
-                count_sum[bin] += effective;
-                weight_sum[bin] += weight;
-                red[bin] += weight * rf;
-                green[bin] += weight * gf;
-                blue[bin] += weight * bf;
-            };
-            splat(by * w + bx, f64::from(wpx) * f64::from(wpy));
-            if nbx != none {
-                splat(by * w + nbx as usize, f64::from(wnx) * f64::from(wpy));
-            }
-            if nby != none {
-                let nby = nby as usize;
-                splat(nby * w + bx, f64::from(wpx) * f64::from(wny));
-                if nbx != none {
-                    splat(nby * w + nbx as usize, f64::from(wnx) * f64::from(wny));
-                }
-            }
-        }
-    }
+    let xs = axis_taps((p.x0, p.x1), (lo_x, hi_x), dim, w);
+    let ys = axis_taps((p.y0, p.y1), (lo_y, hi_y), dim, h);
     for (bin, quad) in out_rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let weight = weight_sum[bin];
-        if !(count_sum[bin] > 0.0 && weight > 0.0) {
+        if out[bin] == 0.0 {
             continue;
         }
-        let mean = |s: f64| (s / weight).round().clamp(0.0, 65535.0) as u16;
-        // Stored alphas are u16-scaled (×257); the weighted mean over source
-        // cells comes back on the same scale, so /257 restores the byte.
-        let alpha_u16 = (weight / count_sum[bin]).round().clamp(0.0, 65535.0);
-        quad[0] = kernels::linear_u16_to_srgb_u8(mean(red[bin]));
-        quad[1] = kernels::linear_u16_to_srgb_u8(mean(green[bin]));
-        quad[2] = kernels::linear_u16_to_srgb_u8(mean(blue[bin]));
-        quad[3] = ((alpha_u16 as u32 + 128) / 257).min(255) as u8;
+        let mut count = 0.0;
+        let mut weight = 0.0;
+        let mut sums = [0.0; 3];
+        for &(cy, wy) in ys.at(bin / w) {
+            for &(cx, wx) in xs.at(bin % w) {
+                let cell = cy as usize * dim + cx as usize;
+                let c = lvl[cell];
+                if c == 0 {
+                    continue;
+                }
+                let [r, g, b, a] = clvl[cell];
+                let effective = f64::from(wx) * f64::from(wy) * f64::from(c);
+                let alpha = effective * f64::from(a);
+                count += effective;
+                weight += alpha;
+                sums[0] += alpha * f64::from(r);
+                sums[1] += alpha * f64::from(g);
+                sums[2] += alpha * f64::from(b);
+            }
+        }
+        if weight > 0.0 {
+            for (channel, sum) in quad.iter_mut().zip(sums) {
+                let mean = (sum / weight).round().clamp(0.0, 65535.0) as u16;
+                *channel = kernels::linear_u16_to_srgb_u8(mean);
+            }
+            let alpha_u16 = (weight / count).round().clamp(0.0, 65535.0);
+            quad[3] = ((alpha_u16 as u32 + 128) / 257).min(255) as u8;
+        }
     }
     Some(level)
 }
@@ -832,6 +800,70 @@ mod tests {
     }
 
     const RED_BLUE: [[u8; 4]; 2] = [[255, 0, 0, 255], [0, 0, 255, 255]];
+
+    #[test]
+    fn mixed_axes_integrate_counts_and_color_on_the_compressed_axis() {
+        let colors = kernels::BinColorSource::Indexed {
+            idx: &[0, 1],
+            lut: &RED_BLUE,
+        };
+        for transpose in [false, true] {
+            let a = [0.0625, 0.0625];
+            let b = [0.0625, 0.1875];
+            let (x, y, w, h) = if transpose {
+                (b, a, 2, 16)
+            } else {
+                (a, b, 16, 2)
+            };
+            let p = build_color(&x, &y, &colors, 0.0, 1.0, 0.0, 1.0, 8).unwrap();
+            let mut counts = vec![0.0; w * h];
+            let mut rgba = vec![0; w * h * 4];
+            assert_eq!(
+                compose_color(&p, 0.0, 1.0, 0.0, 1.0, w, h, 2, &mut counts, &mut rgba),
+                Some(0)
+            );
+            for (i, (&count, &pixel)) in counts.iter().zip(rgba.as_chunks::<4>().0).enumerate() {
+                if i == 0 || i == if transpose { w } else { 1 } {
+                    assert_eq!(count, 2.0);
+                    assert_eq!(pixel, [188, 0, 188, 255]);
+                } else {
+                    assert_eq!(count, 0.0);
+                    assert_eq!(pixel, [0; 4]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pull_samples_outside_the_pyramid_are_transparent_on_all_edges() {
+        let x: Vec<f64> = (0..16).map(|i| ((i % 4) as f64 + 0.5) / 4.0).collect();
+        let y: Vec<f64> = (0..16).map(|i| ((i / 4) as f64 + 0.5) / 4.0).collect();
+        let colors = kernels::BinColorSource::Indexed {
+            idx: &[0; 16],
+            lut: &RED_BLUE,
+        };
+        let p = build_color(&x, &y, &colors, 0.0, 1.0, 0.0, 1.0, 4).unwrap();
+        let mut counts = [0.0; 36];
+        let mut rgba = [0; 144];
+        compose_color(
+            &p,
+            -0.25,
+            1.25,
+            -0.25,
+            1.25,
+            6,
+            6,
+            2,
+            &mut counts,
+            &mut rgba,
+        )
+        .unwrap();
+        for (i, (&count, &pixel)) in counts.iter().zip(rgba.as_chunks::<4>().0).enumerate() {
+            let inside = (1..=4).contains(&(i % 6)) && (1..=4).contains(&(i / 6));
+            assert_eq!(count, if inside { 1.0 } else { 0.0 });
+            assert_eq!(pixel, if inside { RED_BLUE[0] } else { [0; 4] });
+        }
+    }
 
     #[test]
     fn colored_build_keeps_count_levels_and_rejects_append() {
