@@ -64,7 +64,7 @@ if found != expected:
     raise SystemExit(f"{path}: expected {expected}, got {found}")
 for row in rows:
     status = row["status"]
-    if not status or status.startswith(("failed", "host_failed", "build_failed", "oracle_failed", "count_mismatch", "not_implemented")):
+    if status != "ok":
         raise SystemExit(f"{path}: {row['arm']} failed: {status} {row.get('detail', '')}")
 PYTHON
   then

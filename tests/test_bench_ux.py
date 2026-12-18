@@ -80,7 +80,20 @@ def test_final_count_uses_an_independent_window_query(monkeypatch, observed, sta
         assert row["count_status"] == "aggregate_only"
 
 
-@pytest.mark.parametrize("case", ["good", "crash", "partial", "stale"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "good",
+        "crash",
+        "partial",
+        "stale",
+        "render_incorrect",
+        "settle_unstable",
+        "exception",
+        "arm_never_ready",
+        "unknown",
+    ],
+)
 def test_ladder_runs_remaining_sizes_and_rejects_missing_rows(tmp_path, case):
     root = Path(__file__).resolve().parents[1]
     script = Path("benchmarks/run_ux_suite.sh")
@@ -101,6 +114,8 @@ if case == "crash":
 rows = [{"arm":a, "n":n, "status":"ok"} for a in arg("--arms").split(",")]
 if case == "partial":
     rows.pop()
+if case not in ("good", "partial", "stale"):
+    rows[0]["status"] = case
 if case != "stale":
     Path(arg("--out")).write_text(json.dumps({"results":rows}))
 """)

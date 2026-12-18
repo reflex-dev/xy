@@ -174,7 +174,7 @@ The UX driver imports `websocket` from the pinned `websocket-client` package.
 Install it with the setup command above. To run the complete ladder use
 `bash benchmarks/run_ux_suite.sh ux-results`. The runner writes one log and
 JSON report per size, continues past errors and returns nonzero on command
-failures, incomplete or stale reports, or failed host and oracle checks.
+failures, incomplete or stale reports, or any row without an `ok` status.
 
 ### Every run records video
 

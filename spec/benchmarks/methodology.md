@@ -96,7 +96,9 @@ points inside the final domain, excluding drill padding. Compare against an
 independent scan of the host's source arrays. Report sampled or aggregate
 views as `aggregate_only`. An exact count mismatch or failed oracle request
 fails the row. The ladder retains a log per size, attempts later sizes and
-exits nonzero on command failures, stale reports or missing required rows.
+exits nonzero on command failures, stale reports, missing required rows or
+any required row whose status differs from `ok`. Capacity failures remain
+in each report for analysis.
 
 ## 3. Competitor matrix
 
