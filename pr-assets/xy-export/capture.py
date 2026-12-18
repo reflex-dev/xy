@@ -12,20 +12,26 @@ out = Path(__file__).resolve().parent
 sys.path.insert(0, str(out.parents[1] / "tests"))
 from test_toolbar_downloads import run  # noqa: E402
 
-(side,) = sys.argv[1:]
+side = sys.argv[1]
+log_cells = sys.argv[2:] == ["log"]
 assert side in ("before", "after")
-chart = xy.facet_chart(
-    xy.scatter("x", "y", size=24, color="#be3520", opacity=1),
-    by="group",
-    cols=3,
-    width=240,
-    height=200,
-    data={"x": [1, 1, 1], "y": [2, 2, 2], "group": ["A", "B", "C"]},
-)
-(out / f"facets-{side}.png").write_bytes(chart.to_png(scale=1))
 downloads = run()
-(out / f"toolbar-{side}.png").write_bytes(base64.b64decode(downloads["size250"]["png"]))
-text = "\n".join(downloads[k]["content"] for k in ("hexbin", "ribbon", "segments", "funnel"))
+if log_cells:
+    filename = f"log-{side}.png"
+    text = "\n".join(downloads[k]["content"] for k in ("log_count", "log_mean"))
+else:
+    filename = f"csv-{side}.png"
+    chart = xy.facet_chart(
+        xy.scatter("x", "y", size=24, color="#be3520", opacity=1),
+        by="group",
+        cols=3,
+        width=240,
+        height=200,
+        data={"x": [1, 1, 1], "y": [2, 2, 2], "group": ["A", "B", "C"]},
+    )
+    (out / f"facets-{side}.png").write_bytes(chart.to_png(scale=1))
+    (out / f"toolbar-{side}.png").write_bytes(base64.b64decode(downloads["size250"]["png"]))
+    text = "\n".join(downloads[k]["content"] for k in ("hexbin", "ribbon", "segments", "funnel"))
 subprocess.run(
     [
         "node",
@@ -44,7 +50,7 @@ const [text, path]=JSON.parse(require('fs').readFileSync(0, 'utf8'));
 })();
 """,
     ],
-    input=json.dumps([text, str(out / f"csv-{side}.png")]),
+    input=json.dumps([text, str(out / filename)]),
     text=True,
     check=True,
 )

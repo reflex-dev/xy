@@ -6358,6 +6358,11 @@ export class ChartView {
     }
     // Keep the original views for CSV. The GPU fan has six faces per cell.
     g._cpuHexbin = { cx, cy, xMeta, yMeta };
+    if (t.hexbin_values != null) {
+      const bytes = this._columnView(buffer, this.spec.columns[t.hexbin_values]);
+      if (bytes.byteLength !== n * 8) throw new Error("invalid hexbin value count");
+      g._cpuHexbin.raw = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
     g.n = n * 6;
     g.color = parseColor(this.root, t.color && t.color.color, [0.3, 0.47, 0.66, 1]);
     g.colorMode = 0;

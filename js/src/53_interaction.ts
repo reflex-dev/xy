@@ -2746,10 +2746,11 @@ Object.assign(ChartView.prototype, {
       const trace = g.trace || {};
       const prefix = [trace.id ?? "", trace.name ?? "", trace.kind ?? ""];
       if (g._cpuHexbin) {
-        const { cx, cy, xMeta, yMeta, values } = g._cpuHexbin;
+        const { cx, cy, xMeta, yMeta, values, raw } = g._cpuHexbin;
         for (let i = 0; i < cx.length; i++) {
-          const value = values && trace.color?.mode === "continuous"
-            ? this._denormalizeUnit(values[i], trace.color.domain) : undefined;
+          const value = raw ? raw.getFloat64(i * 8, true)
+            : values && trace.color?.mode === "continuous"
+              ? this._denormalizeUnit(values[i], trace.color.domain) : undefined;
           rows.push([...prefix, i, clean(this._decodeValue(cx, xMeta, i)),
             clean(this._decodeValue(cy, yMeta, i)), "", "", "", "", clean(value)]);
         }

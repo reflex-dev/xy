@@ -54,6 +54,10 @@ def run():
     items = dict(
         scatter=xy.scatter(x, y, name='Series "1", XY'),
         hexbin=xy.hexbin(x, y, gridsize=4, mincnt=1),
+        log_count=xy.hexbin([0, 0, 1], [0, 0, 1], gridsize=4, bins="log", mincnt=1),
+        log_mean=xy.hexbin(
+            [0, 0, 1], [0, 0, 1], C=[0.25, 0.5, 3.75], gridsize=4, bins="log", mincnt=1
+        ),
         ribbon=xy.ribbon(x, y, x, y, [3, 13, 23], [5, 15, 25]),
         segments=xy.segments([1], [10], [4], [80]),
         funnel=xy.funnel(["A", "B", "C"], [100, 50, 10]),
@@ -131,3 +135,19 @@ def test_mark_specific_data_survives_csv(files):
     flows = rows(files, "ribbon")
     assert [float(r["target_y1"]) for r in flows] == [5, 15, 25]
     assert [float(r["target_y0"]) for r in flows] == [3, 13, 23]
+
+
+@pytest.mark.parametrize(("kind", "expected"), [("log_count", [1, 2]), ("log_mean", [0.375, 3.75])])
+def test_hexbin_log_colors_do_not_change_csv_values(files, kind, expected):
+    assert sorted(float(row["value"]) for row in rows(files, kind)) == expected
+
+
+def test_hexbin_split_keeps_full_precision_reductions():
+    import struct
+
+    mark = xy.hexbin(
+        [0, 1], [0, 1], C=[1e-120, 2.123456789012345], gridsize=4, bins="log", mincnt=1
+    )
+    spec, buffers = xy.chart(mark).figure().build_payload_split()
+    column = spec["columns"][spec["traces"][0]["hexbin_values"]]
+    assert sorted(struct.unpack("<dd", buffers[column["buf"]])) == [1e-120, 2.123456789012345]

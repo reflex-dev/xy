@@ -53,6 +53,9 @@ omitted dimension to the current layout size. The client scales the complete
 snapshot to those dimensions and multiplies by the export scale. SVG preserves
 the live layout. CSV describes data resident in the browser. Segments and links
 export both endpoints. Hexbin rows give the center and aggregate of each cell.
+With logarithmic color, the payload includes the original counts or reduced
+values as little-endian doubles in one byte column (eight bytes per visible
+cell). CSV uses those values directly, before logarithmic transformation.
 Ribbons add `target_y0` and `target_y1` to the source interval. Funnels add
 `stage` and use `value` for the original quantity. These additional columns
 appear only when the chart contains the corresponding geometry.
