@@ -3460,6 +3460,7 @@ class Axes(PlotTypeMixin):
         )
         if clim is not None:
             vmin, vmax = clim
+        supplied_limits = (vmin, vmax)
         norm_scale = "linear"
         resolved_norm_domain: tuple[float, float] | None = None
         boundary_boundaries: np.ndarray | None = None
@@ -3722,8 +3723,8 @@ class Axes(PlotTypeMixin):
                 "_imshow_state": {
                     "cmap": cmap if cmap is not None else rcParams["image.cmap"],
                     "kwargs": {
-                        "vmin": vmin,
-                        "vmax": vmax,
+                        "vmin": supplied_limits[0] if callable(norm) else vmin,
+                        "vmax": supplied_limits[1] if callable(norm) else vmax,
                         "alpha": alpha if alpha_array is None else alpha_array.copy(),
                         "origin": origin,
                         "aspect": aspect,
@@ -3758,11 +3759,12 @@ class Axes(PlotTypeMixin):
         state = entry["_imshow_state"]
         options = state["kwargs"].copy()
         norm = options.get("norm")
-        if type(norm).__name__ in {"Normalize", "LogNorm"}:
-            # Limits belong on a norm instance, never alongside it.
-            options.update(
-                norm=type(norm)(*domain, clip=getattr(norm, "clip", False)), vmin=None, vmax=None
-            )
+        if type(norm).__name__ in {"Normalize", "LogNorm", "BoundaryNorm"}:
+            # Preserve the discrete edges and clipping policy without firing
+            # callbacks on a norm shared by other artists.
+            norm = copy.deepcopy(norm)
+            norm.vmin, norm.vmax = domain
+            options.update(norm=norm, vmin=None, vmax=None)
         else:
             options.update(vmin=domain[0], vmax=domain[1])
         if entry["source_z"].ndim == 2 and entry["z"].ndim == 3:
@@ -3773,6 +3775,8 @@ class Axes(PlotTypeMixin):
             if "transform" in entry:
                 replacement.set_transform(entry["transform"])
             entry["z"] = replacement._entry["z"]
+            if "discrete_colors" in replacement._entry:
+                entry["discrete_colors"] = replacement._entry["discrete_colors"]
             replacement.remove()
         state["kwargs"] = options
 

@@ -82,6 +82,8 @@ def _set_entry_clim(artist: "Artist", vmin: Any = None, vmax: Any = None) -> Non
     # matplotlib where the colorbar shares the mappable's norm.
     if getattr(axes, "_colorbar_source", None) is entry and axes._colorbar is not None:
         axes._colorbar["domain"] = [domain[0], domain[1]]
+        if "_imshow_state" in entry and "discrete_colors" in entry:
+            axes._colorbar["band_colors"] = entry["discrete_colors"].tolist()
     artist._touch()
 
 
