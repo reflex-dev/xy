@@ -3444,6 +3444,7 @@ def contour(
                         domain=(float(edges[0]), float(edges[-1])),
                         opacity=min(opacity, 0.9),
                     )
+                    self.traces[-1].colorbar_boundaries = edges.tolist()
                 else:
                     # Listed contour colors are discrete paint, not a request
                     # for the named colormap.  Carry exact RGBA through the
@@ -3494,6 +3495,8 @@ def contour(
                             opacity=min(opacity, 0.9) if color_table is None else opacity,
                             _joined_fill=True,
                         )
+                        if color_table is None:
+                            self.traces[-1].colorbar_boundaries = edges.tolist()
             else:
                 self.heatmap(
                     arr,

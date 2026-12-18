@@ -5504,6 +5504,20 @@ def _declarative_colorbar_options(mark: Mark, traces: list[Any]) -> Optional[dic
             # silently falls back to viridis.
             "colormap": colormap if isinstance(colormap, str) else [list(s) for s in colormap],
         }
+        if trace.colorbar_boundaries is not None:
+            # Match the sampled field, including the normalized f32 precision.
+            # The distance between boundaries determines each band's length.
+            from . import _svg, kernels
+
+            edges = np.asarray(trace.colorbar_boundaries, dtype=np.float64)
+            mids = (edges[1:] + edges[:-1]) * 0.5
+            unit = kernels.normalize_f32(mids, domain, nonfinite="nan")
+            options.update(
+                levels=len(mids),
+                boundaries=trace.colorbar_boundaries,
+                spacing="proportional",
+                band_colors=_svg._lut(colormap, unit).tolist(),
+            )
         if trace.colorbar_scale != "linear":
             options["scale"] = trace.colorbar_scale
 
@@ -5512,20 +5526,6 @@ def _declarative_colorbar_options(mark: Mark, traces: list[Any]) -> Optional[dic
     title = _colorbar_source_title(mark)
     if title is not None:
         options["label"] = title
-    if mark.kind == "contour" and mark.props.get("filled"):
-        levels = mark.props.get("levels")
-        if isinstance(levels, (int, np.integer)):
-            count = int(levels)
-        elif levels is None:
-            count = 0
-        else:
-            try:
-                count = len(levels)
-            except TypeError:
-                count = 0
-        # Filled contour intervals lie between adjacent level boundaries.
-        if count > 1:
-            options["levels"] = count - 1
     return options
 
 
@@ -6760,13 +6760,23 @@ def _apply_heatmap(fig: Figure, m: Mark, data: Any) -> None:
     )
 
 
+def _bar_color(m: Mark, data: Any) -> Any:
+    if m.props["colors"] is not None:
+        return None
+    if m.style:
+        css = styles.compile_mark_style(m.kind, m.style)
+        if "color" in css:
+            return css["color"]
+    return _resolve_color(data, m.props["color"], context=f"{m.kind}.color")
+
+
 def _apply_bar(fig: Figure, m: Mark, data: Any) -> None:
     base = m.props["base"]
     fig.bar(
         _resolve(data, m.x, context=f"{m.kind}.x"),
         _resolve(data, m.y, context=f"{m.kind}.y"),
         name=m.name,
-        color=m.props["color"],
+        color=_bar_color(m, data),
         colors=m.props["colors"],
         width=m.props["width"],
         base=_resolve(data, base, context=f"{m.kind}.base") if isinstance(base, str) else base,
@@ -6790,7 +6800,7 @@ def _apply_column(fig: Figure, m: Mark, data: Any) -> None:
         _resolve(data, m.x, context=f"{m.kind}.x"),
         _resolve(data, m.y, context=f"{m.kind}.y"),
         name=m.name,
-        color=m.props["color"],
+        color=_bar_color(m, data),
         colors=m.props["colors"],
         width=m.props["width"],
         base=_resolve(data, base, context=f"{m.kind}.base") if isinstance(base, str) else base,
