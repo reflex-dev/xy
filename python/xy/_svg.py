@@ -7555,7 +7555,7 @@ def _colorbar(
         ) or [lo, hi]
         tick_pairs = [(float(value), None) for value in automatic_positions]
     tick_positions = [value for value, _label in tick_pairs]
-    format_tick = _colorbar_tick_formatter(ticks, log_scale)
+    format_tick = _colorbar_tick_formatter(tick_positions, log_scale and ticks is None)
     tick_nodes = (
         "".join(
             f'<text x="{_num(x + width + 4)}" '
@@ -7672,13 +7672,11 @@ def _colorbar(
     )
 
 
-def _colorbar_tick_formatter(
-    ticks: Optional[Sequence[float]], log_scale: bool
-) -> Callable[[float], str]:
-    """Keep compact labels until distinct authored positions collide."""
-    if ticks is None and log_scale:
+def _colorbar_tick_formatter(ticks: Sequence[float], automatic_log: bool) -> Callable[[float], str]:
+    """Keep compact labels until distinct tick positions collide."""
+    values = set(ticks)
+    if automatic_log and len({_fmt_log(v) for v in values}) == len(values):
         return _fmt_log
-    values = set(() if ticks is None else ticks)
     precision = 6
     while precision < 17 and len({f"{v:.{precision}g}" for v in values}) < len(values):
         precision += 1

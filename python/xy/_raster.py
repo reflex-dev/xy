@@ -3562,7 +3562,12 @@ def _emit_colorbar(
         ) or [lo, hi]
 
     ticks = options.get("ticks")
-    format_tick = _colorbar_tick_formatter(ticks, log_scale)
+    tick_positions = (
+        [float(value) for value in ticks if lo <= float(value) <= hi]
+        if ticks is not None
+        else automatic_ticks(width if orientation == "horizontal" else height)
+    )
+    format_tick = _colorbar_tick_formatter(tick_positions, log_scale and ticks is None)
     supplied_labels = options.get("tick_labels")
     tick_label_map = (
         {float(cast(Any, value)): str(supplied_labels[index]) for index, value in enumerate(ticks)}
@@ -3617,13 +3622,8 @@ def _emit_colorbar(
             position = y + height * (1.0 - line_fraction)
             cmd.stroke([(x, position), (x + width, position)], line_width, color, dash=dash)
     if orientation == "horizontal":
-        h_positions = (
-            [float(value) for value in ticks if lo <= float(value) <= hi]
-            if ticks is not None
-            else automatic_ticks(width)
-        )
-        if options.get("minor_ticks") and len(h_positions) >= 2:
-            ordered = sorted(set(h_positions))
+        if options.get("minor_ticks") and len(tick_positions) >= 2:
+            ordered = sorted(set(tick_positions))
             for left, right in pairwise(ordered):
                 for step in range(1, 5):
                     value = (
@@ -3637,7 +3637,7 @@ def _emit_colorbar(
                         1,
                         _parse_color(text_color),
                     )
-        for value in h_positions:
+        for value in tick_positions:
             cmd.text(
                 x + width * fraction(value),
                 y + height + 13,
@@ -3656,11 +3656,6 @@ def _emit_colorbar(
                 str(options["label"]),
             )
     else:
-        tick_positions = (
-            [float(value) for value in ticks if lo <= float(value) <= hi]
-            if ticks is not None
-            else automatic_ticks(height)
-        )
         if options.get("minor_ticks") and len(tick_positions) >= 2:
             ordered = sorted(set(tick_positions))
             for lower, upper in pairwise(ordered):

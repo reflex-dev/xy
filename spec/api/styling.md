@@ -577,7 +577,7 @@ output at 200 ticks.
 | log | Decade ticks from `floor(log10(lo))` to `ceil(log10(hi))`; multipliers `1, 2, 5` when the decade span is small, `1` alone otherwise. Only powers of ten are labeled, thinned so roughly `target` labels remain. Non-positive bounds yield no ticks. Candidates above the largest finite decade or outside the positive finite range are skipped. |
 | symlog | The linear rule applied in symlog-coordinate space, mapped back to data units (tick values are round in transform space, not in data space); `0` is appended when the range spans it. Charts wanting decade-style labels pin them via `tick_values`/`tick_labels`. |
 | category | Every `ceil(visible / target)`-th category index in view. |
-| time | The smallest step in a fixed ladder from 1 ms through 14 days that covers the rough step. Above 14 days per tick, calendar ticks land on UTC month boundaries with a month step from `1, 2, 3, 6, 12, 24, 60, 120`. Static export stops before constructing a year beyond 9999. |
+| time | The smallest step in a fixed ladder from 1 ms through 14 days that covers the rough step. Above 14 days per tick, calendar ticks land on UTC month boundaries with a month step from `1, 2, 3, 6, 12, 24, 60, 120`. Static export stops before constructing a year beyond 9999. The browser preserves years 0 through 99 and stops at the JavaScript Date limit. |
 
 Default linear labels use the tick step to choose decimal precision. Explicit
 tick positions also retain a fractional origin. Pyplot sends numeric labels
@@ -675,7 +675,9 @@ The built-in colorbar's geometry rides the first-paint spec's `colorbar` object
 
 For explicit colorbar ticks, all three renderers begin with six significant
 digits and increase precision together up to 17 digits if different positions
-would receive the same label. Supplied tick labels still take precedence.
+would receive the same label. Static exports also check generated positions
+for collisions, keeping the compact log format when it remains unambiguous.
+Supplied tick labels still take precedence.
 
 `plt.colorbar()` / `fig.colorbar()` is the only authoring surface for `shrink`,
 `anchor`, and `minor_ticks` today; the declarative `xy.colorbar()` component

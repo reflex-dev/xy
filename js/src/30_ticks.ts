@@ -100,13 +100,15 @@ function calendarTicks(lo, hi, rough) {
     if (s >= monthsRough) { stepM = s; break; }
   }
   const d = new Date(lo);
-  let y = d.getUTCFullYear();
+  const y = d.getUTCFullYear();
   let m = d.getUTCMonth();
   m = Math.ceil(m / stepM) * stepM;
   const out = [];
+  // setUTCFullYear preserves years 0–99 and normalizes month overflow.
+  const cursor = new Date(0);
   for (;;) {
-    const t = Date.UTC(y + Math.floor(m / 12), m % 12, 1);
-    if (t > hi) break;
+    const t = cursor.setUTCFullYear(y, m, 1);
+    if (!Number.isFinite(t) || t > hi) break;
     if (t >= lo) out.push(t);
     m += stepM;
     if (out.length > 1000) break;
