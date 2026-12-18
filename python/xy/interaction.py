@@ -969,7 +969,25 @@ def _has_point_channels(t: "Trace") -> bool:
     return t.stroke_ch is not None or bool(t.style_channels)
 
 
+def _drill_density(
+    fig: "Figure",
+    t: "Trace",
+    xs: np.ndarray,
+    ys: np.ndarray,
+    xr: tuple[float, float],
+    yr: tuple[float, float],
+    w: int,
+    h: int,
+) -> np.ndarray:
+    """Consume the already encoded, in-window scratch arrays for the point handoff."""
+    gw, gh = lod.grid_shape(w, h, len(xs))
+    dx, xx = _density.coordinates(fig, t.x_axis, xs, xr, xr[1], owned_window=True)
+    dy, yy = _density.coordinates(fig, t.y_axis, ys, yr, yr[1], owned_window=True)
+    return _quantize_dval(lod.local_log_density(dx, dy, *xx, *yy, gw, gh))
+
+
 def _ship_index_points(
+    fig: "Figure",
     t: "Trace",
     request: Any,
     xs: np.ndarray,
@@ -994,9 +1012,8 @@ def _ship_index_points(
     visible = int(len(xs))
     writer = lod.BufferWriter()
     x_ref, y_ref = lod.add_window_xy(writer, xs, ys, lo_x, hi_x, lo_y, hi_y)
-    gw, gh = lod.grid_shape(request.width, request.height, visible)
     dval_buf = writer.add_u8(
-        _quantize_dval(lod.local_log_density(xs, ys, lo_x, hi_x, lo_y, hi_y, gw, gh))
+        _drill_density(fig, t, xs, ys, (lo_x, hi_x), (lo_y, hi_y), request.width, request.height)
     )
     drill_seq = lod.enter_drill(t, np.empty(0, dtype=np.uint32))
     lod_blend = float(min(1.0, visible / SCATTER_DENSITY_THRESHOLD))
@@ -1156,13 +1173,13 @@ def density_view(
         and sidx.window_count(lo_x, hi_x, lo_y, hi_y) <= SPATIAL_EXACT_MAX_POINTS
     ):
         lon, lat = sidx._gather_f32(lo_x, hi_x, lo_y, hi_y)
-        # Use f64 comparisons, like the native f32 kernel. NumPy otherwise
-        # silently rounds the window back to the column's f32 precision.
+        # Force double inputs to the comparison loop. NumPy 1.x can
+        # downcast even an explicit np.float64 scalar to the f32 column.
         inside = (
-            (lon >= np.float64(lo_x))
-            & (lon <= np.float64(hi_x))
-            & (lat >= np.float64(lo_y))
-            & (lat <= np.float64(hi_y))
+            np.greater_equal(lon, lo_x, signature="dd->?")
+            & np.less_equal(lon, hi_x, signature="dd->?")
+            & np.greater_equal(lat, lo_y, signature="dd->?")
+            & np.less_equal(lat, hi_y, signature="dd->?")
         )
         in_window = int(inside.sum())
         # Fits the direct budget → ship the real in-window points so they render
@@ -1171,7 +1188,9 @@ def density_view(
         # this drill needs a constant-styled trace; a channelled trace keeps the
         # exact grid below.
         if in_window <= SCATTER_DENSITY_THRESHOLD and not _has_point_channels(t):
-            return _ship_index_points(t, request, lon[inside], lat[inside], lo_x, hi_x, lo_y, hi_y)
+            return _ship_index_points(
+                fig, t, request, lon[inside], lat[inside], lo_x, hi_x, lo_y, hi_y
+            )
         # Otherwise bin the same gathered points to a grid at **full screen
         # resolution** — one cell per pixel, not the ~16-points-per-cell
         # aggregate grid that would then be stretched (and blur). At this zoom we
@@ -1324,12 +1343,7 @@ def _drill_points(
     # Local log-density per drilled point, binned at the same screen-derived
     # grid shape density would use — in the same (scale-coordinate) binning
     # space — so the two representations line up.
-    gw, gh = lod.grid_shape(w, h, visible)
-    dx, (d_x0, d_x1) = _density.coordinates(fig, t.x_axis, xs, (lo_x, hi_x), t.x.max)
-    dy, (d_y0, d_y1) = _density.coordinates(fig, t.y_axis, ys, (lo_y, hi_y), t.y.max)
-    dval_buf = writer.add_u8(
-        _quantize_dval(lod.local_log_density(dx, dy, d_x0, d_x1, d_y0, d_y1, gw, gh))
-    )
+    dval_buf = writer.add_u8(_drill_density(fig, t, xs, ys, (lo_x, hi_x), (lo_y, hi_y), w, h))
     drill_seq = lod.enter_drill(t, sel)
     # 1.0 right at the boundary → points enter at the density surface's
     # local count-alpha; →0 as zoom deepens. The surface wears the mean point

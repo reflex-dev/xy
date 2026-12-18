@@ -79,6 +79,12 @@ Tiered chart kinds must enter through the common LOD primitives in
 - `local_log_density(...)` provides the transition handoff values used when an
   aggregate view drills into exact points without a visual hard cut.
 
+For spatial-index windows, the chart compares f32 samples against f64
+bounds in double precision on all supported NumPy versions. Only exact
+upper-edge samples need a second binning pass. Both spatial and in-memory
+drills reuse the selected coordinates after encoding, so the handoff includes
+the closed upper endpoint without modifying the original data.
+
 Scatter uses this today for density sample overlays and drill updates through
 `add_window_xy(...)`. Line and area zoom re-decimation also route incremental
 buffers through `BufferWriter.add_encoded` so the wire contract is shared even

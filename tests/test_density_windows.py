@@ -1,5 +1,7 @@
 """Density membership and aggregation must agree across tiers and storage backends."""
 
+import os
+
 import numpy as np
 import pytest
 
@@ -164,6 +166,8 @@ def test_epoch_seconds_render_on_both_sides_of_the_grid(tmp_path):
 
     chromium = find_chromium()
     if chromium is None:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium installation was found")
         pytest.skip("Chromium unavailable")
     t = 1_700_000_000.0
     chart = xy.chart(

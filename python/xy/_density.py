@@ -20,7 +20,13 @@ SCAN_ROWS = 1 << 20
 
 
 def coordinates(
-    fig: PayloadMixin, axis: str, values: np.ndarray, bounds: tuple[float, float], maximum: float
+    fig: PayloadMixin,
+    axis: str,
+    values: np.ndarray,
+    bounds: tuple[float, float],
+    maximum: float,
+    *,
+    owned_window: bool = False,
 ) -> tuple[np.ndarray, tuple[float, float]]:
     """Place the closed upper endpoint inside the last bin, preserving interior edges.
 
@@ -39,7 +45,11 @@ def coordinates(
         with np.errstate(over="ignore"):
             coords = (coords - lo) / (hi - lo)
         lo, hi = 0.0, 1.0
-    if coords is not values:
+    if owned_window:
+        # Already selected and encoded. Reuse the gathered scratch columns
+        # for the handoff without allocating edge masks or another copy.
+        np.minimum(coords, math.nextafter(hi, lo), out=coords)
+    elif coords is not values:
         np.clip(coords, lo, math.nextafter(hi, lo), out=coords)
         coords[(values < bounds[0]) | (values > bounds[1])] = np.nan
     elif maximum >= hi:
@@ -68,7 +78,8 @@ def spatial_grid(
     for start in range(0, len(lon), SCAN_ROWS):
         block = slice(start, start + SCAN_ROWS)
         edge = inside[block] & (
-            (lon[block] == np.float64(xr[1])) | (lat[block] == np.float64(yr[1]))
+            np.equal(lon[block], xr[1], signature="dd->?")
+            | np.equal(lat[block], yr[1], signature="dd->?")
         )
         if not edge.any():
             continue

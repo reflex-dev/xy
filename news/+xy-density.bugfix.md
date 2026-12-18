@@ -1,1 +1,1 @@
-Keep scatter density counts and colors aligned at fixed limits, unequal zoom levels and large time offsets. Memory-mapped and oversized data now use the same log and symlog coordinates as in-memory data.
+Keep scatter density counts and colors aligned at fixed limits, unequal zoom levels and large time offsets. Count spatial-index endpoints once on NumPy 1 and 2. Memory-mapped and oversized data now use the same log and symlog coordinates as in-memory data.

@@ -7,9 +7,11 @@ equal to a direct bin over the in-window points.
 
 from __future__ import annotations
 
+import math
 import struct
 
 import numpy as np
+import pytest
 
 import xy
 from xy import kernels
@@ -136,3 +138,43 @@ def test_spatial_density_includes_limits_without_shifting_middle_bin(tmp_path, m
     assert grid[0, 0] == grid[64, 64] == grid[-1, -1] == 255
     msg, _ = fig.density_view(0, 0, np.nextafter(1.0, 0), 0, 1, 128, 128)
     assert msg["traces"][0]["visible"] == 2
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize(
+    "upper, expected", [(math.nextafter(1.0, math.inf), 3), (math.nextafter(1.0, 0.0), 2)]
+)
+def test_spatial_grid_compares_window_at_full_precision(
+    tmp_path, monkeypatch, axis, upper, expected
+):
+    from xy import interaction
+
+    monkeypatch.setattr(interaction, "SCATTER_DENSITY_THRESHOLD", 1)
+    pts = np.array([0.0, 0.5, 1.0])
+    x, y = (pts, pts / 2) if axis == "x" else (pts / 2, pts)
+    # Gather the same single cell for either bound, then test actual window membership.
+    idx = SpatialIndex.load(_write_index(tmp_path, 1, (0, 2, 0, 2), x, y))
+    fig = xy.chart(xy.scatter(x, y, density=True)).figure()
+    fig.traces[0]._spatial_index = idx
+    x1, y1 = (upper, 1) if axis == "x" else (1, upper)
+    msg, buffers = fig.density_view(0, 0, x1, 0, y1, 128, 128)
+    trace = msg["traces"][0]
+    assert trace["binning"] == "spatial-exact"
+    assert trace["visible"] == expected
+    assert trace["density"]["max"] == 1
+    grid = np.frombuffer(buffers[trace["density"]["buf"]], np.uint8)
+    assert np.count_nonzero(grid) == expected
+
+
+def test_spatial_drill_uses_closed_limits_for_handoff(tmp_path):
+    pts = np.array([0.0, 0.5, 1.0])
+    idx = SpatialIndex.load(_write_index(tmp_path, 1, (0, 2, 0, 2), pts, pts))
+    fig = xy.chart(xy.scatter(pts, pts, density=True)).figure()
+    fig.traces[0]._spatial_index = idx
+    msg, buffers = fig.density_view(0, 0, 1, 0, 1, 128, 128)
+    trace = msg["traces"][0]
+    assert trace["binning"] == "spatial-points"
+    density = np.frombuffer(buffers[trace["density_val"]["buf"]], np.uint8)
+    np.testing.assert_array_equal(density, [255, 255, 255])
+    msg, _ = fig.density_view(0, math.nextafter(0.5, 1.0), 1, 0, 1, 128, 128)
+    assert msg["traces"][0]["visible"] == 1
