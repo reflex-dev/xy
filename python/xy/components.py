@@ -6760,13 +6760,21 @@ def _apply_heatmap(fig: Figure, m: Mark, data: Any) -> None:
     )
 
 
+def _bar_color(m: Mark, data: Any) -> Any:
+    if m.style:
+        css = styles.compile_mark_style(m.kind, m.style)
+        if "color" in css:
+            return css["color"]
+    return _resolve_color(data, m.props["color"], context=f"{m.kind}.color")
+
+
 def _apply_bar(fig: Figure, m: Mark, data: Any) -> None:
     base = m.props["base"]
     fig.bar(
         _resolve(data, m.x, context=f"{m.kind}.x"),
         _resolve(data, m.y, context=f"{m.kind}.y"),
         name=m.name,
-        color=_resolve_color(data, m.props["color"], context=f"{m.kind}.color"),
+        color=_bar_color(m, data),
         colors=m.props["colors"],
         width=m.props["width"],
         base=_resolve(data, base, context=f"{m.kind}.base") if isinstance(base, str) else base,
@@ -6790,7 +6798,7 @@ def _apply_column(fig: Figure, m: Mark, data: Any) -> None:
         _resolve(data, m.x, context=f"{m.kind}.x"),
         _resolve(data, m.y, context=f"{m.kind}.y"),
         name=m.name,
-        color=_resolve_color(data, m.props["color"], context=f"{m.kind}.color"),
+        color=_bar_color(m, data),
         colors=m.props["colors"],
         width=m.props["width"],
         base=_resolve(data, base, context=f"{m.kind}.base") if isinstance(base, str) else base,

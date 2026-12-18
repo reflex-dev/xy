@@ -3495,6 +3495,8 @@ def contour(
                             opacity=min(opacity, 0.9) if color_table is None else opacity,
                             _joined_fill=True,
                         )
+                        if color_table is None:
+                            self.traces[-1].colorbar_boundaries = edges.tolist()
             else:
                 self.heatmap(
                     arr,

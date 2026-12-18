@@ -1,4 +1,4 @@
-"""Run from each checkout with before or after to capture the same three examples."""
+"""Run from each checkout with before or after and add followup for the second set."""
 
 import json
 import subprocess
@@ -17,7 +17,7 @@ def save(case, chart):
     except ValueError as error:
         from html import escape
 
-        if case != "binding" or side != "before":
+        if case not in ("binding", "override") or side != "before":
             raise
         html = f"<pre>{escape(str(error))}</pre>"
     subprocess.run(
@@ -43,9 +43,33 @@ const {chromium} = require("playwright");
     )
 
 
-(side,) = sys.argv[1:]
+side = sys.argv[1]
 assert side in ("before", "after")
 size = {"width": 480, "height": 260}
+if sys.argv[2:] == ["followup"]:
+    save(
+        "corners",
+        xy.chart(
+            xy.contour(
+                [[0, 100, 0], [0, 100, np.nan]],
+                levels=[0, 10, 100],
+                filled=True,
+                corner_mask=True,
+                colormap=["#000000", "#ffffff"],
+            ),
+            xy.colorbar(ticks=[0, 10, 100]),
+            **size,
+        ),
+    )
+    save(
+        "override",
+        xy.chart(
+            xy.bar("x", "y", data=dict(x=[1, 2], y=[1, 2]), color="paint", style={"fill": "red"}),
+            **size,
+        ),
+    )
+    sys.exit(0)
+
 save(
     "bands",
     xy.chart(

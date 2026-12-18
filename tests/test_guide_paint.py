@@ -55,3 +55,30 @@ def test_named_color_column_matches_direct_color_values(kind) -> None:
     charts = [xy.chart(kind("x", "y", data=table, color=c)) for c in ("paint", table["paint"])]
     assert charts[0].figure().build_payload() == charts[1].figure().build_payload()
     assert charts[0].figure().build_payload()[0]["traces"][0]["color"]["mode"] == "direct_rgba"
+
+
+@pytest.mark.parametrize("kind", [xy.bar, xy.column])
+def test_style_supersedes_unused_color_column(kind):
+    table = dict(x=[1, 2], y=[1, 2])
+    mark = kind("x", "y", data=table, color="paint", style={"fill": "red"})
+    red = kind("x", "y", data=table, color="red")
+    assert xy.chart(mark).figure().build_payload() == xy.chart(red).figure().build_payload()
+
+
+def test_corner_mask_triangle_retains_banded_guide():
+    chart = xy.chart(
+        xy.contour(
+            [[0, 100, 0], [0, 100, np.nan]],
+            levels=[0, 10, 100],
+            filled=True,
+            corner_mask=True,
+            colormap=["#000000", "#ffffff"],
+        ),
+        xy.colorbar(ticks=[0, 10, 100]),
+    )
+    assert any(t.kind == "triangle_mesh" for t in chart.figure().traces)
+    svg = ET.fromstring(chart.to_svg())
+    bands = [r for r in svg.findall("./{*}rect") if r.get("fill", "").startswith("rgb(")]
+    assert len(bands) == 2
+    heights = [float(r.get("height")) for r in bands]
+    assert heights[0] / sum(heights) == pytest.approx(0.1, abs=0.005)

@@ -620,9 +620,10 @@ markers, including a density surface with no separate point channel.
 A constant uses its own color, direct RGB(A) uses the first row's RGB,
 and a scalar ramp uses its midpoint. Live continuous gradient swatches
 and categorical rows keep their own paints. Bar and column marks resolve
-a non-CSS color string against the bound data, just as scatter does.
+a non-CSS color string against the bound data when the mark style supplies no overriding color.
 
-Filled contours retain their compiled level boundaries. The guide samples
+Filled contours retain their compiled level boundaries on both the raster
+and any triangles covering partially masked cells. The guide samples
 the same band midpoints as the field and sizes the intervals in proportion
 to the differences between adjacent levels.
 
