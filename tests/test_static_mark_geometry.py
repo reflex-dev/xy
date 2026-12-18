@@ -95,3 +95,33 @@ def test_non_linear_export_uses_curve(axis):
     linear, smooth = line("linear"), line("smooth")
     assert linear.to_svg() != smooth.to_svg()
     assert not np.array_equal(pixels(linear), pixels(smooth))
+
+
+@pytest.mark.parametrize("axis", ["linear", "log", "symlog"])
+def test_coincident_smooth_boundaries_enclose_no_area(axis):
+    y = [1, 9, 1, 4]
+    chart = xy.chart(
+        xy.area([1, 2, 4, 8], y, base=y, color="red", opacity=1, curve="smooth", line_width=0),
+        xy.x_axis(type_=axis),
+        width=500,
+        height=330,
+    )
+    rgb = pixels(chart)
+    assert not np.any((rgb[:, :, 0] > 215) & (rgb[:, :, 1] < 40))
+    path = next(
+        p for p in ET.fromstring(chart.to_svg()).findall(".//{*}path") if p.get("fill") == "red"
+    )
+    assert path.get("d").count(" C ") == 6
+
+
+@pytest.mark.parametrize("symbol", ["horizontal_line", "vertical_line", "plus_line", "x_line"])
+def test_open_marker_strokes_keep_their_endpoints(symbol):
+    chart = marker(symbol, 50)
+    path = next(
+        p
+        for p in ET.fromstring(chart.to_svg()).findall(".//{*}path")
+        if p.get("stroke-width") == "50"
+    )
+    assert path.get("stroke-linecap") == "square"
+    rgb = pixels(chart)
+    assert np.any(rgb[:, :, 2] - rgb[:, :, 0] > 200)
