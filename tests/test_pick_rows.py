@@ -7,7 +7,7 @@ import pytest
 
 import xy
 from xy.channel import ChannelCallbacks, handle_message
-from xy.config import SCATTER_DENSITY_THRESHOLD
+from xy.config import DECIMATION_THRESHOLD, SCATTER_DENSITY_THRESHOLD
 
 
 def _values(meta, buffers):
@@ -65,7 +65,7 @@ def test_every_errorbar_segment_picks_its_point(n, err):
     for i in [0, *positions]:
         handle_message(
             f,
-            dict(type="click", trace=0, index=i),
+            dict(type="click", trace=0, index=i, drill_seq=t.get("drill_seq")),
             callbacks=ChannelCallbacks(on_click=events.append),
         )
         row = events[-1]
@@ -187,6 +187,21 @@ def test_export_and_inspection_preserve_drill_and_custom_width_overview():
         assert fig.pick(1, 5) == sample
     chart.append(2, [4], [6])
     assert fig.pick(0, 0, seq) == point
+
+
+@pytest.mark.parametrize("faceted", [False, True])
+def test_standalone_html_is_independent_of_live_pick_history(faceted):
+    from xy.facets import FacetGrid
+
+    x = np.arange(12000.0)
+    fig = xy.chart(xy.line(x, x), width=400, height=200).figure()
+    document = FacetGrid([fig], ["A"], cols=1, width=400, height=200) if faceted else fig
+    expected = document.to_html()
+    fig.build_payload(px_width=128)
+    sample = fig.pick(0, 1)
+    assert sample is not None
+    assert document.to_html() == expected
+    assert fig.pick(0, 1) == sample
 
 
 def test_memory_report_populates_the_color_cache_without_resetting_drill():
@@ -318,3 +333,37 @@ def test_browser_echoes_overview_id_on_hover_and_fallback(tmp_path):
     )
     assert result.get("expected") is not None
     assert result["requests"] == [result["expected"]] * 2
+
+
+@pytest.mark.parametrize(
+    "kind, count", [("line", DECIMATION_THRESHOLD), ("scatter", SCATTER_DENSITY_THRESHOLD)]
+)
+def test_queued_direct_hit_cannot_pick_from_a_new_subset(kind, count):
+    x = np.arange(count, dtype=float)
+    fig = xy.chart(getattr(xy, kind)(x, x.copy(), key=x)).figure()
+    spec, _ = fig.build_payload_split(px_width=100)
+    assert spec["traces"][0]["tier"] == "direct"
+    queued = dict(trace=0, index=1)
+    assert handle_message(fig, dict(type="pick", **queued))[0]["row"]["key"] == 1
+
+    update, _ = fig.append(0, [count], [count])
+    if kind == "scatter":
+        update, _ = fig.density_view(0, 100000, 100100, 100000, 100100, 512, 384)
+        trace = update["traces"][0]
+    else:
+        trace = update["spec"]["traces"][0]
+    current = fig.pick(0, 1)
+    assert current["key"] != 1
+
+    events = []
+    callbacks = ChannelCallbacks(on_click=events.append, on_hover=events.append)
+    handle_message(fig, dict(type="click", **queued), callbacks=callbacks)
+    stale, _ = handle_message(fig, dict(type="pick", **queued), callbacks=callbacks)
+    assert events == []
+    assert stale["row"] is None
+
+    request = dict(**queued, drill_seq=trace["drill_seq"])
+    handle_message(fig, dict(type="click", **request), callbacks=callbacks)
+    fresh, _ = handle_message(fig, dict(type="pick", **request), callbacks=callbacks)
+    assert events == [current, current]
+    assert fresh["row"]["key"] == current["key"]

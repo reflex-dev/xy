@@ -44,6 +44,16 @@ def test_payload_asset_is_content_addressed(app_cwd):
     assert len(list(xy_dir.glob("*.xyf"))) == 2
 
 
+def test_payload_asset_is_independent_of_live_pick_history(app_cwd):
+    expected = payload_asset(make_chart(n=12000))
+    figure = make_chart(n=12000).figure()
+    figure.build_payload(px_width=128)
+    sample = figure.pick(0, 1)
+    assert sample is not None
+    assert payload_asset(figure) == expected
+    assert figure.pick(0, 1) == sample
+
+
 def test_payload_asset_write_is_idempotent(app_cwd):
     url = payload_asset(make_chart())
     path = app_cwd / "assets" / url.lstrip("/")
