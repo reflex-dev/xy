@@ -37,7 +37,10 @@ malformed policy fails before it reaches the wire (§2.1).
 every `xy.interaction_config` field directly, including `history` and
 `link_axes`. Their signatures expose the supported keywords for inspection,
 with typed keyword dictionaries for static checkers. Sankey and funnel
-factories also expose their forwarded mark options.
+factories also expose their forwarded mark options. The generated argument
+descriptions follow the same signatures. Factory-specific descriptions
+override shared chart and mark documentation, including the grid dimensions
+and event labels on facet charts.
 
 `Chart` starts with the chart keywords, overlays non-`None` fields from
 `xy.interaction_config(...)` children in order, and validates the resulting

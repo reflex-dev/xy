@@ -7192,9 +7192,16 @@ class _FunnelOptions(_ChartOptions, _FunnelMarkOptions, total=False):
 _Factory = TypeVar("_Factory", bound=Callable[..., Any])
 
 
+def _argument_descriptions(function: Callable[..., Any]) -> dict[str, str]:
+    """Read the Google-style Args section used by the docs site."""
+    args = (inspect.getdoc(function) or "").partition("\nArgs:\n")[2].split("\n\n", 1)[0]
+    return dict(re.findall(r"^    [*]*(\w+): (.*(?:\n        .*)*)", args, re.MULTILINE))
+
+
 def _chart_signature(factory: _Factory) -> _Factory:
     """Mirror the typed keyword options in help() and notebook signatures."""
     signature = inspect.signature(factory)
+    descriptions = _argument_descriptions(Chart.__init__)
     parameters = [p for p in signature.parameters.values() if p.kind != p.VAR_KEYWORD]
     name = getattr(factory, "__name__", "")
     polar = name in {
@@ -7216,10 +7223,29 @@ def _chart_signature(factory: _Factory) -> _Factory:
         mark, options = (
             (sankey, _SankeyMarkOptions) if name == "sankey_chart" else (funnel, _FunnelMarkOptions)
         )
+        for key, description in _argument_descriptions(mark).items():
+            if key in options.__annotations__ or key == "links":
+                descriptions[key] = description
         for param in inspect.signature(mark).parameters.values():
             if param.name in options.__annotations__:
                 parameters.append(param.replace(kind=param.KEYWORD_ONLY))
     factory.__dict__["__signature__"] = signature.replace(parameters=parameters)
+    if factory.__doc__:
+        # Reuse the descriptions from the source signatures. Keep any
+        # factory-specific descriptions and the following Returns section.
+        overview, _, args = (inspect.getdoc(factory) or "").partition("\nArgs:\n")
+        suffix = args.partition("\n\n")[2]
+        if polar:
+            descriptions["coords"] = "Fixed to ``'polar'`` for this chart."
+        descriptions.update(_argument_descriptions(factory))
+        lines = [overview.rstrip(), "", "Args:"]
+        for param in parameters:
+            prefix = "*" if param.kind == param.VAR_POSITIONAL else ""
+            if description := descriptions.get(param.name):
+                lines.append(f"    {prefix}{param.name}: {description}")
+        if suffix:
+            lines.extend(["", suffix])
+        factory.__doc__ = "\n".join(lines)
     return factory
 
 
@@ -8011,9 +8037,15 @@ def facet_chart(
             ``"x"`` or ``"y"`` for one axis, and ``False``/``None`` to disable.
         link_select: Whether data-space selections are echoed across panels.
         gap: Gap between panels in pixels.
-        **props: Additional shared chart properties. ``width`` is the total
-            grid width, while ``height`` is the height of each panel; the
-            composed height grows with the number of facet rows.
+        title: Title above the entire grid. Each panel shows its facet label.
+        width: Total grid width in pixels, including gaps.
+        height: Height of each panel in pixels. Grid height grows with the row count.
+        data: Table to split into panels. Marks can also supply row-aligned tables.
+        on_hover: Callback receiving the hovered row and its ``facet`` label.
+        on_click: Callback receiving the clicked row and its ``facet`` label.
+        on_brush: Callback receiving brush geometry and the panel's ``facet`` label.
+        on_select: Callback receiving a selection with ``facet`` and panel-local indices.
+        on_view_change: Callback receiving viewport changes with the panel's ``facet`` label.
     """
     return FacetChart(
         children,

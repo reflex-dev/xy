@@ -29,6 +29,9 @@ def test_chart_signatures_and_type_hints_cover_the_same_options():
         assert shared.items() <= typed.items(), name
         assert typed.keys() <= signature.parameters.keys(), name
         assert signature.parameters["width"].default == 900
+        docstring = inspect.getdoc(factory)
+        for option in signature.parameters:
+            assert f"{option}:" in docstring, (name, option)
         with pytest.raises(TypeError):
             signature.bind_partial(wdith=300)
     assert "node_width" in inspect.signature(xy.sankey_chart).parameters
