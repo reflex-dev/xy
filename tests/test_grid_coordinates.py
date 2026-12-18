@@ -156,3 +156,73 @@ def test_integer_imshow_clips_channels_before_normalizing_once():
         np.testing.assert_array_equal(image[0], [[255, 128, 0], [0, 128, 255]])
     finally:
         plt.close(fig)
+
+
+def test_browser_heatmap_cells_at_epoch_offsets(tmp_path):
+    chromium = find_chromium()
+    if not chromium:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail("Chromium required")
+        pytest.skip("Chromium unavailable")
+    x = 1_700_000_000
+    y = x * 1000
+    chart = xy.heatmap_chart(
+        xy.heatmap(
+            [[0, 1, 0], [1, 1, 1], [0, 1, 0]],
+            x=[x, x + 1, x + 4],
+            y=[y, y + 1, y + 4],
+            opacity=1,
+            colormap=["black", "red"],
+        ),
+        xy.x_axis(domain=(x - 0.5, x + 5.5)),
+        xy.y_axis(domain=(y - 0.5, y + 5.5), reverse=True),
+        width=500,
+        height=400,
+    )
+    script = """
+    <script>
+      const view = window.__fcProbeView;
+      view._drawNow();
+      const gl = view.gl;
+      function red(x, y) {
+        const pixel = new Uint8Array(4);
+        gl.readPixels(Math.floor(gl.drawingBufferWidth*x), Math.floor(gl.drawingBufferHeight*y),
+                      1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel[0];
+      }
+      const hit = view._heatmapHover(view.gpuTraces[0], 1700000001, 1700000000001);
+      const cells = [0.05, 0.25, 0.4, 0.75];
+      document.body.setAttribute("data-grid", JSON.stringify({
+        index: hit.index, x: cells.map(v => red(v, 0.95)), y: cells.map(v => red(0.05, 1-v))
+      }));
+    </script>"""
+    result = run_browser_probe(
+        chromium,
+        probe_document(chart, script),
+        tmp_path / "epoch.html",
+        "data-grid",
+        label="epoch heatmap",
+    )
+    assert result["index"] == 4
+    assert result["x"] == result["y"] == [0, 255, 255, 0]
+
+
+def test_latest_imshow_origin_sets_autoscaled_orientation():
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        lower_layer = ax.imshow(RGB, origin="upper", interpolation="nearest")
+        ax.imshow(RGB, origin="lower", interpolation="nearest")
+        stream = io.BytesIO()
+        fig.savefig(stream, format="png")
+        image = Image.open(stream).convert("RGB")
+        assert image.getpixel((image.width // 3, image.height // 3)) == (0, 0, 255)
+        assert ax.get_ylim() == pytest.approx((-0.5, 1.5))
+        lower_layer.set_data(RGB.copy())
+        assert ax.get_ylim() == pytest.approx((-0.5, 1.5))
+        ax.set_ylim(0, 3)
+        ax.imshow(RGB, origin="upper", interpolation="nearest")
+        assert ax.get_ylim() == (0, 3)
+    finally:
+        plt.close(fig)
