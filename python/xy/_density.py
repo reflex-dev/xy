@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 # Keep transformed coordinates and channel quantization bounded even for
 # columns larger than the u32 limit of the visible-row kernels.
 SCAN_ROWS = 1 << 20
+_NARROW = math.sqrt(math.ulp(1.0))
 
 
 def coordinates(
@@ -35,7 +36,23 @@ def coordinates(
     *outside* the chart. Keep raw membership exact even when a nonlinear
     transform rounds two neighbours to the same coordinate.
     """
-    coords, (lo, hi) = fig._binning_coords(axis, values, bounds)
+    # Near a large offset, two absolute logarithms can round to the same
+    # f64. Compute log(x / start) as log1p((x - start) / start) instead.
+    # On either symlog branch, shift the origin by the signed constant.
+    start, end = map(float, bounds)
+    if 0 < end - start <= abs(start) * _NARROW and (scale := fig._axis_scale(axis)) != "linear":
+        shift = float(fig.axis_options[axis].get("constant") or 1.0) if scale == "symlog" else 0.0
+        divisor = start + math.copysign(shift, start)
+        span = math.log1p((end - start) / divisor)
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            coords = values - start
+            if span:
+                coords /= divisor
+                np.log1p(coords, out=coords)
+            coords /= span or (end - start)
+        lo, hi = 0.0, 1.0
+    else:
+        coords, (lo, hi) = fig._binning_coords(axis, values, bounds)
     if not math.isfinite(hi - lo):
         coords, lo, hi = coords * 0.5, lo * 0.5, hi * 0.5
     # If moving the high sample by one ULP changes its output cell, work

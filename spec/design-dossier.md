@@ -1149,7 +1149,14 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
 
 - **Density grids** (first paint and `density_view` re-bins) transform values
   and window bounds through the axis coordinate map (`Figure._axis_coord_fn`)
-  before `bin_2d`; the wire keeps raw `x_range`/`y_range` endpoints and the
+  before `bin_2d`. For log and symlog spans within √ε of their origin in
+  relative units (ε is f64 machine epsilon), compute the difference with
+  `log1p((value - origin) / divisor)` before normalizing. The divisor is
+  the origin on log axes and the origin plus the signed scale constant
+  on symlog axes. This preserves distinct bins at large offsets. The client
+  uses the same relative coordinates for nearby viewport bounds and the
+  full axis transform for distant bounds, including a zoom across zero. The wire keeps
+  raw `x_range`/`y_range` endpoints and the
   rule "cells are uniform in scale coordinates" (wire-protocol.md §3). Without
   this, clusters at x=1 and x=1000 share one cell on a symlog axis despite
   being a third of the screen apart. The count-only drill handoff's per-point

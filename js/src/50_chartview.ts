@@ -7674,6 +7674,25 @@ export class ChartView {
     // Absolute epoch-second endpoints can become the same f32, leaving
     // even a populated texture with no drawable extent.
     const relative = (axis, range, lo, hi) => {
+      // Mirror _density.coordinates for a grid narrower than the
+      // precision of absolute log coordinates at this offset.
+      const width = range[1] - range[0];
+      if ((axis.scale === "log" || axis.scale === "symlog")
+          && Math.abs(width) <= Math.sqrt(Number.EPSILON) * Math.abs(range[0])) {
+        const shift = axis.scale === "symlog" ? Number(axis.constant) || 1 : 0;
+        const divisor = range[0] + Math.sign(range[0]) * shift;
+        const span = Math.log1p(width / divisor);
+        const fraction = x => {
+          if (!span) return (x - range[0]) / width;
+          const delta = x - range[0];
+          if (Math.abs(delta) <= Math.abs(range[0]) / 2) return Math.log1p(delta / divisor) / span;
+          // A zoom out can cross the symlog origin. Far endpoints need
+          // the full transform to account for the change of branch.
+          const units = axis.scale === "log" ? Math.LN10 : Math.sign(range[0]);
+          return (this._axisCoord(axis, x) - this._axisCoord(axis, range[0])) * units / span;
+        };
+        return [fraction(lo), fraction(hi)];
+      }
       const origin = this._axisCoord(axis, range[0]);
       const span = this._axisCoord(axis, range[1]) - origin;
       return [
