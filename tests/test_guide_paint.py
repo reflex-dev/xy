@@ -83,3 +83,15 @@ def test_corner_mask_triangle_retains_banded_guide():
     assert len(bands) == 2
     heights = [float(r.get("height")) for r in bands]
     assert heights[0] / sum(heights) == pytest.approx(0.1, abs=0.005)
+
+
+@pytest.mark.parametrize("kind", [xy.bar, xy.column])
+@pytest.mark.parametrize("paint", [None, [1, 2], np.tile([0.0, 1.0, 0.0], (2, 2, 1))])
+def test_series_palette_takes_precedence_over_color_column(kind, paint):
+    data = {"x": [1, 2], "y": [[2, 3], [4, 5]]}
+    if paint is not None:
+        data["paint"] = paint
+    palette = ["red", "blue"]
+    actual = xy.chart(kind("x", "y", data=data, color="paint", colors=palette))
+    expected = xy.chart(kind("x", "y", data=data, colors=palette))
+    assert actual.figure().build_payload() == expected.figure().build_payload()
