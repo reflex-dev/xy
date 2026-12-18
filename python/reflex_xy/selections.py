@@ -6,7 +6,7 @@ from typing import Any
 
 from xy._figure import Selection
 
-from ._visibility import mount_visibility
+from ._visibility import HIDDEN_KEY, mount_visibility
 from .registry import registry
 
 __all__ = ["resolve_selection"]
@@ -33,7 +33,7 @@ def resolve_selection(event: Any) -> Selection | None:
         entry = registry.get(token)
         if entry is None:
             return None
-        with entry.sync_lock, mount_visibility(entry.figure, selection.get("hidden")):
+        with entry.sync_lock, mount_visibility(entry.figure, selection.get(HIDDEN_KEY)):
             if not registry.is_current(token, entry):
                 return None
             kind = selection.get("kind")

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from xy._figure import Figure
 
+HIDDEN_KEY = "hidden"
+
 
 @contextmanager
 def mount_visibility(figure: Figure, hidden: Any) -> Iterator[None]:

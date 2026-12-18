@@ -48,7 +48,7 @@ from socketio import AsyncNamespace
 
 from xy.channel import FrameEncodeError, encode_frame, handle_message
 
-from ._visibility import mount_visibility
+from ._visibility import HIDDEN_KEY, mount_visibility
 from .plan import PlanError, PlanMissError
 from .registry import FigureEntry, FigureRegistry
 from .tokens import _MAX_PLAN_TOKEN_LENGTH, parse_plan_token, parse_token
@@ -114,7 +114,7 @@ def _handle_entry_message(entry: FigureEntry, content: Any, hidden: Any) -> Any:
         except (TypeError, IndexError, ValueError):
             return None
     if reply is not None and reply[0].get("type") == "selection" and hidden:
-        reply[0]["hidden"] = hidden
+        reply[0][HIDDEN_KEY] = hidden
     return reply
 
 
@@ -394,7 +394,7 @@ class XYNamespace(AsyncNamespace):
             # payload builds and wired append; synchronous view pushes take
             # only the latter and therefore cannot deadlock this path.
             reply = await asyncio.to_thread(
-                _handle_entry_message, entry, content, data.get("hidden")
+                _handle_entry_message, entry, content, data.get(HIDDEN_KEY)
             )
             if not self.registry.is_current(token, entry) or entry.version != operation_version:
                 return
