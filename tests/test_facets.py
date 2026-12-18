@@ -462,3 +462,20 @@ def test_mapping_facets_preserve_timezone_and_missing_dates() -> None:
     a, b, c = utc.astype(np.int64)
     np.testing.assert_equal(first.traces[0].x.values, [a, np.nan])
     np.testing.assert_equal(second.traces[0].x.values, [b, c])
+
+
+def test_facet_timestamp_identity_retains_timezone_and_precision() -> None:
+    pd = pytest.importorskip("pandas")
+    ids = pd.Series(
+        pd.date_range("2026-01-01", periods=4, freq="us", tz="America/Los_Angeles"),
+        index=[11, 12, 13, 14],
+    )
+    grid = xy.facet_chart(
+        xy.scatter("x", "y", key="id", event_fields=["id"]),
+        data=dict(x=[1, 2, 3, 4], y=[1, 2, 3, 4], id=ids, g=["a", "b", "a", "b"]),
+        by="g",
+    ).figure()
+    for i, panel in enumerate(grid.figures):
+        for j in range(2):
+            row = panel.pick(0, j)
+            assert row["key"] == row["fields"]["id"] == ids.iloc[i + 2 * j].isoformat()
