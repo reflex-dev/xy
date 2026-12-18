@@ -1383,6 +1383,10 @@ def _validate_interaction_browser(report: dict[str, Any], errors: list[str]) -> 
                 errors.append(
                     f"{path}.brush_select_count must be > 0 when brush_select_eligible is true"
                 )
+            if row.get("brush_select_eligible") is False and row.get("brush_select_count") != 0:
+                errors.append(
+                    f"{path}.brush_select_count must be 0 when brush_select_eligible is false"
+                )
             if not isinstance(row.get("tooltip_eligible"), bool):
                 errors.append(f"{path}.tooltip_eligible must be a boolean")
             if not isinstance(row.get("tooltip_stable"), bool):

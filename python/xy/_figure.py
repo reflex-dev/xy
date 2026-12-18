@@ -13,6 +13,7 @@ import math
 import warnings
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
+from copy import deepcopy
 from os import PathLike
 from typing import Any, Optional, TypeAlias, Union
 
@@ -1892,6 +1893,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
             if not group:
                 raise ValueError("interaction link_group must be a non-empty string or None")
             spec["link_group"] = group
+            if "link_partitions" in self.interaction:
+                spec["link_partitions"] = dict(self.interaction["link_partitions"])
         return spec
 
     def _mark_style_spec(self) -> dict[str, Any]:
@@ -2026,11 +2029,16 @@ class Figure(AnnotationsMixin, PayloadMixin):
         return interaction.to_shipped_indices(self, trace_id, canonical)
 
     def decimate_view(
-        self, x0: float, x1: float, px_width: int
+        self,
+        x0: float,
+        x1: float,
+        px_width: int,
+        *,
+        ranges: Optional[dict[str, list[float]]] = None,
     ) -> tuple[dict[str, Any], list[bytes]]:
         """Re-decimate the visible line windows on zoom, re-centering the
         f32 upload offsets so precision holds at deep zoom."""
-        return interaction.decimate_view(self, x0, x1, px_width)
+        return interaction.decimate_view(self, x0, x1, px_width, ranges=ranges)
 
     def legend_toggle(self, trace_id: int, hidden: bool, category: Optional[int] = None) -> None:
         """Record a legend visibility toggle: whole trace, or one categorical
@@ -2117,7 +2125,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
             if not all(math.isfinite(v) for v in values):
                 raise ValueError("selection range must be finite")
             x0, x1, y0, y1 = values
-            return {"range": {"x0": x0, "x1": x1, "y0": y0, "y1": y1}}
+            box: dict[str, Any] = {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
+            if isinstance(range, dict) and "mode" in range:
+                if range["mode"] not in ("x", "y"):
+                    raise ValueError("selection range mode must be 'x' or 'y'")
+                box["mode"] = range["mode"]
+            return {"range": box}
         if polygon is not None:
             try:
                 points = [[float(p[0]), float(p[1])] for p in polygon]
@@ -2125,6 +2138,10 @@ class Figure(AnnotationsMixin, PayloadMixin):
                 raise ValueError("selection polygon must be a sequence of (x, y)") from exc
             if len(points) < 3:
                 raise ValueError("selection polygon needs at least 3 points")
+            if len(points) > interaction.MAX_LASSO_POINTS:
+                raise ValueError(
+                    f"selection polygon accepts at most {interaction.MAX_LASSO_POINTS} points"
+                )
             if not all(math.isfinite(v) for point in points for v in point):
                 raise ValueError("selection polygon must be finite")
             return {"polygon": points}
@@ -2173,24 +2190,40 @@ class Figure(AnnotationsMixin, PayloadMixin):
         traces: list[dict[str, Any]] = []
         out: list[bytes] = []
         total = 0
+        seen: set[int] = set()
         for trace_id, indices in rows.items():
-            tid = int(trace_id)
+            # JSON object keys arrive as strings. Preserve decimal IDs,
+            # without silently coercing booleans or truncating floats.
+            if isinstance(trace_id, str) and trace_id.isascii() and trace_id.isdecimal():
+                tid = int(trace_id)
+            else:
+                tid = interaction._integer_id(trace_id, "trace_id")
             if not 0 <= tid < len(self.traces):
                 raise ValueError(f"unknown trace id {trace_id!r}")
+            if tid in seen:
+                raise ValueError(f"duplicate trace id {tid}")
+            seen.add(tid)
+            # A mixed Python sequence promotes True to 1, and asarray
+            # discards array masks. Check both before losing that information.
+            if np.ma.is_masked(indices) or (
+                isinstance(indices, (list, tuple))
+                and any(
+                    isinstance(i, (bool, np.bool_)) for i in np.asarray(indices, dtype=object).flat
+                )
+            ):
+                raise ValueError(f"row indices for trace {tid} cannot be boolean or masked")
             raw = np.asarray(indices)
             # Canonical row indices are validated here, before the uint32
             # wire encoding: a negative or oversized value would otherwise
             # wrap/ship silently (-1 -> 4294967295) and inflate `total`
             # while the browser highlights nothing (staff-review finding).
-            integral = raw.size == 0 or (
-                raw.dtype != np.bool_
-                and (
-                    np.issubdtype(raw.dtype, np.integer)
-                    or (
-                        np.issubdtype(raw.dtype, np.floating)
-                        and bool(np.all(np.isfinite(raw)))
-                        and bool(np.all(np.equal(np.mod(raw, 1), 0)))
-                    )
+            integral = (
+                raw.size == 0
+                or raw.dtype.kind in "iu"
+                or (
+                    raw.dtype.kind == "f"
+                    and bool(np.all(np.isfinite(raw)))
+                    and bool(np.all(np.equal(np.mod(raw, 1), 0)))
                 )
             )
             if not integral:
@@ -2227,9 +2260,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
             ranges = {axis_id: list(pair) for axis_id, pair in self._view_state_ranges.items()}
         else:
             ranges = {axis_id: list(self._range(axis_id)) for axis_id in self.axis_options}
-        selection = self._view_state_selection
-        if isinstance(selection, dict):
-            selection = dict(selection)
+        selection = deepcopy(self._view_state_selection)
         return {"v": 1, "ranges": ranges, "selection": selection}
 
     def _record_view_ranges(self, ranges: dict[str, list[float]]) -> None:
@@ -2245,12 +2276,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
     def _record_selection(self, selection: Optional[dict[str, Any]]) -> None:
         """Fold a committed selection into the state cache; rows-selections
         are recorded only as the opaque ``{"rows": true}`` marker (§2)."""
-        self._view_state_selection = selection
+        self._view_state_selection = deepcopy(selection)
 
     # -- output -----------------------------------------------------------
 
     def widget(self) -> Any:
-        if self._widget is None:
+        if self._widget is None or self._widget.comm is None:
             from .widget import FigureWidget
 
             self._widget = FigureWidget(self)

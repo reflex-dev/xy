@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -119,8 +120,6 @@ def _selection_reply(
     kind: Optional[str] = None,
     seq: Any = None,
 ) -> Reply:
-    if callbacks.on_brush is not None:
-        callbacks.on_brush(brush)
     traces = []
     out: list[bytes] = []
     total = 0
@@ -138,8 +137,6 @@ def _selection_reply(
         )
         out.append(wire_idx.tobytes())
         total += len(idx)
-    if callbacks.on_select is not None:
-        callbacks.on_select(Selection(fig, selected))
     message: dict[str, Any] = {"type": "selection", "traces": traces, "total": total}
     if seq is not None:
         message["seq"] = seq
@@ -186,6 +183,12 @@ def _selection_reply(
             message["bounds"] = dict(brush)
         elif kind == "lasso":
             message["polygon"] = brush["polygon"]
+    # Freeze the wire projection before callbacks can edit selection arrays.
+    # A lasso's nested list also backs the durable selection cache.
+    if callbacks.on_brush is not None:
+        callbacks.on_brush(deepcopy(brush))
+    if callbacks.on_select is not None:
+        callbacks.on_select(Selection(fig, selected))
     return message, out
 
 
@@ -226,12 +229,14 @@ def handle_message(
             x1 = float(content["x1"])
             if not x1 > x0:
                 return None
-            update, out = fig.decimate_view(
-                x0,
-                x1,
-                content.get("px", 2048),
-            )
-        except (KeyError, TypeError, ValueError):
+            raw = content.get("ranges")
+            windows = None
+            if raw is not None:
+                if not isinstance(raw, dict):
+                    return None
+                windows = fig._validated_state_ranges(raw)
+            update, out = fig.decimate_view(x0, x1, content.get("px", 2048), ranges=windows)
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
         if update["traces"]:
             return {"type": "tier_update", "seq": seq, **update}, out
@@ -375,7 +380,12 @@ def handle_message(
             )
         except (KeyError, TypeError, ValueError):
             return None
-        fig._record_selection({"range": {"x0": x0, "x1": x1, "y0": y0, "y1": y1}})
+        box: dict[str, Any] = {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
+        if "mode" in content:
+            if content["mode"] not in ("x", "y"):
+                return None
+            box["mode"] = content["mode"]
+        fig._record_selection({"range": box})
         return _selection_reply(
             fig,
             sel,

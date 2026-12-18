@@ -157,6 +157,10 @@ def test_selection_rows_message_rejects_unknown_trace() -> None:
         [0.5],  # non-integral
         [float("nan")],
         [True, False],  # boolean masks are not index lists
+        [0, True],
+        (np.bool_(True), 0),
+        np.array([1], dtype="timedelta64[D]"),
+        np.ma.array([2, 0], mask=[False, True]),
         ["a"],  # non-numeric
     ],
 )
