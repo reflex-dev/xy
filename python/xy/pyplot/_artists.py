@@ -448,6 +448,18 @@ def _collection_rows(values: Any, n: int) -> Any:
     return np.resize(values, (n, *values.shape[1:]))
 
 
+def _set_collection_size_range(kwargs: dict[str, Any], count: int | None = None) -> None:
+    """Keep converted scatter diameters absolute, including a constant series."""
+    kwargs.pop("size_range", None)
+    sizes = kwargs.get("size")
+    if isinstance(sizes, np.ndarray) and sizes.ndim:
+        # Cycling may repeat rows but cannot add new extrema.
+        visible = sizes[:count]
+        finite = visible[np.isfinite(visible)]
+        if finite.size:
+            kwargs["size_range"] = (float(finite.min()), float(finite.max()))
+
+
 class PathCollection(Artist):
     """Handle for plt.scatter marks."""
 
@@ -465,6 +477,8 @@ class PathCollection(Artist):
             arr = arr[None, :]
         if arr.ndim != 2 or arr.shape[1] != 2:
             raise ValueError("offsets must have shape (N, 2) or (2,)")
+        if len(arr) != len(self._entry["x"]):
+            _set_collection_size_range(self._entry["kwargs"], len(arr))
         self._entry["x"], self._entry["y"] = arr.T.copy()
         self._entry["_offset_count"] = len(arr)
         self._touch()
@@ -546,6 +560,7 @@ class PathCollection(Artist):
             default=6.0 * self._axes._point_scale(),
             point_scale=self._axes._point_scale(),
         )
+        _set_collection_size_range(self._entry["kwargs"], self._entry.get("_offset_count"))
         self._touch()
 
     def get_sizes(self) -> np.ndarray:
