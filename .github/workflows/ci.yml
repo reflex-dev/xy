@@ -608,7 +608,7 @@ jobs:
       - name: Regression gate (deterministic payloads = hard fail; timing = advisory)
         run: |
           .venv/bin/python benchmarks/bench_scatter_native.py \
-            --sizes 1e5,1e6,1e7 --production --json scatter.json
+            --sizes 1e5,1e6,1e7 --production --native-png --json scatter.json
           python3 scripts/bench_native.py --sizes 1e6,1e7 --json kernel.json
           CHROME=$(node -e "console.log(require('playwright').chromium.executablePath())")
           .venv/bin/python benchmarks/bench_transport.py --n 1e6 --reps 15 \

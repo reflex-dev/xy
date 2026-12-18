@@ -52,7 +52,10 @@ may `join` reap the worker.
 
 The unreaped leader pins its PID/PGID until the final sweep finishes.
 Neither `is_alive` nor `exitcode` may be read before that sweep; an already
-reaped worker is never signalled by numeric group ID.
+reaped worker is never signalled by numeric group ID. On macOS, a group
+with only a zombie leader can return EPERM. Accept this only after the
+sentinel confirms exit and a successful process listing shows no live group
+member. Propagate every other permission failure.
 
 ## 2. Truthfulness/exactness checks (the novel part)
 
@@ -63,8 +66,11 @@ its oracle produces no number (it produces a bug):
   min/max equals NumPy oracle min/max (M4's contract). Global max/min pixels
   are lit within ±1px column.
 - **Count conservation (density/histogram):** sum(grid) == in-window row
-  count (already the pattern in kernel tests; promoted to the bench harness
-  at 10M/100M).
+  count. The XY adapter in `bench_vs.py` compares each raw bin to an independent
+  chunked NumPy histogram, including both high endpoints in the final bins.
+  For a quantized texture it repeats preparation to inspect pre-encoding
+  counts and checks the encoded grid against the original payload. These
+  checks run outside the timed and allocation passes, within the row deadline.
 - **Channel honesty (after LOD phase 1):** per-cell mean grid equals NumPy
   groupby-mean oracle within f32 eps; majority cells match; purity ∈ [0,1].
 - **Drill exactness:** zoom to ≤ budget ⇒ rendered point count == oracle
@@ -78,6 +84,19 @@ its oracle produces no number (it produces a bug):
 Competitors get the same oracles where the claim applies (e.g. Datashader
 count conservation — it passes; Plotly scattergl marker dropout at high N —
 documented finding, with repro).
+
+### Live UX checks
+
+The home frame needs every planted sentinel projected and lit. Zoom needs
+the target sentinel and the scripted reduction in domain. Each phase ends at
+the first of ten consecutive correct frames with identical RGBA bytes and
+surface dimensions. XY records pre-navigation figure and payload preparation
+separately from the navigation clock. After settle, count the exact client
+points inside the final domain, excluding drill padding. Compare against an
+independent scan of the host's source arrays. Report sampled or aggregate
+views as `aggregate_only`. An exact count mismatch or failed oracle request
+fails the row. The ladder retains a log per size, attempts later sizes and
+exits nonzero on command failures, stale reports or missing required rows.
 
 ## 3. Competitor matrix
 
@@ -197,15 +216,25 @@ make its own gate easier.
 
 ## 7. Regression-gate inputs
 
-The regression-gate step lives in the `test` job of `.github/workflows/ci.yml`,
+The regression-gate step lives in the `regression_checks` job of `.github/workflows/ci.yml`,
 which carries no `continue-on-error`. It runs three harnesses and feeds all
 three to `scripts/check_regressions.py`:
 
 | Input | Harness | Artifact |
 |---|---|---|
-| scatter | `benchmarks/bench_scatter_native.py --sizes 1e5,1e6,1e7 --production` | `scatter.json` |
+| scatter | `benchmarks/bench_scatter_native.py --sizes 1e5,1e6,1e7 --production --native-png` | `scatter.json` |
 | kernel | `scripts/bench_native.py --sizes 1e6,1e7` | `kernel.json` |
 | transport | `benchmarks/bench_transport.py --n 1e6 --reps 15 --browser-reps 12 --chromium <playwright chromium> --require-browser` | `transport.json` |
+
+The scatter gate checks payload preparation (`data_prep_ms`, best of three)
+and native PNG rendering (`native_png_ms`, median of eleven renders of that
+payload) separately at each size. Missing baseline metrics fail the gate.
+The initial preparation baselines are the medians of Ubuntu CI runs
+[50133908456](https://github.com/reflex-dev/xy/actions/runs/50133908456),
+[50129750395](https://github.com/reflex-dev/xy/actions/runs/50129750395) and
+[49524035411](https://github.com/reflex-dev/xy/actions/runs/49524035411).
+Those reports predate native PNG timing. The initial PNG timings come from
+the Apple Silicon run in `pr-assets/xy-tooling/scatter.json`.
 
 Each artifact is schema-checked by `scripts/verify_benchmark_report.py`
 (`--kind scatter-native`, `kernel-native`, `transport-loopback`) before the gate
@@ -239,7 +268,8 @@ hard-gates a browser:
   with `FigureWidget._send` stubbed) plus the wire cost an unaffected second
   trace adds to a single-trace append.
 
-Only deterministic byte counts reach the gate. `flatten()` lifts `wire_bytes`,
+The widget fixture expects one transmission of 80,008 bytes per append.
+Only deterministic transport counts reach the gate. `flatten()` lifts `wire_bytes`,
 `gzip_bytes`, and `wire_to_payload_ratio` per envelope mode, plus the five
 `append_diagnostics` counters: 11 rows in `spec/benchmarks/metrics.md`, all
 prefixed `transport.`. Every one of the 11 gates **hard** under `policy()` —
@@ -395,7 +425,7 @@ in the focused-gate table of `spec/process/production-readiness.md`.
   --profile standard --reps 21 --warmups 3 --target-speedup 10 --require-target`
   (needs Matplotlib from the pinned benchmark environment). The *absolute*
   side: figure construction through a completed, compressed PNG at a shared
-  1800x840 target against
+  1800x840 target with both adapters explicitly exporting at 200 DPI against
   matplotlib/Agg, reported per family — line, scatter, histogram, bar,
   pcolormesh, contour. `--require-target` exits nonzero unless every family
   reaches the 10x total-time target. The run alternates library order to reduce

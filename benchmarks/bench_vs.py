@@ -56,6 +56,7 @@ import json
 import multiprocessing
 import os
 import signal
+import subprocess
 import sys
 import time
 import tracemalloc
@@ -102,6 +103,18 @@ def _rss_mb() -> float | None:
     return _PROC.memory_info().rss / 2**20
 
 
+class _CheckedRender:
+    """Keep independent oracles outside the timing and allocation passes."""
+
+    def __init__(self, prepare: Callable) -> None:
+        self.prepare = prepare
+
+    def __call__(self, fig: Any) -> dict:
+        result, check = self.prepare(fig)
+        check()
+        return result
+
+
 def _measure(
     build: Callable[[], Any],
     render: Callable[[Any], int],
@@ -135,7 +148,10 @@ def _measure(
     t0 = time.perf_counter()
     fig = build()
     t1 = time.perf_counter()
-    render_result = render(fig)
+    if isinstance(render, _CheckedRender):
+        render_result, check = render.prepare(fig)
+    else:
+        render_result, check = render(fig), None
     t2 = time.perf_counter()
     if isinstance(render_result, dict):
         out_bytes = int(render_result["out_bytes"])
@@ -144,6 +160,9 @@ def _measure(
         out_bytes = int(render_result)
         render_metadata = {}
     rss1 = _rss_mb()
+    if check is not None:
+        check()
+        del check
     artifact = None
     artifact_s = None
     if artifact_fn is not None:
@@ -159,7 +178,10 @@ def _measure(
     gc.collect()
     tracemalloc.start()
     fig2 = build()
-    render(fig2)
+    if isinstance(render, _CheckedRender):
+        render.prepare(fig2)
+    else:
+        render(fig2)
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     del fig2
@@ -245,6 +267,32 @@ def _measurement_worker(send, factory, x, y, n, capture_artifact, chromium) -> N
         send.close()
 
 
+def _signal_worker_group(process, sig: int) -> None:
+    """Darwin reports EPERM for a group containing only a zombie leader."""
+    try:
+        os.killpg(process.pid, sig)
+    except PermissionError:
+        # The kernel can reject the group signal just before the exit
+        # sentinel becomes readable. Give this transition the TERM grace.
+        if sys.platform != "darwin" or not wait_for_process([process.sentinel], timeout=0.25):
+            raise
+        # The sentinel confirms exit without reaping. Check the whole group
+        # too: a live grandchild makes a permissions failure actionable.
+        listing = subprocess.run(
+            ["/bin/ps", "-ax", "-o", "pgid=,stat="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if listing.returncode or not listing.stdout.strip():
+            raise
+        for line in listing.stdout.splitlines():
+            group, status = line.split()
+            if group == str(process.pid) and not status.startswith("Z"):
+                raise
+
+
 def _stop_process_tree(process) -> None:
     """Stop the owned worker group before reaping its leader.
 
@@ -257,7 +305,7 @@ def _stop_process_tree(process) -> None:
         # Already reaped: its numeric identity is no longer safe to signal.
         return
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        _signal_worker_group(process, signal.SIGTERM)
     except ProcessLookupError:
         # The worker may not have called setsid yet. Signal its pinned PID,
         # then sweep again before join in case a late setsid made a group.
@@ -265,7 +313,7 @@ def _stop_process_tree(process) -> None:
             os.kill(process.pid, signal.SIGTERM)
     wait_for_process([process.sentinel], timeout=0.25)
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        _signal_worker_group(process, signal.SIGKILL)
     except ProcessLookupError:
         with contextlib.suppress(ProcessLookupError):
             os.kill(process.pid, signal.SIGKILL)
@@ -583,6 +631,50 @@ def make_hvplot_bokeh(x, y):
     return build, render, artifact
 
 
+def _check_density(fig, x, y, density: dict, shipped) -> None:
+    """Check both the pre-tone-map bins and the delivered texture.
+
+    Chunk the independent NumPy histogram so the oracle does not need a
+    second full-size copy of a large input. histogram2d counts the high
+    endpoint in the last bin, and its first dimension indexes rows.
+    """
+    from unittest.mock import patch
+
+    from xy import kernels
+
+    width, height = int(density["w"]), int(density["h"])
+    xr, yr = density["x_range"], density["y_range"]
+    expected = np.zeros((height, width), dtype=np.float64)
+    chunk = 500_000
+    for start in range(0, len(x), chunk):
+        stop = start + chunk
+        expected += np.histogram2d(
+            y[start:stop], x[start:stop], bins=(height, width), range=(yr, xr)
+        )[0]
+    # Inspect a validation-only repeat inside the isolated worker. This
+    # observes the production coordinate transform and fused grid+sample
+    # kernel, which a separate call to the bare binning kernel would bypass.
+    if density.get("enc") == "log-u8":
+        with patch.object(kernels, "density_log_u8", wraps=kernels.density_log_u8) as encode:
+            fig.build_payload()
+        if encode.call_count != 1:
+            raise AssertionError("expected a single raw density grid")
+        actual = encode.call_args.args[0]
+    else:
+        actual = shipped.reshape(height, width)
+    if actual.shape != expected.shape:
+        raise AssertionError(f"xy density grid shape {actual.shape} != {expected.shape}")
+    if not np.array_equal(actual, expected):
+        row, col = np.argwhere(actual != expected)[0]
+        raise AssertionError(
+            f"xy density bin ({row}, {col}): {actual[row, col]} != {expected[row, col]}"
+        )
+    if density.get("enc") == "log-u8":
+        encoded, maximum = kernels.density_log_u8(actual)
+        if density.get("max") != maximum or not np.array_equal(encoded.ravel(), shipped):
+            raise AssertionError("xy density texture differs from the checked counts")
+
+
 def make_xy(x, y):
     try:
         from xy import scatter, scatter_chart
@@ -592,6 +684,7 @@ def make_xy(x, y):
     def build():
         return scatter_chart(scatter(x=x, y=y), width=RENDER_W, height=RENDER_H).figure()
 
+    @_CheckedRender
     def render(fig):
         # The kernel-side "prepare to render" cost: encode direct f32, or bin to
         # a density grid above the threshold. The wire bytes are what crosses to
@@ -612,15 +705,7 @@ def make_xy(x, y):
                 count=column["len"],
                 offset=column["byte_offset"],
             )
-            if density.get("enc") == "log-u8":
-                if not np.any(grid) or int(grid.max()) != 255:
-                    raise AssertionError("xy quantized density oracle lost occupancy or maximum")
-                oracle_kind = "visible-count+quantized-density"
-            else:
-                actual = int(round(float(grid.sum())))
-                if actual != expected:
-                    raise AssertionError(f"xy count oracle failed: {actual} != {expected}")
-                oracle_kind = "count-conservation"
+            oracle_kind = "density-bin-counts-and-placement"
             aggregate_width = int(density["w"])
             aggregate_height = int(density["h"])
         else:
@@ -632,6 +717,11 @@ def make_xy(x, y):
             oracle_kind = "raw-row-count"
             aggregate_width = None
             aggregate_height = None
+
+        def check() -> None:
+            if mode == "density":
+                _check_density(fig, x, y, density, grid)
+
         return {
             "out_bytes": len(blob) + len(json.dumps(spec, separators=(",", ":")).encode()),
             "mode": mode,
@@ -640,7 +730,7 @@ def make_xy(x, y):
             "oracle_kind": oracle_kind,
             "aggregate_width": aggregate_width,
             "aggregate_height": aggregate_height,
-        }
+        }, check
 
     # TTFR: the standalone-export path (payload base64'd into HTML, decoded and
     # WebGL-drawn in the browser). The widget path is faster still (binary comm,

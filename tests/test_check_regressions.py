@@ -243,3 +243,27 @@ def test_shared_runner_sized_timing_regression_stays_advisory(
     check_regressions.main()
 
     assert "advisory timing regression" in capsys.readouterr().out
+
+
+def test_scatter_preparation_and_render_are_independent_timing_gates():
+    baseline = json.loads((ROOT / "benchmarks/baseline.json").read_text())["metrics"]
+    n = 1_000_000
+    row = {"n": n, "tier": "density", "wire_bytes": 100, "wire_bytes_per_point": 0.0001}
+    for field in ("data_prep_ms", "native_png_ms"):
+        key = f"scatter.{field}.{n}"
+        row[field] = baseline[key] * 100
+        actual = check_regressions.flatten([row], None)[key]
+        assert check_regressions.catastrophic_timing_regression(key, baseline[key], actual)
+        assert not check_regressions.catastrophic_timing_regression(
+            key, baseline[key], baseline[key] * 2
+        )
+
+
+def test_append_gate_rejects_a_duplicate_widget_frame():
+    baseline = json.loads((ROOT / "benchmarks/baseline.json").read_text())["metrics"]
+    for field, current in (("widget_binary_bytes", 80008), ("widget_binary_transmissions", 1)):
+        key = f"transport.append.{field}"
+        cmp, gate, tol = check_regressions.policy(key)
+        assert gate == "hard"
+        assert not check_regressions.regressed(cmp, baseline[key], current, tol)
+        assert check_regressions.regressed(cmp, baseline[key], current * 2, tol)

@@ -176,3 +176,92 @@ def test_group_cleanup_precedes_reaping_even_after_late_setsid(monkeypatch):
     events.clear()
     bench_vs._stop_process_tree(worker)
     assert events == []  # a reaped PID is never used for signalling
+
+
+def _owned_tree(sender):
+    import os
+    import subprocess
+    import sys
+
+    os.setsid()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+
+    def on_term(*_args):
+        sender.send(child.wait(timeout=0.2))
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, on_term)
+    sender.send("ready")
+    time.sleep(15)
+
+
+def test_cleanup_reaches_a_live_worker_and_its_child():
+    import multiprocessing
+
+    context = multiprocessing.get_context("fork")
+    receive, send = context.Pipe(duplex=False)
+    worker = context.Process(target=_owned_tree, args=(send,))
+    worker.start()
+    send.close()
+    try:
+        assert receive.poll(5) and receive.recv() == "ready"
+        bench_vs._stop_process_tree(worker)
+        assert receive.poll(1) and receive.recv() == -signal.SIGTERM
+        assert worker.exitcode == 0
+    finally:
+        bench_vs._stop_process_tree(worker)
+        receive.close()
+
+
+def test_worker_cleanup_only_tolerates_an_exited_empty_darwin_group(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    worker = SimpleNamespace(pid=100, sentinel=99)
+    listing = SimpleNamespace(stdout="100 Z\n101 R+\n", returncode=0)
+
+    def denied(_pid, _sig):
+        raise PermissionError
+
+    monkeypatch.setattr(bench_vs.os, "killpg", denied)
+    monkeypatch.setattr(bench_vs.subprocess, "run", lambda *_args, **_kwargs: listing)
+    monkeypatch.setattr(bench_vs, "wait_for_process", lambda handles, timeout: handles)
+    monkeypatch.setattr(bench_vs.sys, "platform", "linux")
+    with pytest.raises(PermissionError):
+        bench_vs._signal_worker_group(worker, signal.SIGTERM)
+    monkeypatch.setattr(bench_vs.sys, "platform", "darwin")
+    bench_vs._signal_worker_group(worker, signal.SIGTERM)
+    listing.stdout += "100 S+\n"
+    with pytest.raises(PermissionError):
+        bench_vs._signal_worker_group(worker, signal.SIGKILL)
+    listing.stdout = "100 Z\n"
+    monkeypatch.setattr(bench_vs, "wait_for_process", lambda handles, timeout: [])
+    with pytest.raises(PermissionError):
+        bench_vs._signal_worker_group(worker, signal.SIGTERM)
+
+
+def test_density_oracle_checks_inclusive_edges_cell_counts_and_shipped_texture():
+    from types import SimpleNamespace
+
+    import numpy as np
+    import pytest
+
+    from xy import kernels
+
+    x = np.array([0.0, 0.25, 1.0, 0.0, 1.0, 1.0])
+    y = np.array([0.0, 0.25, 0.0, 1.0, 1.0, 1.0])
+    counts = np.array([[2, 1], [1, 2]], dtype=np.float32)
+    density = {"w": 2, "h": 2, "x_range": [0, 1], "y_range": [0, 1], "max": 2, "enc": "log-u8"}
+    shipped = kernels.density_log_u8(counts)[0].ravel()
+    fig = SimpleNamespace(build_payload=lambda: kernels.density_log_u8(counts))
+    bench_vs._check_density(fig, x, y, density, shipped)
+    with pytest.raises(AssertionError, match="texture"):
+        bench_vs._check_density(fig, x, y, density, np.zeros_like(shipped))
+    # Same total and maximum, but two cells trade counts.
+    counts[0] = [1, 2]
+    with pytest.raises(AssertionError, match="density bin"):
+        bench_vs._check_density(fig, x, y, density, shipped)
+    counts[1] = 0
+    with pytest.raises(AssertionError, match="density bin"):
+        bench_vs._check_density(fig, x, y, density, shipped)

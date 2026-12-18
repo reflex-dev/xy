@@ -81,3 +81,25 @@ def test_png_dimension_oracle_reads_ihdr() -> None:
     )
 
     assert bench._png_dimensions(png) == (1800, 840)
+
+
+def test_smoke_exports_match_pixel_dimensions_and_expose_tiers() -> None:
+    import pytest
+
+    pytest.importorskip("matplotlib")
+    report = bench.run(profile="smoke", reps=1, warmups=0)
+    assert len(report["rows"]) == 12
+    tiers = {}
+    for row in report["rows"]:
+        assert (row["png_width"], row["png_height"]) == (1800, 840)
+        assert row["lit_pixels"] > 1000
+        if row["library"] == "xy.pyplot":
+            tiers[row["family"]] = row["render_tier"]
+    assert tiers == {
+        "line": "decimated",
+        "scatter": "direct",
+        "histogram": "direct",
+        "bar": "direct",
+        "pcolormesh": "direct",
+        "contour": "direct",
+    }
