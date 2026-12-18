@@ -1146,6 +1146,15 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   grid, so traces on a nonlinear axis skip pyramid build/compose and always
   take the exact scan (`binning: "exact"`). Cost: the O(visible) rescan the
   pyramid would have skipped — accepted, recorded here.
+- **Window selection** for line, area and error bands first slices the
+  closed interval in sorted raw x. This excludes any non-positive prefix
+  before taking logarithms. It removes invalid values on both edges and
+  pads the upper bound by one representable step in binning coordinates
+  for the half-open native kernel.
+  The overview retains its source indices. Refined windows share the
+  bounded subset history used for point drills (§17). Static export and
+  inspection isolate their own mappings. A data change invalidates that
+  trace's remembered windows. See `tests/test_pick_rows.py`.
 - **M4 line decimation** buckets on transformed x (first paint and
   `decimate_view`) so each bucket is one screen column; the selected rows ship
   raw. Monotone y transforms preserve per-bucket argmin/argmax, so y never

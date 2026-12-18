@@ -300,6 +300,7 @@ def _append_segment_trace(
     dash: Optional[list[float]] = None,
     extra_style: Optional[dict[str, Any]] = None,
     temporal: bool = False,
+    source: Optional[tuple[columns.Column, columns.Column]] = None,
 ) -> None:
     """Append a compact instanced line-segment trace.
 
@@ -368,12 +369,11 @@ def _append_segment_trace(
             Trace(
                 id=len(self.traces),
                 kind=kind,
-                # Segment payloads and autorange use the explicit endpoint
-                # columns. Reuse x0/y0 for common row-count bookkeeping rather
-                # than allocating, scanning, and storing two unused midpoint
-                # columns for every contour/errorbar/stem trace.
-                x=x0c,
-                y=y0c,
+                # Keep the original point for asymmetric errors and stems.
+                # Their first endpoint is a bound or baseline, and the caps
+                # can make the geometry three times longer than the source.
+                x=source[0] if source else x0c,
+                y=source[1] if source else y0c,
                 x0=x0c,
                 x1=x1c,
                 y0=y0c,
@@ -2029,6 +2029,7 @@ def errorbar(
                 opacity=opacity,
                 width=width,
                 role="y-errorbar",
+                source=(xc, yc),
                 count=n,
                 extra_style=styles._opacity_channels(css),
             )
@@ -2054,6 +2055,7 @@ def errorbar(
                 opacity=opacity,
                 width=width,
                 role="x-errorbar",
+                source=(xc, yc),
                 count=n,
                 extra_style=styles._opacity_channels(css),
             )
@@ -2266,6 +2268,7 @@ def stem(
             opacity=opacity,
             width=width,
             role="stem",
+            source=(xc, yc),
             count=len(xc),
             extra_style=styles._opacity_channels(css),
         )

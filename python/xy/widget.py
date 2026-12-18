@@ -166,8 +166,8 @@ class FigureWidget(anywidget.AnyWidget):
             if range is not None or polygon is not None:
                 raise ValueError("pass rows= alone, or range=/polygon= without rows=")
             msg, buffers = self._figure.selection_rows_message(rows)
-            self._figure._record_selection({"rows": True})
             self.send(msg, buffers=buffers)
+            self._figure._record_selection({"rows": True})
             return
         selection = self._figure._validated_state_selection(range=range, polygon=polygon)
         if selection is None:

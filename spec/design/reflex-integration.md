@@ -958,7 +958,9 @@ the remaining configured pick fields. They also carry the mark's identity
 `series` (the trace name, `None` when unnamed — how a stacked segment is told
 apart) and `fields` (the mark's `event_fields=` columns, `{}` when none).
 `XYChart.jsx` lifts these out of `datum` so a handler that opens a drill-down
-reads `event["key"]` or `event["fields"]["id"]` directly. Click adds
+reads `event["key"]` or `event["fields"]["id"]` directly. Integer keys and
+field values with magnitude ≥ 2⁵³ arrive as decimal strings to preserve
+identity through the browser. This applies to selection rows too. Click adds
 canvas-relative `screen` coordinates and keyboard `modifiers`; Enter/Space on a
 keyboard-focused mark dispatches the same `point_click` with `screen` at the
 focused mark. Canonical IDs never refer to a shipped,

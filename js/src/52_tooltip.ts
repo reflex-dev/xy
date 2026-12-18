@@ -52,6 +52,8 @@ Object.assign(ChartView.prototype, {
       const hg = hit.g;
       if (hg && hg.tier === "density" && hg.drill && hg.drill.seq !== undefined) {
         req.drill_seq = hg.drill.seq;
+      } else if (hg?._m4Seq !== undefined) {
+        req.drill_seq = hg._m4Seq;
       }
       this.comm.send(req);
     }

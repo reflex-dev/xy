@@ -1,0 +1,1 @@
+Keep picks and callback keys aligned with filtered or sampled marks, including error-bar caps. Preserve wide integer identities in browser events, retain active drill picks across export and include the last sample when zooming long lines.

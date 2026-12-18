@@ -195,7 +195,6 @@ Object.assign(ChartView.prototype, {
         source: "selection_double_click",
         interactionId: ++this._interactionSeq,
       });
-      this.draw();
       return true;
     };
 
@@ -473,9 +472,11 @@ Object.assign(ChartView.prototype, {
   // Shared exit path for canvas pointerleave and the document-level missed-
   // leave backstop: clear pointer hover state, hide the tooltip/crosshair,
   // and dispatch `xy:leave` so framework payloads flip to `active: false`.
-  _pointerHoverExit() {
-    const hadHover = this._hoverId !== -1;
+  // A hover owns references to the old row and GPU buffers. Retire them
+  // together before replacement, and invalidate any pending exact pick.
+  _retireHover() {
     this._hoverId = -1;
+    this._lastRow = null;
     this._hoverTarget = null;
     this._syncLinkCursor(null);
     this._lastHoverXY = null;
@@ -483,6 +484,11 @@ Object.assign(ChartView.prototype, {
     this._pickSeq = (this._pickSeq || 0) + 1;
     this._hideTooltip();
     this._hideCrosshair();
+  },
+
+  _pointerHoverExit() {
+    const hadHover = this._hoverId !== -1;
+    this._retireHover();
     if (this._interactionFlag("hover")) {
       this._dispatchChartEvent("leave", { view: this._eventView("leave"), active: false });
     }
@@ -653,6 +659,8 @@ Object.assign(ChartView.prototype, {
         const g = hit.g;
         if (g && g.tier === "density" && g.drill && g.drill.seq !== undefined) {
           msg.drill_seq = g.drill.seq;
+        } else if (g?._m4Seq !== undefined) {
+          msg.drill_seq = g._m4Seq;
         }
         this.comm.send(msg);
       }
@@ -802,6 +810,8 @@ Object.assign(ChartView.prototype, {
       const g = hit.g;
       if (g && g.tier === "density" && g.drill && g.drill.seq !== undefined) {
         msg.drill_seq = g.drill.seq;
+      } else if (g?._m4Seq !== undefined) {
+        msg.drill_seq = g._m4Seq;
       }
       this.comm.send(msg);
     }
@@ -1080,7 +1090,7 @@ Object.assign(ChartView.prototype, {
     if (opts.dispatch !== false) {
       this._dispatchChartEvent("brush", { range, view: this._eventView("brush") });
       if (this.comm) {
-        this.comm.send({ type: "select", x0, x1, y0, y1 });
+        this.comm.send({ type: "select", ...rangeDoc });
       } else {
         this._selectLocal(x0, x1, y0, y1); // standalone: compute from resident f32
       }
@@ -1104,7 +1114,7 @@ Object.assign(ChartView.prototype, {
     this._renderLassoSelection();
     if (opts.dispatch !== false) {
       this._dispatchChartEvent("brush", {
-        polygon,
+        polygon: polygon.map((point) => [...point]),
         view: this._eventView("brush"),
       });
       if (this.comm) {
@@ -1171,11 +1181,7 @@ Object.assign(ChartView.prototype, {
       // selection as absent, so counting those centers reported a selection
       // the chart never drew.
       if (markOf(g.trace.kind).stageNav) continue;
-      // Restoration mirrors the kernel selection universe exactly. Otherwise
-      // a provisional line/hidden-series mask would survive forever because
-      // the authoritative reply only contains visible scatter trace ids.
-      if (opts.localMask === true
-          && (g.trace.kind !== "scatter" || g._legendHidden)) continue;
+      if (g.trace.kind !== "scatter" || g._legendHidden) continue;
       const cx = g._cpu.x, cy = g._cpu.y;
       const xMeta = g._cpu.xMeta || g.xMeta;
       const yMeta = g._cpu.yMeta || g.yMeta;
@@ -1184,8 +1190,9 @@ Object.assign(ChartView.prototype, {
       const mask = new Float32Array(g.n);
       let count = 0;
       for (let i = 0; i < g.n; i++) {
-        const x = cx[i] / sx + ox;
-        const y = cy[i] / sy + oy;
+        const row = g._visMap ? g._visMap[i] : i;
+        const x = cx[row] / sx + ox;
+        const y = cy[row] / sy + oy;
         if (x >= minX && x <= maxX && y >= minY && y <= maxY && inside(x, y)) {
           mask[i] = 1;
           count++;
@@ -1199,7 +1206,7 @@ Object.assign(ChartView.prototype, {
     if (opts.dispatch !== false) {
       this._dispatchChartEvent("select", {
         total,
-        polygon: points,
+        polygon: points.map((point) => [...point]),
         view: this._eventView("select"),
       });
     }
@@ -1216,8 +1223,7 @@ Object.assign(ChartView.prototype, {
       // selection as absent, so counting those centers reported a selection
       // the chart never drew.
       if (markOf(g.trace.kind).stageNav) continue;
-      if (opts.localMask === true
-          && (g.trace.kind !== "scatter" || g._legendHidden)) continue;
+      if (g.trace.kind !== "scatter" || g._legendHidden) continue;
       const cx = g._cpu.x, cy = g._cpu.y;
       const xMeta = g._cpu.xMeta || g.xMeta;
       const yMeta = g._cpu.yMeta || g.yMeta;
@@ -1226,7 +1232,8 @@ Object.assign(ChartView.prototype, {
       const mask = new Float32Array(g.n);
       let cnt = 0;
       for (let i = 0; i < g.n; i++) {
-        const dx = cx[i] / sx + ox, dy = cy[i] / sy + oy;
+        const row = g._visMap ? g._visMap[i] : i;
+        const dx = cx[row] / sx + ox, dy = cy[row] / sy + oy;
         if (dx >= x0 && dx <= x1 && dy >= y0 && dy <= y1) { mask[i] = 1; cnt++; }
       }
       this._applySelMask(g, mask);
@@ -1271,6 +1278,7 @@ Object.assign(ChartView.prototype, {
     }
     this._selectionCount = 0;
     this._lastBrush = null;
+    this.draw();
     if (opts.broadcast !== false) this._broadcastLinkedSelection({ clear: true });
     if (opts.dispatch !== false) {
       if (this._interactionFlag("select", true)) {
@@ -2116,7 +2124,15 @@ Object.assign(ChartView.prototype, {
       const after = this._axisRange(axisId, target);
       return before[0] !== after[0] || before[1] !== after[1];
     });
-    if (!changedAxes.length) return [];
+    if (!changedAxes.length) {
+      // An immediate Undo/Redo can target the *current* pixels while
+      // another destination is queued. The old animation must not win.
+      if (this._viewAnim) {
+        this._cancelViewAnimation();
+        if (opts.request !== false) this._scheduleViewRequest();
+      }
+      return [];
+    }
     // History push (view-state.md §4): snapshot the pre-mutation durable
     // state once per interaction id; linked/history sources never push.
     // A write landing while an animation is in flight coalesces into that

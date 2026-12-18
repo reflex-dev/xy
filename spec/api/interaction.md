@@ -173,7 +173,8 @@ aliases for `ranges.x`/`ranges.y` (`50_chartview.ts`, `_eventView`).
 A view event carries four fields beyond `ranges`/aliases. `source` names the
 input that caused the change — exactly one of `pan_drag`, `wheel_zoom`,
 `box_zoom`, `zoom_in`, `zoom_out`, `reset`, `linked`, `programmatic`, `api`
-(a `state_patch` write, view-state.md §5), or `history` (Back/Forward). A
+(a `state_patch` write, view-state.md §5), `append` (an axis following new
+data), or `history` (Back/Forward). A
 handler that must not react to its own writes filters on `source` — the
 loop-safety discipline for `on_view_change` → `set_view` bridges. `axes`
 lists only the axis IDs that actually changed after clamping, so a one-axis
@@ -264,8 +265,13 @@ own broadcast. Because the transport is `BroadcastChannel`, linking spans
 tabs and windows of the same origin, and is a no-op where the constructor is
 unavailable.
 
-View messages carry the emitting figure's `_eventView` detail (the full
-`ranges` map). A receiver copies only the axis IDs in its own `link_axes` —
+Linked view messages carry a partial `ranges` map. A receiver considers
+legacy endpoint aliases only if the map is absent. Pyplot panels sharing
+limits by row or column include a per-axis `partitions` map, so a dimension
+is applied only within its own shared group. Independent changes within
+one animation frame are combined per axis. The DOM event receives a
+separate snapshot of the complete ranges so its listeners cannot mutate a
+linked or kernel update. A receiver copies only the axis IDs in its own `link_axes` —
 resolved against *declared* axes, so a secondary `y2` links when both peers
 declare it and any absent or non-matching ID is left alone — onto its current
 view, rejects non-finite results, clamps to its own bounds, and applies the
@@ -277,8 +283,8 @@ follows its link group — the mechanism behind an overview-plus-linked-detail
 pairing.
 
 Broadcast has no dedicated switch. `_emitViewChange` runs on every committed
-view change: it always dispatches the local DOM event, sends kernel/Reflex
-transport only when a listener is registered (§3), and calls
+view change and dispatches the local DOM event. It sends settled events to
+the transport even without a listener (§3), and calls
 `_broadcastLinkedView` when a link channel exists. Linked figures therefore
 stay in sync whether or not anything listens for view events.
 
@@ -715,7 +721,13 @@ hidden}` — fire-and-forget, no reply. The kernel records `Trace.hidden` /
 `Trace.hidden_categories`; from then on `select`/`select_polygon` exclude
 hidden rows, `decimate_view` skips hidden traces, and `density_view`
 narrows rows before any aggregation. Malformed toggles (unknown category,
-non-bool hidden) are dropped without mutating state.
+non-bool hidden) are dropped without mutating state. Delayed picks and
+clicks cannot resolve rows hidden after the request was issued. On
+replacement the renderer drops retired hover targets, cancels old
+navigation, invalidates worker samples and re-applies local legend
+filters before restoring geometric selection masks. In standalone charts
+the box and lasso test visible direct scatter points against retained
+columns through the same visible-to-source mapping used for picking.
 
 **Per entry kind:**
 
@@ -812,15 +824,22 @@ when the mark does not declare them so existing payloads keep their shape:
 - `series` — the trace name, which tells a stacked segment's series apart.
 - `fields` — `{column: value}` for each column named by `event_fields=`.
 
-`key`/`event_fields` never cross the wire: the kernel holds them and attaches
-them to the `pick` reply — grid (heatmap) picks included — so they reach
-`on_click`/`on_hover`, the Reflex envelopes, and `Selection.rows()`
-projections, but not kernel-less standalone HTML. An aggregated density
-surface has no rows to identify; once it drills into points, every exact pick
-carries the identity again. Bars record `shipped_sel` like scatter, so a pick after a
-dropped NaN segment (§19) still resolves to the right canonical row and key.
-Before the first payload build, picks use the same rectangle filter. Arrow
-table keys preserve row order across chunks.
+The kernel holds `key` and `event_fields` out of the chart payload. They
+appear in exact picks (including heatmap cells), selection row projections
+and Reflex events. Python callbacks and `Selection.rows()` retain Python
+integers. For browser replies, integer keys and fields outside JavaScript's
+safe range (−2⁵³ + 1 through 2⁵³ − 1) become decimal strings. This preserves
+distinct customer IDs across JSON parsing.
+
+A shipped mark index resolves through the actual geometry filter, including
+non-finite coordinates, log-axis restrictions and area baselines. Direct
+picks use these rules before first paint too. Both error-bar caps resolve
+to their original point, even after sampling. A stem resolves to its tip.
+Polar scatter uses the effective direct tier. A density grid has no point
+identity until drill-in. A decimated line, area or error band needs a
+payload to establish its overview positions. Subsequent refinements carry
+a subset version so a delayed event still names the drawn row or expires.
+Arrow table keys preserve row order across chunks.
 
 ### 11.3 Links: `href=`, `href_target=`
 
