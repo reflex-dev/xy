@@ -23,7 +23,7 @@ async function run(group, d) {
     const rect = v.canvas.getBoundingClientRect();
     v._hover({clientX: rect.left + v.plot.w / 2, clientY: rect.top + v.plot.h / 2});
   };
-  if (group === "append") {
+  if (group === "append" || group === "navigation") {
     // Replay real hold_sync trait state via the notebook entry, with a
     // local model standing in for Jupyter's JS transport.
     const notebook = (title, frames = d.batch) => {
@@ -40,12 +40,52 @@ async function run(group, d) {
       } finally {
         xy.ChartView.prototype._initViewState = init;
       }
-      return {view, sent, push: () => {
-        load(frames[1]);
+      return {view, sent, push: (index = 1) => {
+        load(frames[index]);
         events["change:spec"]();
         events["change:buffers"]();
       }};
     };
+    if (group === "navigation") {
+      for (const [kind, frames] of Object.entries(d)) {
+        const source = notebook("Zoom with " + kind + " append", frames);
+        const peer = notebook("Linked chart", frames);
+        const settlePair = async () => {
+          await settle(source.view);
+          // A trailing message on the same channel lets us check for an
+          // absent broadcast without waiting on an arbitrary timeout.
+          await new Promise(resolve => {
+            const ready = ({data}) => {
+              if (!data.done) return;
+              peer.view._linkChannel.removeEventListener("message", ready);
+              resolve();
+            };
+            peer.view._linkChannel.addEventListener("message", ready);
+            source.view._linkChannel.postMessage({done: true});
+          });
+          await settle(peer.view);
+        };
+        await settlePair();
+        if (kind === "direct") {
+          source.view.setView({x: [1, 4]}, {animate: true, broadcast: false});
+          source.push();
+          await settlePair();
+          results.local = source.sent.some(m => m.type === "view_change"
+            && m.source === "programmatic" && m.ranges.x.join() === "1,4")
+            && peer.view.root.xy.state().ranges.x.join() === "0,5";
+          source.sent.length = 0;
+        }
+        set(source.view, {x: [0.5, 2.5]}, true);
+        if (kind === "animated") source.push();
+        source.push(2);
+        await settlePair();
+        const sent = source.sent.filter(m => m.type === "view_change");
+        results[kind] = sent.length === 1 && sent[0].source === "api" && sent[0].phase === "end"
+          && sent[0].axes.join() === "x" && sent[0].ranges.x.join() === "0.5,2.5"
+          && peer.view.root.xy.state().ranges.x.join() === "0.5,2.5";
+      }
+      return results;
+    }
     const a = notebook("Two traces after batched append");
     a.push();
     results.batch = a.view.gpuTraces.every(g => g.n === 3);

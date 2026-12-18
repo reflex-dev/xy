@@ -2239,16 +2239,25 @@ Object.assign(ChartView.prototype, {
         this.view = anim.target;
         this._lastLabelDraw = null;
         this.draw();
-        this._emitViewChange(anim.source, {
-          axes: anim.changedAxes,
-          phase: anim.phase,
-          interactionId: anim.interactionId,
-          broadcast: anim.broadcast,
-        });
+        this._emitSettledView(anim);
       }
     };
     this._animRaf = requestAnimationFrame(step);
     return changedAxes;
+  },
+
+  _emitSettledView(navigation, moved = []) {
+    // The frame coalescer unions changed axes while respecting the
+    // navigation's broadcast policy separately from a moving live edge.
+    if (navigation) {
+      this._emitViewChange(navigation.source, {
+        axes: navigation.changedAxes,
+        phase: navigation.phase,
+        interactionId: navigation.interactionId,
+        broadcast: navigation.broadcast,
+      });
+    }
+    if (moved.length) this._emitViewChange("append", { axes: moved });
   },
 
   // Keep a proposed viewport wholly inside each axis's optional hard bounds.
