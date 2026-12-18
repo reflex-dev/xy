@@ -1471,6 +1471,8 @@ def append_data(
             if resolved.mode != "direct_rgba" or resolved.rgba is None:
                 raise ValueError(f"appended {name} must be an RGB(A) array")
             return resolved.rgba
+        if isinstance(values, np.ma.MaskedArray):
+            values = np.ma.asarray(values, dtype=np.float64).filled(np.nan)
         arr = np.asarray(values, dtype=np.float64).ravel()
         if len(arr) != len(ax):
             raise ValueError(f"{name} length {len(arr)} != appended row count {len(ax)}")
@@ -1588,6 +1590,8 @@ def append_data(
             channel = t.style_channels[name]
             channel.values = np.concatenate((channel.values, tail), axis=0)
     _pad_row_metadata(t, len(ax), before)
+    # The disk index describes a fixed set of points and cannot serve the new rows.
+    t._spatial_index = None
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:

@@ -362,6 +362,10 @@ series. Categorical channels and columns shared across traces are rejected.
 Within a trace, x and y that share one column separate at the first append.
 Datetime tails retain their original kind through conversion to milliseconds.
 Inferred color domains grow with the data, and authored domains stay fixed.
+Masked continuous color and size values in the tail behave like NaN. Their
+rows remain pickable but the hidden values cannot affect domains or guides.
+After a successful append, the trace drops its fixed spatial index so zoom
+queries include the new rows using the updated columns or pyramid.
 A keyed trace without tail keys records the key-count fallback before any
 row filtering. Append updates an eligible pyramid in place or invalidates it
 for lazy rebuild, exits any drill on that trace, and returns an `append`
