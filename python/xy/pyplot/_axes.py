@@ -59,7 +59,7 @@ from ._colors import (
 from ._fmt import parse_fmt
 from ._markers import marker_render_spec
 from ._mathtext import mathtext_italic_ranges, mathtext_to_unicode
-from ._plot_types import PlotTypeMixin, _gouraud_texture
+from ._plot_types import _GOURAUD_SOURCE, PlotTypeMixin, _gouraud_texture
 from ._rc import RcParams, rc_figsize_px, rcParams
 from ._ticker import (
     AsinhLocator,
@@ -440,7 +440,7 @@ def _clip_infinite_line(
 
 def _project_gouraud(entry: dict[str, Any], scales: dict[str, Any]) -> None:
     """Rasterize the original vertices in the same space as the other marks."""
-    x, y, topology, cmap = entry["_gouraud"]
+    x, y, topology, cmap = entry[_GOURAUD_SOURCE]
     gx, gy, render = _gouraud_texture(
         _scale_values(x, scales["x"]),
         _scale_values(y, scales[entry["y_axis"]]),
@@ -1872,7 +1872,7 @@ class Axes(PlotTypeMixin):
             for key in [k for k, v in kw.items() if v is None]:
                 del kw[key]
         host = self._y2_of or self
-        if "_gouraud" in entry:
+        if _GOURAUD_SOURCE in entry:
             _project_gouraud(entry, host._scale_specs)
         else:
             for axis in ("x", "y"):
@@ -6561,14 +6561,23 @@ class Axes(PlotTypeMixin):
             new["subs"] = tuple(float(value) for value in new["subs"])
         if scale == "asinh" and new["linear_width"] <= 0:
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
+        # Projection can fail on a later mesh. Stage transformed values so
+        # artists continue to reference the original entries on rejection.
+        projected = []
+        scales = {**host._scale_specs, key: new}
         for entry in host._entries:
             if axis == "y" and entry.get("y_axis", "y") != key:
                 continue
-            if "_gouraud" in entry:
-                _project_gouraud(entry, {**host._scale_specs, key: new})
+            candidate = entry.copy()
+            if "kwargs" in entry:
+                candidate["kwargs"] = entry["kwargs"].copy()
+            if _GOURAUD_SOURCE in entry:
+                _project_gouraud(candidate, scales)
             else:
-                _transform_entry_axis(entry, axis, old, new)
-        props = self._axis_props(axis)
+                _transform_entry_axis(candidate, axis, old, new)
+            projected.append((entry, candidate))
+        axis_props = self._axis_props(axis)
+        props = axis_props.copy()
         if "domain" in props:
             props["domain"] = tuple(
                 map(float, _scale_values(_scale_values(props["domain"], old, inverse=True), new))
@@ -6584,6 +6593,10 @@ class Axes(PlotTypeMixin):
                 )
             )
             props["tick_labels"] = labels
+        defaults = {} if "tick_values" in props else _scale_default_tickers(new)
+        for entry, candidate in projected:
+            entry.update(candidate)
+        axis_props.update(props)
         host._scale_specs[key] = new
         # Matplotlib changes only scale-owned defaults; a user locator or
         # formatter remains authoritative. Mark our defaults so a later scale
@@ -6597,13 +6610,11 @@ class Axes(PlotTypeMixin):
             existing = host._tickers.get((key, slot))
             if getattr(existing, "_xy_scale_default", False):
                 host._tickers.pop((key, slot), None)
-        if "tick_values" not in props:
-            for slot, ticker in _scale_default_tickers(new).items():
-                if (key, slot) in host._tickers:
-                    continue
-                ticker._xy_scale_default = True
-                host._tickers[(key, slot)] = ticker
-        axis_props = self._axis_props(axis)
+        for slot, ticker in defaults.items():
+            if (key, slot) in host._tickers:
+                continue
+            ticker._xy_scale_default = True
+            host._tickers[(key, slot)] = ticker
         axis_props["type_"] = "log" if scale == "log" else None
         if scale == "log":
             axis_props["nonpositive"] = nonpositive

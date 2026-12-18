@@ -254,3 +254,29 @@ def test_colorbar_created_after_clim_uses_updated_image_limits(bound):
         return _export(fig)
 
     assert render(bound) == render({"vmin": 0, "vmax": 10})
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_rejected_scale_change_preserves_all_earlier_entries(axis):
+    fig, ax = plt.subplots()
+    ax.plot([0.2, 0.4, 0.8], [0.3, 0.7, 0.5])
+    ax.tripcolor(
+        [0.1, 0.9, 0.1],
+        [0.1, 0.1, 0.9],
+        [0, 1, 2],
+        triangles=[[0, 1, 2]],
+        shading="gouraud",
+    )
+    ax.tripcolor(
+        [0, 0.8, 0],
+        [0, 0, 0.8],
+        [1, 2, 3],
+        triangles=[[0, 1, 2]],
+        shading="gouraud",
+    )
+    initial = _export(fig)
+    setter = ax.set_xscale if axis == "x" else ax.set_yscale
+    with pytest.raises(ValueError, match="finite vertex coordinates"):
+        setter("logit")
+    setter("linear")
+    assert _export(fig) == initial

@@ -1125,6 +1125,9 @@ def _uniform_mesh_axes(
     return x_centers, y_centers
 
 
+_GOURAUD_SOURCE = "_gouraud"
+
+
 def _gouraud_texture(
     x: np.ndarray, y: np.ndarray, topology: np.ndarray, values: np.ndarray, cmap: Any
 ) -> tuple[np.ndarray, np.ndarray, Callable[[tuple[float, float]], np.ndarray]]:
@@ -6080,7 +6083,7 @@ class PlotTypeMixin:
                         "opacity": 1.0 if alpha is None else float(alpha),
                     },
                     "source_z": values,
-                    "_gouraud": (x.copy(), y.copy(), topology.copy(), cmap_value),
+                    _GOURAUD_SOURCE: (x.copy(), y.copy(), topology.copy(), cmap_value),
                 },
             )
             return PolyCollection(self, entry)
