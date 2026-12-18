@@ -1827,6 +1827,8 @@ def hexbin(
     gridsize: int | tuple[int, int] = 64,
     range: Optional[tuple[tuple[float, float], tuple[float, float]]] = None,
     bins: str = "count",
+    xscale: Literal["linear", "log"] = "linear",
+    yscale: Literal["linear", "log"] = "linear",
     C: Union[str, ArrayLike, None] = None,
     reduce_C_function: Callable[[np.ndarray], Scalar] = np.mean,
     mincnt: Optional[int] = None,
@@ -1845,8 +1847,10 @@ def hexbin(
         y: Y values or a column name resolved from ``data``.
         data: Table used to resolve column-name inputs.
         gridsize: Horizontal and optional vertical bin counts.
-        range: Explicit x and y input ranges.
-        bins: Bin normalization mode.
+        range: Explicit x and y binning ranges, in base-10 exponents for log bins.
+        bins: Normalization of the aggregated color values.
+        xscale: X bin spacing. Set the display scale separately with x_axis.
+        yscale: Y bin spacing. Set the display scale separately with y_axis.
         C: Optional values aggregated within each hexagon.
         reduce_C_function: Reduction applied to values in each hexagon.
         mincnt: Minimum observations required to render a hexagon.
@@ -1870,6 +1874,8 @@ def hexbin(
             "gridsize": gridsize,
             "range": range,
             "bins": bins,
+            "xscale": xscale,
+            "yscale": yscale,
             "C": C,
             "reduce_C_function": reduce_C_function,
             "mincnt": mincnt,
@@ -6697,6 +6703,8 @@ def _apply_hexbin(fig: Figure, m: Mark, data: Any) -> None:
         gridsize=m.props["gridsize"],
         range=m.props["range"],
         bins=m.props["bins"],
+        xscale=m.props["xscale"],
+        yscale=m.props["yscale"],
         C=_resolve(data, m.props["C"], context=f"{m.kind}.C")
         if isinstance(m.props["C"], str)
         else m.props["C"],

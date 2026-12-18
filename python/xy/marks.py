@@ -14,7 +14,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 import numpy as np
 
@@ -2972,6 +2972,8 @@ def hexbin(
     gridsize: int | tuple[int, int] = 64,
     range: Optional[tuple[tuple[float, float], tuple[float, float]]] = None,
     bins: str = "count",
+    xscale: Literal["linear", "log"] = "linear",
+    yscale: Literal["linear", "log"] = "linear",
     C: Optional[ArrayLike] = None,
     reduce_C_function: Callable[[np.ndarray], Scalar] = np.mean,
     mincnt: Optional[int] = None,
@@ -3005,6 +3007,8 @@ def hexbin(
         raise ValueError("hexbin gridsize dimensions must be <= 2048")
     if bins not in {"count", "log"}:
         raise ValueError("hexbin bins must be 'count' or 'log'")
+    if xscale not in ("linear", "log") or yscale not in ("linear", "log"):
+        raise ValueError("hexbin xscale and yscale must be 'linear' or 'log'")
     name = self._optional_text(name, "hexbin name")
     opacity = self._opacity(opacity, "hexbin opacity")
     colormap = channels.resolve_colormap(colormap)
@@ -3046,6 +3050,13 @@ def hexbin(
         raise ValueError("hexbin x and y must contain at least one finite pair")
     xv, yv = x_all[finite], y_all[finite]
     cv = None if c_all is None else c_all[finite]
+    # The lattice and explicit ranges are in bin coordinates. Keep the
+    # aggregate's public centers in data coordinates for picks and axes.
+    for values, scale, axis in ((xv, xscale, "x"), (yv, yscale, "y")):
+        if scale == "log":
+            if np.any(values <= 0):
+                raise ValueError(f"hexbin logarithmic {axis} bins require positive values")
+            np.log10(values, out=values)
     if range is None:
         xr = self._auto_domain(kernels.min_max(xv))
         yr = self._auto_domain(kernels.min_max(yv))
@@ -3078,6 +3089,19 @@ def hexbin(
     dx, dy = (xr[1] - xr[0]) / w, (yr[1] - yr[0]) / h
     centers_x = np.concatenate((xr[0] + (keep1 % (w + 1)) * dx, xr[0] + (keep2 % w + 0.5) * dx))
     centers_y = np.concatenate((yr[0] + (keep1 // (w + 1)) * dy, yr[0] + (keep2 // w + 0.5) * dy))
+    for centers, scale, pitch, radius in (
+        (centers_x, xscale, dx, 0.5),
+        (centers_y, yscale, dy, 1 / 3),
+    ):
+        if scale == "log":
+            # A ring outside the f64 range cannot be expanded by any renderer.
+            with np.errstate(over="ignore", under="ignore"):
+                edges = np.power(
+                    10.0, [centers.min() - radius * pitch, centers.max() + radius * pitch]
+                )
+            if edges[0] == 0 or not np.isfinite(edges[1]):
+                raise ValueError("hexbin logarithmic extent is outside the finite range")
+            np.power(10.0, centers, out=centers)
     if cv is None:
         metric = counts
     else:
@@ -3127,6 +3151,8 @@ def hexbin(
                     "opacity": opacity,
                     "hex_dx": dx,
                     "hex_dy": dy,
+                    **({"hex_log_x": True} if xscale == "log" else {}),
+                    **({"hex_log_y": True} if yscale == "log" else {}),
                     **styles._opacity_channels(css),
                 },
                 color_ch=color_ch,
