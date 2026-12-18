@@ -2200,20 +2200,27 @@ class Figure(AnnotationsMixin, PayloadMixin):
             if tid in seen:
                 raise ValueError(f"duplicate trace id {tid}")
             seen.add(tid)
+            # A mixed Python sequence promotes True to 1, and asarray
+            # discards array masks. Check both before losing that information.
+            if np.ma.is_masked(indices) or (
+                isinstance(indices, (list, tuple))
+                and any(
+                    isinstance(i, (bool, np.bool_)) for i in np.asarray(indices, dtype=object).flat
+                )
+            ):
+                raise ValueError(f"row indices for trace {tid} cannot be boolean or masked")
             raw = np.asarray(indices)
             # Canonical row indices are validated here, before the uint32
             # wire encoding: a negative or oversized value would otherwise
             # wrap/ship silently (-1 -> 4294967295) and inflate `total`
             # while the browser highlights nothing (staff-review finding).
-            integral = raw.size == 0 or (
-                raw.dtype != np.bool_
-                and (
-                    np.issubdtype(raw.dtype, np.integer)
-                    or (
-                        np.issubdtype(raw.dtype, np.floating)
-                        and bool(np.all(np.isfinite(raw)))
-                        and bool(np.all(np.equal(np.mod(raw, 1), 0)))
-                    )
+            integral = (
+                raw.size == 0
+                or raw.dtype.kind in "iu"
+                or (
+                    raw.dtype.kind == "f"
+                    and bool(np.all(np.isfinite(raw)))
+                    and bool(np.all(np.equal(np.mod(raw, 1), 0)))
                 )
             )
             if not integral:

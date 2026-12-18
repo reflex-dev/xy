@@ -5342,6 +5342,8 @@ export class ChartView {
     // Per-mark GPU setup is dispatched through MARK_KINDS (55_marks.js) so a
     // new chart kind is an entry in that registry, not another branch here.
     markOf(t.kind).build(this, g, t, buffer);
+    // Copy the ID into the retained overview before a refinement replaces it.
+    if (t.drill_seq !== undefined) g._m4Seq = t.drill_seq;
     if (t.tier === "decimated") {
       // T1 covering representation for M4 traces.  Density has its texture
       // cache; decimated line/area traces need the same guarantee while a

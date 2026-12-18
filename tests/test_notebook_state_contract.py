@@ -147,3 +147,17 @@ def test_delayed_pointer_events_ignore_hidden_rows(category):
     fig.legend_toggle(0, False, category)
     handle_message(fig, dict(type="click", trace=0, index=0), callbacks=callbacks)
     assert [row["index"] for row in seen] == [1]
+
+
+@pytest.mark.parametrize(
+    ("axis", "x", "y", "points"),
+    [
+        (xy.x_axis(type_="log"), 10, 30, [[1, 0], [100, 0], [100, 100]]),
+        (xy.y_axis(type_="symlog"), 30, 9, [[0, 0], [0, 99], [100, 99]]),
+    ],
+)
+def test_lasso_casts_in_display_coordinates_and_returns_source_ids(axis, x, y, points):
+    fig = xy.chart(xy.scatter([200, x, 200], [200, y, 0]), axis).figure()
+    reply, _ = handle_message(fig, dict(type="select_polygon", points=points, include_rows=True))
+    assert reply["canonical_row_ids"][0]["ids"] == [1]
+    assert reply["polygon"] == points

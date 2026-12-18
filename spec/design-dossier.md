@@ -1155,9 +1155,13 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   before taking logarithms. It removes invalid values on both edges and
   pads the upper bound by one representable step in binning coordinates
   for the half-open native kernel.
-  The overview retains its source indices. Refined windows share the
+  Concurrent mounts retain separate source indices when their overview
+  samples differ. Each trace keeps up to eight distinct overview mappings
+  and echoes their IDs on picks. Refined windows share the
   bounded subset history used for point drills (§17). Static export and
-  inspection isolate their own mappings. A data change invalidates that
+  inspection start with empty mapping histories and a fresh ID sequence.
+  Identical figures produce identical standalone payloads even after live
+  mounts resize or zoom. A data change invalidates that
   trace's remembered windows. See `tests/test_pick_rows.py`.
 - **M4 line decimation** buckets on transformed x (first paint and
   `decimate_view`) so each bucket is one screen column; the selected rows ship

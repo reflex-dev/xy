@@ -7,7 +7,7 @@ import pytest
 
 import xy
 from xy.channel import ChannelCallbacks, handle_message
-from xy.config import SCATTER_DENSITY_THRESHOLD
+from xy.config import DECIMATION_THRESHOLD, SCATTER_DENSITY_THRESHOLD
 
 
 def _values(meta, buffers):
@@ -65,7 +65,7 @@ def test_every_errorbar_segment_picks_its_point(n, err):
     for i in [0, *positions]:
         handle_message(
             f,
-            dict(type="click", trace=0, index=i),
+            dict(type="click", trace=0, index=i, drill_seq=t.get("drill_seq")),
             callbacks=ChannelCallbacks(on_click=events.append),
         )
         row = events[-1]
@@ -189,6 +189,21 @@ def test_export_and_inspection_preserve_drill_and_custom_width_overview():
     assert fig.pick(0, 0, seq) == point
 
 
+@pytest.mark.parametrize("faceted", [False, True])
+def test_standalone_html_is_independent_of_live_pick_history(faceted):
+    from xy.facets import FacetGrid
+
+    x = np.arange(12000.0)
+    fig = xy.chart(xy.line(x, x), width=400, height=200).figure()
+    document = FacetGrid([fig], ["A"], cols=1, width=400, height=200) if faceted else fig
+    expected = document.to_html()
+    fig.build_payload(px_width=128)
+    sample = fig.pick(0, 1)
+    assert sample is not None
+    assert document.to_html() == expected
+    assert fig.pick(0, 1) == sample
+
+
 def test_memory_report_populates_the_color_cache_without_resetting_drill():
     x = np.arange(300000.0)
     fig = xy.chart(xy.scatter(x, np.sin(x), color=x, density=True)).figure()
@@ -223,3 +238,132 @@ def test_only_wire_projections_stringify_wide_integer_keys_and_fields():
     msg, _ = handle_message(f, dict(type="select", x0=-1, x1=4, y0=-1, y1=4, include_rows=True))
     assert [row["key"] for row in msg["rows"]] == wire
     assert [row["fields"]["id"] for row in msg["rows"]] == wire
+
+
+@pytest.mark.parametrize("kind", ["line", "area", "error_band", "errorbar", "stem"])
+def test_picks_follow_each_mounts_initial_width(kind):
+    x = np.arange(12000.0)
+    if kind == "errorbar":
+        mark = xy.errorbar(x, x, yerr=np.ones(len(x)))
+    elif kind == "error_band":
+        mark = xy.error_band(x, x, x + 1)
+    else:
+        mark = getattr(xy, kind)(x, x)
+    fig = xy.chart(mark).figure()
+
+    def render(width):
+        spec, buffers = fig.build_payload_split(px_width=width)
+        trace = spec["traces"][0]
+        column = trace["x0"] if kind in {"errorbar", "stem"} else trace["x"]
+        x1 = _values(spec["columns"][column], buffers)[1]
+        return trace.get("drill_seq"), x1
+
+    wide, first = render(8192)
+    narrow, second = render(320)
+    assert first != second
+    for seq, displayed in [(wide, first), (narrow, second)]:
+        request = dict(trace=0, index=1, drill_seq=seq)
+        result, _ = handle_message(fig, dict(type="pick", **request))
+        assert result["row"]["x"] == displayed
+        clicks = []
+        handle_message(
+            fig, dict(type="click", **request), callbacks=ChannelCallbacks(on_click=clicks.append)
+        )
+        assert clicks[0]["x"] == displayed
+    assert fig.pick(0, 1)["x"] == second
+    ambiguous, _ = handle_message(fig, dict(type="pick", trace=0, index=1))
+    assert ambiguous["row"] is None
+
+
+def test_overview_picks_survive_refinement_but_expire_on_eviction_and_append():
+    from xy.config import DRILL_HISTORY_KEEP
+
+    x = np.arange(12000.0)
+    fig = xy.chart(xy.line(x, x)).figure()
+
+    def render(width):
+        return fig.build_payload(px_width=width)[0]["traces"][0]["drill_seq"]
+
+    first = render(8192)
+    assert render(8192) == first
+    for i in range(DRILL_HISTORY_KEEP + 1):
+        fig.decimate_view(i, i + 100, 256)
+        fig._export_copy().build_payload(px_width=300 + i)
+    assert fig.pick(0, 1, first)["x"] == 1
+    for width in range(300, 300 + DRILL_HISTORY_KEEP):
+        current = render(width)
+    assert fig.pick(0, 1, first) is None
+    assert fig.pick(0, 1, current) is not None
+    fig.append(0, [12000], [12000])
+    assert fig.pick(0, 1, current) is None
+
+
+def test_browser_echoes_overview_id_on_hover_and_fallback(tmp_path):
+    from conftest import probe_document, run_browser_probe
+    from xy.export import find_chromium
+
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("Chromium unavailable")
+    x = np.arange(12000.0)
+    chart = xy.chart(xy.line(x, x))
+    script = """
+    <script>
+    const v = window.__fcProbeView;
+    v._drawNow();
+    const g = v.gpuTraces[0], requests = [];
+    v.comm = {send: msg => {if (msg.type === "pick") requests.push(msg.drill_seq)}};
+    const pick = () => v._showTooltip({g: v._coveringTrace(g), trace: 0, index: 1}, 50, 50);
+    pick();
+    g._decimatedRefined = true;
+    g._decimatedWindow = [100, 200];
+    g._m4Seq = 999;
+    pick();
+    document.body.setAttribute("data-overview", JSON.stringify({
+        expected: g.trace.drill_seq, requests,
+    }));
+    </script>
+    """
+    result = run_browser_probe(
+        chromium,
+        probe_document(chart, script),
+        tmp_path / "overview.html",
+        "data-overview",
+        label="M4 overview picks",
+    )
+    assert result.get("expected") is not None
+    assert result["requests"] == [result["expected"]] * 2
+
+
+@pytest.mark.parametrize(
+    "kind, count", [("line", DECIMATION_THRESHOLD), ("scatter", SCATTER_DENSITY_THRESHOLD)]
+)
+def test_queued_direct_hit_cannot_pick_from_a_new_subset(kind, count):
+    x = np.arange(count, dtype=float)
+    fig = xy.chart(getattr(xy, kind)(x, x.copy(), key=x)).figure()
+    spec, _ = fig.build_payload_split(px_width=100)
+    assert spec["traces"][0]["tier"] == "direct"
+    queued = dict(trace=0, index=1)
+    assert handle_message(fig, dict(type="pick", **queued))[0]["row"]["key"] == 1
+
+    update, _ = fig.append(0, [count], [count])
+    if kind == "scatter":
+        update, _ = fig.density_view(0, 100000, 100100, 100000, 100100, 512, 384)
+        trace = update["traces"][0]
+    else:
+        trace = update["spec"]["traces"][0]
+    current = fig.pick(0, 1)
+    assert current["key"] != 1
+
+    events = []
+    callbacks = ChannelCallbacks(on_click=events.append, on_hover=events.append)
+    handle_message(fig, dict(type="click", **queued), callbacks=callbacks)
+    stale, _ = handle_message(fig, dict(type="pick", **queued), callbacks=callbacks)
+    assert events == []
+    assert stale["row"] is None
+
+    request = dict(**queued, drill_seq=trace["drill_seq"])
+    handle_message(fig, dict(type="click", **request), callbacks=callbacks)
+    fresh, _ = handle_message(fig, dict(type="pick", **request), callbacks=callbacks)
+    assert events == [current, current]
+    assert fresh["row"]["key"] == current["key"]

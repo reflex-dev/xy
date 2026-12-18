@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional, Self
 
 import numpy as np
 
-from . import _dodge, _linkgeom, _validate, channels, interaction, kernels, lod
+from . import _dodge, _linkgeom, _validate, channels, config, interaction, kernels, lod
 from ._trace import Trace
 from .columns import Column
 from .config import (
@@ -34,6 +34,7 @@ else:
 # grid alone (bin_2d counts in size_t and stays exact) and drop the u32-limited
 # point-sample overlay / drill paths — recorded per update, never silent (§28).
 _U32_MAX = (1 << 32) - 1
+_MIN_SEGMENT_BUDGET = 1024
 
 
 _EMITTED_DTYPES = {
@@ -301,6 +302,15 @@ class PayloadMixin(_Host):
 
         snapshot = copy(self)
         snapshot.traces = [copy(trace) for trace in self.traces]
+        # Start each standalone document with its own pick IDs. Live zoom
+        # and resize history must never change the bytes of a static asset.
+        for trace in snapshot.traces:
+            trace.drill_seq = 0
+            trace.overviews = None
+            trace.drill_history = {}
+            trace.drill_mode = False
+            trace.shipped_sel = None
+            trace.row_mapping_ready = False
         return snapshot
 
     def _build_raster_payload(
@@ -676,6 +686,8 @@ class PayloadMixin(_Host):
             entry["base"] = pw.ship(t.base.values[take], t.base, scale=self._axis_scale(t.y_axis))
         t.shipped_sel = sel
         t.row_mapping_ready = True
+        if decimate:
+            entry[config.DRILL_SEQ_KEY] = lod.remember_overview(t, sel)
         return entry
 
     def _emit_area(
@@ -938,7 +950,7 @@ class PayloadMixin(_Host):
         arrays = (t.x0.values, t.x1.values, t.y0.values, t.y1.values)
         tier = "direct"
         sel = None
-        limit = max(1024, int(px_width) * 4)
+        limit = max(_MIN_SEGMENT_BUDGET, int(px_width) * 4)
         if t.kind in {"errorbar", "stem"} and t.count and t.count > limit:
             chosen = np.linspace(0, t.count - 1, limit, dtype=np.int64)
             groups = len(arrays[0]) // t.count
@@ -980,6 +992,9 @@ class PayloadMixin(_Host):
             "y0": pw.ship(y0v, t.y0, scale=self._axis_scale(t.y_axis)),
             "y1": pw.ship(y1v, t.y1, scale=self._axis_scale(t.y_axis)),
         }
+        # A wide view can be direct while another view samples these rows.
+        if t.kind in {"errorbar", "stem"} and t.count and t.count > _MIN_SEGMENT_BUDGET:
+            entry[config.DRILL_SEQ_KEY] = lod.remember_overview(t, rows)
         if t.color_ch is not None:
             entry["color"], _size = self._ship_channels(t, source_sel, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, source_sel, pw)
