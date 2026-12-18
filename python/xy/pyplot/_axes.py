@@ -3720,15 +3720,17 @@ class Axes(PlotTypeMixin):
                 "clip_path": clip_path,
                 "extent": bounds,
                 "_imshow_state": {
-                    "cmap": cmap,
+                    "cmap": cmap if cmap is not None else rcParams["image.cmap"],
                     "kwargs": {
                         "vmin": vmin,
                         "vmax": vmax,
-                        "alpha": alpha,
+                        "alpha": alpha if alpha_array is None else alpha_array.copy(),
                         "origin": origin,
                         "aspect": aspect,
                         "extent": extent,
-                        "interpolation": interpolation,
+                        "interpolation": interpolation
+                        if interpolation is not None
+                        else rcParams["image.interpolation"],
                         "interpolation_stage": interpolation_stage,
                         "norm": norm,
                         "clip_path": clip_path,
@@ -3750,6 +3752,29 @@ class Axes(PlotTypeMixin):
         if clip_path is not None:
             image.set_clip_path(clip_path)
         return image
+
+    def _update_image_limits(self, entry: dict[str, Any], domain: tuple[float, float]) -> None:
+        """Repaint baked scalar images using the original sampling and color mapping."""
+        state = entry["_imshow_state"]
+        options = state["kwargs"].copy()
+        norm = options.get("norm")
+        if type(norm).__name__ in {"Normalize", "LogNorm"}:
+            # Limits belong on a norm instance, never alongside it.
+            options.update(
+                norm=type(norm)(*domain, clip=getattr(norm, "clip", False)), vmin=None, vmax=None
+            )
+        else:
+            options.update(vmin=domain[0], vmax=domain[1])
+        if entry["source_z"].ndim == 2 and entry["z"].ndim == 3:
+            # Isolate imshow's axes defaults from the live view. Commit only
+            # the pixels, leaving the existing extent, artist and guide intact.
+            options["clip_path"] = entry.get("clip_path")
+            replacement = Axes(self.figure).imshow(entry["source_z"], state["cmap"], **options)
+            if "transform" in entry:
+                replacement.set_transform(entry["transform"])
+            entry["z"] = replacement._entry["z"]
+            replacement.remove()
+        state["kwargs"] = options
 
     def _set_axes_image_data(self, image: AxesImage, z: Any) -> None:
         """Re-run an AxesImage through imshow's canonical preparation path.

@@ -130,7 +130,10 @@ def _masked_float(value: Any) -> np.ndarray:
 def _real_signal(value: Any, data: Any) -> np.ndarray:
     """Reject complex input before a real cast can discard half the signal."""
     signal = np.asarray(_from_data(value, data))
-    if np.iscomplexobj(signal):
+    if np.iscomplexobj(signal) or (
+        signal.dtype == object
+        and any(isinstance(sample, (complex, np.complexfloating)) for sample in signal.flat)
+    ):
         raise not_implemented("complex spectra", alternative="real-valued samples")
     return np.asarray(signal, dtype=np.float64)
 

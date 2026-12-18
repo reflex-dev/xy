@@ -68,6 +68,8 @@ def _set_entry_clim(artist: "Artist", vmin: Any = None, vmax: Any = None) -> Non
         vmin = current[0] if vmin is None else vmin
         vmax = current[1] if vmax is None else vmax
     domain = (float(vmin), float(vmax))
+    if "_imshow_state" in entry:
+        artist._axes._update_image_limits(entry, domain)
     if "_gouraud_render" in entry:
         # Gouraud shading interpolates mapped vertex colors, so recolor the
         # texture as well as its guide when the scalar domain changes.
@@ -779,9 +781,16 @@ class AxesImage(Artist):
     def norm(self, value: Any) -> Any:
         import numpy as np
 
-        data = np.asarray(self._entry["z"], dtype=np.float64)
         domain = self._entry["kwargs"].get("domain")
-        lo, hi = domain if domain is not None else (np.nanmin(data), np.nanmax(data))
+        if self._entry.get("_mpl_norm_scale") == "log" and domain is not None:
+            from ._colors import normalize_scalar_grid
+
+            mapped, _, _ = normalize_scalar_grid(np.atleast_1d(value), "log", *domain)
+            return np.clip(mapped.reshape(np.shape(value)), 0.0, 1.0)
+        if domain is None:
+            data = np.asarray(self.get_array(), dtype=np.float64)
+            domain = (np.nanmin(data), np.nanmax(data))
+        lo, hi = domain
         return np.clip((np.asarray(value) - lo) / ((hi - lo) or 1.0), 0.0, 1.0)
 
 
