@@ -479,7 +479,9 @@ generate the wedges and angular readout in radians too. Wind directions
 are always binned from degree inputs. A wind rose marks its generated bars
 with the `wind-rose` role. The browser and exact picks subtract the baseline
 from the cumulative radial endpoint, so each tooltip reports the count for
-that speed band. Ordinary floating bars still report their endpoint.
+that speed band. The tooltip stays at the cumulative endpoint of the
+band, including when the exact count arrives. Ordinary floating bars
+still report their endpoint.
 
 Pie shares are computed after scaling by the largest weight. Display values
 stay in their original units, including when a sum of finite weights would

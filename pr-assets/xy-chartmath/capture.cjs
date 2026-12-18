@@ -35,6 +35,14 @@ const groups = JSON.parse(readFileSync(0, "utf8"));
             Uint8Array.from(atob(panel.buf),c => c.charCodeAt(0)));
           view._drawNow();
           let caption = panel.caption;
+          if (panel.probe === "local" || panel.probe === "exact") {
+            const [x, y] = view._polarProject(0, 2.5);
+            const rect = view.canvas.getBoundingClientRect();
+            view._hover({clientX: rect.left + x - view.plot.x, clientY: rect.top + y - view.plot.y});
+            if (panel.reply) view._onKernelMsg({...panel.reply, seq: view._pickSeq}, []);
+            const radius = view._tooltipAnchor.y;
+            caption = "Band spans 2 to 3    Tooltip radius " + radius;
+          }
           if (panel.probe === "rose") {
             const counts = view.gpuTraces.map((g,i) => {
               const hit = view._barHover(g,0,i === 0 ? 1 : 2.5);

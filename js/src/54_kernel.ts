@@ -920,7 +920,7 @@ Object.assign(ChartView.prototype, {
       if (this._tooltipAnchor
           && Number.isFinite(msg.row.x) && Number.isFinite(msg.row.y)) {
         this._tooltipAnchor.x = msg.row.x;
-        this._tooltipAnchor.y = msg.row.y;
+        this._tooltipAnchor.y = msg.row.y + this._tooltipAnchor.yBase;
       }
       const xy = this._lastHoverXY;
       // Exact values replace the visible approximate tooltip. A keyboard

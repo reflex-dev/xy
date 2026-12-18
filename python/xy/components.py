@@ -5165,9 +5165,13 @@ def _original_mark_positions(
         return None
 
 
+_RADAR_SIZE = "_radar_size"
+_WIND_ROSE = "_wind_rose"
+
+
 def _close_radar_rows(mark: Mark, values: Any) -> Any:
     """Repeat the first spoke's metadata for the synthetic closing vertex."""
-    count = mark.props.get("_radar_size")
+    count = mark.props.get(_RADAR_SIZE)
     if count is None or values is None or np.isscalar(values):
         return values
     rows = _mark_rows._row_list(values)
@@ -6830,7 +6834,7 @@ def _apply_bar(fig: Figure, m: Mark, data: Any) -> None:
         fill=m.props["fill"],
         style=m.style,
     )
-    if m.props.get("_wind_rose"):
+    if m.props.get(_WIND_ROSE):
         fig.traces[-1].style["role"] = "wind-rose"
 
 
@@ -7279,7 +7283,7 @@ def radar_chart(
                 series = _radar_outline(child, closed_angles, closed)
             else:
                 series = replace(child, x=closed_angles, y=closed)
-            rebuilt.append(replace(series, props={**series.props, "_radar_size": count}))
+            rebuilt.append(replace(series, props={**series.props, _RADAR_SIZE: count}))
         elif isinstance(child, Mark):
             raise ValueError(f"radar_chart supports area and line marks; got {child.kind!r}")
         else:
@@ -7631,7 +7635,7 @@ def wind_rose(
                 name=f"\u2264 {upper:g}",
             )
         )
-        marks[-1].props["_wind_rose"] = True
+        marks[-1].props[_WIND_ROSE] = True
         base = base + counts
         lower = upper
 

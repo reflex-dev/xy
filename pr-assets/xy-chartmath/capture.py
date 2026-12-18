@@ -2,6 +2,9 @@
 
 .venv/bin/python /path/to/capture.py before
 .venv/bin/python /path/to/capture.py after
+
+Append "anchor" to either command to capture only wind rose placement.
+Use 6d154e59 for the pre-fix placement.
 """
 
 import base64
@@ -10,13 +13,21 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 
 import xy
+from xy.channel import handle_message
+
+
+class ChartSize(TypedDict):
+    width: int
+    height: int
+
 
 HERE = Path(__file__).resolve().parent
-SIZE = {"width": 404, "height": 254}
+SIZE: ChartSize = {"width": 404, "height": 254}
 DATA = [11, 14, 18, 23, 25, 31, 42, 44, 46, 48, 54, 60]
 GROUP = ["East"] * 6 + ["West"] * 6
 SECTIONS = {}
@@ -28,6 +39,10 @@ def card(section, title, build, caption=lambda _: "", probe=None):
         fig = build().figure()
         spec, buf = fig.build_payload()
         panel.update(spec=spec, buf=base64.b64encode(buf).decode(), caption=caption(fig))
+        if probe == "exact":
+            response = handle_message(fig, dict(type="pick", trace=1, index=0))
+            assert response is not None
+            panel["reply"] = response[0]
     except ValueError as exc:
         panel["error"] = str(exc)
     SECTIONS.setdefault(section, []).append(panel)
@@ -70,6 +85,8 @@ card(
     lambda fig: "Zero at " + fig.build_payload()[0]["x_axis"]["theta_zero"],
 )
 card("polar", "North with two slow and one fast sample", rose, probe="rose")
+card("anchor", "Local tooltip for the outer band", rose, probe="local")
+card("anchor", "After the exact count arrives", rose, probe="exact")
 card(
     "polar",
     "Three spokes, three keys and three baselines",
@@ -168,6 +185,8 @@ card(
     probe="hover",
 )
 
+if len(sys.argv) == 3:
+    SECTIONS = {sys.argv[2]: SECTIONS[sys.argv[2]]}
 subprocess.run(
     ["node", HERE / "capture.cjs", sys.argv[1]],
     input=json.dumps(SECTIONS, allow_nan=False),
