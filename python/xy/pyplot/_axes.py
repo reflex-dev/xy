@@ -70,6 +70,7 @@ from ._ticker import (
     LogFormatterSciNotation,
     LogitFormatter,
     LogitLocator,
+    MultipleLocator,
     NullFormatter,
     NullLocator,
     ScalarFormatter,
@@ -7447,8 +7448,8 @@ class Axes(PlotTypeMixin):
 
     def _apply_tickers(
         self, key: str, props: dict[str, Any], nbins_hint: Optional[int] = None
-    ) -> None:
-        """Resolve a user locator/formatter into concrete tick props (in place)."""
+    ) -> list[str] | None:
+        """Set tick positions and return numeric labels pending category resolution."""
         from ._ticker import LogLocator
 
         ticker_source = self._shared_ticker_source(key)
@@ -7471,8 +7472,11 @@ class Axes(PlotTypeMixin):
             props.get("type_") == "log" or (self._scale_specs.get(key) or {}).get("name") == "log"
         )
         if locator is None and formatter is None and minor_locator is None and not is_log:
-            return
+            return None
         spec = self._scale_specs.get(key) or {"name": "linear"}
+        fixed_positions = isinstance(locator, FixedLocator) or (
+            locator is None and "tick_values" in props
+        )
         authored_labels = list(props["tick_labels"]) if "tick_labels" in props else None
         lo, hi = self._ticker_view(key, props)
         auto_log = False
@@ -7501,7 +7505,21 @@ class Axes(PlotTypeMixin):
                 pad = (hi - lo) * 1e-9
                 ticks = ticks[(ticks >= lo - pad) & (ticks <= hi + pad)]
             auto_log = is_log
+        angular = self._projection == "polar" and key == "x"
+        if (
+            angular
+            and isinstance(locator, MultipleLocator)
+            and formatter is None
+            and authored_labels is None
+            and len(ticks) > 1
+        ):
+            unit = self._polar_options.get("theta_unit", "radians")
+            turn = math.tau if unit == "radians" else 360.0
+            if math.isclose(ticks[-1] - ticks[0], turn):
+                # The two ends of a generated full turn share one spoke.
+                ticks = ticks[:-1]
         props["tick_values"] = list(map(float, _scale_values(ticks, spec)))
+        numeric_labels = None
         if formatter is not None:
             props["tick_labels"] = _formatter_tick_labels(
                 formatter,
@@ -7517,6 +7535,13 @@ class Axes(PlotTypeMixin):
             props["tick_labels"] = authored_labels
         elif spec.get("name") != "linear":
             props["tick_labels"] = [f"{value:g}" for value in ticks]
+        elif (
+            not fixed_positions
+            and not angular
+            and not props.get("format")
+            and not self._axis_holds_datetimes("y" if key == "y2" else key)
+        ):
+            numeric_labels = _generated_tick_labels(locator, ticks)
         else:
             props.pop("tick_labels", None)
         if len(ticks):
@@ -7529,7 +7554,7 @@ class Axes(PlotTypeMixin):
                 **(props.get("style") or {}),
                 **(props.get("minor_style") or {}),
             }
-            return
+            return numeric_labels
 
         # PR #336 owns the independent minor wire tier and the automatic log
         # subdivisions. This shim layer adds AutoMinorLocator and foreign-date
@@ -7538,7 +7563,7 @@ class Axes(PlotTypeMixin):
             minor_locator = LogLocator(base=float(spec.get("base", 10.0)), subs=spec.get("subs"))
         if minor_locator is None:
             props.pop("minor_tick_values", None)
-            return
+            return numeric_labels
         minor = _minor_locator_tick_values(
             minor_locator,
             lo,
@@ -7553,6 +7578,7 @@ class Axes(PlotTypeMixin):
                 ~np.isclose(minor[:, None], ticks[None, :], rtol=1e-12, atol=0.0).any(axis=1)
             ]
         props["minor_tick_values"] = list(map(float, _scale_values(minor, spec)))
+        return numeric_labels
 
     # -- materialization -----------------------------------------------------------
 
@@ -8836,8 +8862,10 @@ class Axes(PlotTypeMixin):
             and not self._tight
         ):
             self._apply_round_number_domains(x_props, y_props, auto_tick_counts)
-        self._apply_tickers("x", x_props, auto_tick_counts["x"])
-        self._apply_tickers("y", y_props, auto_tick_counts["y"])
+        numeric_labels = {
+            "x": self._apply_tickers("x", x_props, auto_tick_counts["x"]),
+            "y": self._apply_tickers("y", y_props, auto_tick_counts["y"]),
+        }
         self._apply_auto_tick_density(x_props, y_props, auto_tick_counts)
         if self._projection == "polar":
             # A polar angular view defaults to one complete turn. Cartesian
@@ -8906,7 +8934,7 @@ class Axes(PlotTypeMixin):
                         y2_props["domain"] = self._twin._auto_domain("y")
                     else:
                         y2_props["margin"] = margin
-            self._apply_tickers("y2", y2_props, auto_tick_counts["y"])
+            numeric_labels["y2"] = self._apply_tickers("y2", y2_props, auto_tick_counts["y"])
             twin_domains: dict[str, tuple[float, float]] = {}
             if any(
                 entry.get("kind") == "@hline" and entry.get("endpoint_marker")
@@ -8991,13 +9019,18 @@ class Axes(PlotTypeMixin):
         # location even when labels collide. The core chart API deliberately
         # auto-thins ordinary category axes; author the stronger policy only at
         # this compatibility boundary.
-        for axis_id in ("x", "y"):
+        for axis_id, labels in numeric_labels.items():
             options = core_figure.axis_options.get(axis_id, {})
             categories = core_figure._axis_categories.get(axis_id)
             ticker_source = self._shared_ticker_source(axis_id)
             locator = ticker_source._tickers.get((axis_id, "major_locator"))
             explicit_ticks = "tick_values" in ticker_source._axis[axis_id]
-            if categories and options.get("tick_values") is None:
+            if labels is not None and not categories:
+                options["tick_labels"] = labels
+            # A minor locator alone creates an automatic numeric ladder. Use
+            # category positions once the composition layer resolves the data.
+            automatic = labels is not None and (locator is None or isinstance(locator, AutoLocator))
+            if categories and (automatic or options.get("tick_values") is None):
                 options["tick_values"] = [float(index) for index in range(len(categories))]
                 options["tick_count"] = max(1, len(categories))
             if (categories or isinstance(locator, FixedLocator) or explicit_ticks) and options.get(
@@ -10070,6 +10103,28 @@ def _locator_tick_values(
         return np.asarray([], dtype=float)
     values = np.asarray(locator.tick_values(lo_datetime, hi_datetime), dtype=float).reshape(-1)
     return values * unit
+
+
+def _generated_tick_labels(locator: Any, ticks: np.ndarray) -> list[str]:
+    """Format a computed ladder once for every renderer, keeping the original positions."""
+    from .._svg import _fmt_linear
+
+    if isinstance(locator, MultipleLocator):
+        step = locator._base
+    else:
+        gaps = np.diff(np.unique(ticks))
+        step = float(gaps.min()) if gaps.size else 1.0
+    labels = [_fmt_linear(float(v), step) for v in ticks]
+    if isinstance(locator, MultipleLocator) and not locator._offset:
+        return labels
+    # An offset or an irregular locator can place ticks between step multiples.
+    # Keep those digits while stripping arithmetic noise from generated values.
+    for i, value in enumerate(ticks):
+        if abs(float(labels[i]) - value) > 4 * math.ulp(value):
+            labels[i] = f"{value:.15g}"
+    if len(set(labels)) < len(set(ticks)):
+        return [str(float(value)) for value in ticks]
+    return labels
 
 
 def _formatter_tick_labels(

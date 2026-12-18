@@ -214,7 +214,11 @@ and conversion failures, including overflow, raise `ValueError` with the axis,
 argument and element index. On log axes,
 `nonpositive="clip"` maps non-positive mark coordinates below the visible
 range, while `"mask"` makes those endpoints non-renderable in the browser,
-SVG, and native raster paths.
+SVG, and native raster paths. With clipping, an area with positive upper
+samples and a finite non-positive baseline fills to the lower data limit of
+the current view. The payload keeps those baseline values for future views.
+Masking excludes those rows from both initial and zoomed area payloads.
+SVG omits a masked rectangle or segment if either endpoint cannot be projected.
 
 | Axis style key | Value |
 | --- | --- |
@@ -570,10 +574,21 @@ output at 200 ticks.
 | Scale kind | Rule |
 | --- | --- |
 | linear | Step is the nice step for `(hi - lo) / target` — the smallest of `1, 2, 2.5, 5, 10` times the decade magnitude that covers the rough step. Ticks start at the first multiple of the step at or above `lo`. |
-| log | Decade ticks from `floor(log10(lo))` to `ceil(log10(hi))`; multipliers `1, 2, 5` when the decade span is small, `1` alone otherwise. Only powers of ten are labeled, thinned so roughly `target` labels remain. Non-positive bounds yield no ticks. |
+| log | Decade ticks from `floor(log10(lo))` to `ceil(log10(hi))`; multipliers `1, 2, 5` when the decade span is small, `1` alone otherwise. Only powers of ten are labeled, thinned so roughly `target` labels remain. Non-positive bounds yield no ticks. Candidates above the largest finite decade or outside the positive finite range are skipped. |
 | symlog | The linear rule applied in symlog-coordinate space, mapped back to data units (tick values are round in transform space, not in data space); `0` is appended when the range spans it. Charts wanting decade-style labels pin them via `tick_values`/`tick_labels`. |
 | category | Every `ceil(visible / target)`-th category index in view. |
-| time | The smallest step in a fixed ladder from 1 ms through 14 days that covers the rough step. Above 14 days per tick, calendar ticks land on UTC month boundaries with a month step from `1, 2, 3, 6, 12, 24, 60, 120`. |
+| time | The smallest step in a fixed ladder from 1 ms through 14 days that covers the rough step. Above 14 days per tick, calendar ticks land on UTC month boundaries with a month step from `1, 2, 3, 6, 12, 24, 60, 120`. Static export stops before constructing a year beyond 9999. The browser preserves years 0 through 99 and stops at the JavaScript Date limit. |
+
+Default linear labels use the tick step to choose decimal precision. Explicit
+tick positions also retain a fractional origin. Pyplot sends numeric labels
+for generated linear ticks alongside their original coordinates so that
+rounding errors in locator arithmetic do not become visible decimal tails.
+Category axes retain one named location per category when minor ticks are enabled.
+Fixed positions, explicit formatters, dates and angular axes keep their own
+formatting rules. Deep zoom can require more
+than eight decimal places, and scientific labels widen to distinguish nearby
+values. A step smaller than the spacing between representable coordinates
+cannot repeatedly generate the same tick.
 
 `xy.x_axis(format=...)` and `xy.y_axis(format=...)` take a format string whose
 grammar depends on the axis kind. Both are deliberately small subsets, not full
@@ -583,7 +598,10 @@ but they fail differently, and only the numeric grammar falls back.
 - **Numeric axes** accept `.Nf` (fixed decimals), `,.Nf` (fixed decimals with
   locale group separators, via the runtime's default locale), and either form
   with a trailing `%`, which multiplies the value by 100 and appends the sign —
-  for example `.2f`, `,.0f`, `.1%`. The trailing `f` is optional. A literal
+  for example `.2f`, `,.0f`, `.1%`. The trailing `f` is optional. Precision
+  ranges from 0 through 100. Larger requests use automatic formatting.
+  Fixed-point rounding uses nearest, with exact ties going to the even last
+  digit, after any percentage scaling. A literal
   **prefix and/or suffix** may surround the core when the core names `f` or
   `%` explicitly — `"$,.0f"` → `$14,741`, `"$,.0fK"` → `$14,741K` — copied
   through verbatim (the sign stays with the number: `$-14,741`); affixes may
@@ -591,7 +609,8 @@ but they fail differently, and only the numeric grammar falls back.
   historical grammar parses identically. Any other string **falls back**:
   `fmtNumberSpec` returns `null` and `fmtAxis` takes its `|| fmtLinear(...)`
   branch (`js/src/30_ticks.ts`), so the axis silently reverts to the automatic
-  formatter. On a log axis, a value in `(0, 1)` that the spec would render as
+  formatter. Log axes check for a rounded zero before adding prefixes,
+  suffixes or currency symbols. A value in `(0, 1)` that the spec would render as
   `"0"` takes `fmtLog` instead, which labels the decade from its own magnitude
   (`0.001`), because both the spec and the linear fallback collapse sub-unit
   decades to a bare `"0"`. The same grammar formats tooltip fields
@@ -653,6 +672,12 @@ The built-in colorbar's geometry rides the first-paint spec's `colorbar` object
   `data-xy-colorbar-minor="true"` in both the DOM and the SVG and deliberately
   carry **no slot**: they are not `class_names`/`styles` targets and inherit the
   surrounding text color (`currentColor` in the browser).
+
+For explicit colorbar ticks, all three renderers begin with six significant
+digits and increase precision together up to 17 digits if different positions
+would receive the same label. Static exports also check generated positions
+for collisions, keeping the compact log format when it remains unambiguous.
+Supplied tick labels still take precedence.
 
 `plt.colorbar()` / `fig.colorbar()` is the only authoring surface for `shrink`,
 `anchor`, and `minor_ticks` today; the declarative `xy.colorbar()` component

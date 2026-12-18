@@ -1200,6 +1200,13 @@ void main() {
   float y1 = xyMap(ay1, u_ymap, u_ymeta, u_ymode, u_yconstant);
   float b0 = xyMap(ab0, u_bmap, u_bmeta, u_ymode, u_yconstant);
   float b1 = xyMap(ab1, u_bmap, u_bmeta, u_ymode, u_yconstant);
+  // The log clip sentinel (-1e30) would erase the top edge when mixed
+  // with it in float32. Resolve a clipped base at the live data floor.
+  if (u_ymode == 1) {
+    float floorY = u_bmap.x < 0.0 ? 1.0 : -1.0;
+    if (xyDecode(ab0, u_bmeta) <= 0.0) b0 = floorY;
+    if (xyDecode(ab1, u_bmeta) <= 0.0) b1 = floorY;
+  }
   float reveal = clamp(u_revealProgress * u_revealSegments - float(gl_InstanceID), 0.0, 1.0);
   x1 = mix(x0, x1, reveal);
   y1 = mix(y0, y1, reveal);

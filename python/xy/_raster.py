@@ -1978,7 +1978,7 @@ def _emit_area(
 ) -> None:
     xv = _column(blob, cols[t["x"]])
     yv = _column(blob, cols[t["y"]])
-    bv = _column(blob, cols[t["base"]])
+    bv = sy.area_baseline(_column(blob, cols[t["base"]]))
     smooth = style.get("curve") == "smooth"
     if polar is not None:
         # Chord-bounded polygon (polar-axes.md §5); smoothing is skipped because
@@ -3471,7 +3471,13 @@ def _emit_colorbar(
     title_paint = _parse_color(slot_text_color(title_slot, text_color))
     tick_size = slot_font_size(tick_slot, COLORBAR_FONT_SIZE)
     tick_paint = _parse_color(slot_text_color(tick_slot, text_color))
-    from ._svg import _colorbar_tick_target, _fmt_log, _linear_ticks, _log_ticks, _lut
+    from ._svg import (
+        _colorbar_tick_formatter,
+        _colorbar_tick_target,
+        _linear_ticks,
+        _log_ticks,
+        _lut,
+    )
 
     orientation = options.get("orientation", "vertical")
     shrink = float(options.get("shrink", 1.0))
@@ -3555,8 +3561,13 @@ def _emit_colorbar(
             _log_ticks(lo, hi, target)[1] if log_scale else _linear_ticks(lo, hi, target)[0]
         ) or [lo, hi]
 
-    format_tick = _fmt_log if log_scale else lambda value: f"{value:g}"
     ticks = options.get("ticks")
+    tick_positions = (
+        [float(value) for value in ticks if lo <= float(value) <= hi]
+        if ticks is not None
+        else automatic_ticks(width if orientation == "horizontal" else height)
+    )
+    format_tick = _colorbar_tick_formatter(tick_positions, log_scale and ticks is None)
     supplied_labels = options.get("tick_labels")
     tick_label_map = (
         {float(cast(Any, value)): str(supplied_labels[index]) for index, value in enumerate(ticks)}
@@ -3611,13 +3622,8 @@ def _emit_colorbar(
             position = y + height * (1.0 - line_fraction)
             cmd.stroke([(x, position), (x + width, position)], line_width, color, dash=dash)
     if orientation == "horizontal":
-        h_positions = (
-            [float(value) for value in ticks if lo <= float(value) <= hi]
-            if ticks is not None
-            else automatic_ticks(width)
-        )
-        if options.get("minor_ticks") and len(h_positions) >= 2:
-            ordered = sorted(set(h_positions))
+        if options.get("minor_ticks") and len(tick_positions) >= 2:
+            ordered = sorted(set(tick_positions))
             for left, right in pairwise(ordered):
                 for step in range(1, 5):
                     value = (
@@ -3631,7 +3637,7 @@ def _emit_colorbar(
                         1,
                         _parse_color(text_color),
                     )
-        for value in h_positions:
+        for value in tick_positions:
             cmd.text(
                 x + width * fraction(value),
                 y + height + 13,
@@ -3650,11 +3656,6 @@ def _emit_colorbar(
                 str(options["label"]),
             )
     else:
-        tick_positions = (
-            [float(value) for value in ticks if lo <= float(value) <= hi]
-            if ticks is not None
-            else automatic_ticks(height)
-        )
         if options.get("minor_ticks") and len(tick_positions) >= 2:
             ordered = sorted(set(tick_positions))
             for lower, upper in pairwise(ordered):

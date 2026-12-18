@@ -22,7 +22,7 @@ import hashlib
 import math
 import re
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import MAXYEAR, UTC, datetime
 from itertools import pairwise
 from os import PathLike
 from typing import Any, NamedTuple, Optional, cast
@@ -497,10 +497,14 @@ def _linear_ticks(lo: float, hi: float, target: int = 6) -> tuple[list[float], f
     if a == b:
         return [a], 1.0
     step = _nice_step((b - a) / target)
+    if step == 0 or a + step == a:
+        return [a, b], b - a
     v = np.ceil(a / step) * step
     out: list[float] = []
     while v <= b + step * 1e-9 and len(out) < 200:
         out.append(0.0 if abs(v) < step * 1e-9 else v)
+        if v + step == v:
+            break
         v += step
     return out, step
 
@@ -552,11 +556,12 @@ def _log_ticks(lo: float, hi: float, target: int = 6) -> tuple[list[float], list
     label_every = max(1, int(np.ceil((e1 - e0 + 1) / max(1, target))))
     out: list[float] = []
     labels: list[float] = []
-    for e in range(e0, e1 + 1):
+    # ceil(log10(b)) can be 309 even for a finite upper bound.
+    for e in range(e0, min(308, e1) + 1):
         base = 10.0**e
         for m in mults:
             v = m * base
-            if a * (1 - 1e-12) <= v <= b * (1 + 1e-12):
+            if math.isfinite(v) and v > 0 and a * (1 - 1e-12) <= v <= b * (1 + 1e-12):
                 out.append(v)
                 if m == 1 and (e - e0) % label_every == 0:
                     labels.append(v)
@@ -632,7 +637,7 @@ def _calendar_ticks(lo: float, hi: float, rough: float) -> tuple[list[float], fl
     y = d.year
     m = int(np.ceil((d.month - 1) / step_m) * step_m)
     out: list[float] = []
-    while len(out) <= 1000:
+    while len(out) <= 1000 and y + m // 12 <= MAXYEAR:
         t = datetime(y + m // 12, m % 12 + 1, 1, tzinfo=UTC).timestamp() * 1e3
         if t > hi:
             break
@@ -672,19 +677,26 @@ def _fmt_time(ms: float, step: float) -> str:
     return f"{d.minute:02d}:{d.second:02d}.{d.microsecond // 1000:03d}"
 
 
-def _fmt_linear(v: float, step: float) -> str:
+def _fmt_linear(v: float, step: float, *, authored: bool = False) -> str:
+    """Use the step for density and preserve a fractional authored origin."""
     av = abs(v)
     if av >= 1e6 or (av != 0 and av < 1e-4):
-        return f"{v:.1e}".replace("e+0", "e").replace("e-0", "e-").replace("e+", "e")
-    dec = max(0, int(np.ceil(-np.log10(abs(step))))) if step else 0
+        # Increase significant digits for nearby values at a large offset.
+        digits = 1
+        tolerance = 0.0 if authored else abs(step) / 1000
+        while digits < 16 and abs(float(f"{v:.{digits}e}") - v) > tolerance:
+            digits += 1
+        return f"{v:.{digits}e}".replace("e+0", "e").replace("e-0", "e-").replace("e+", "e")
+    dec = max(0, math.ceil(-math.log10(abs(step)))) if step else 0
     # A non-nice step (pi/2, 0.3333…) needs enough decimals to keep adjacent
-    # ticks distinct; widen until the step itself round-trips at that precision.
-    while dec < 8 and abs(round(step, dec) - step) > abs(step) / 1000.0:
+    # ticks distinct. Retain trailing zeros for a uniform automatic ladder.
+    while dec < 21 and abs(round(step, dec) - step) > abs(step) / 1000.0:
         dec += 1
-    # ScalarFormatter uses one precision for the whole tick set. Retaining
-    # those zeros (0.00 beside ±0.25) makes magnitude and spacing legible and
-    # matches Matplotlib's default formatter.
-    return f"{v:.{min(dec, 8)}f}"
+    # At the smallest fixed-point magnitude (1e-4), 21 fractional digits
+    # suffice to round-trip a binary64 coordinate.
+    while authored and dec < 21 and round(v, dec) != v:
+        dec += 1
+    return f"{v:.{min(dec, 21)}f}"
 
 
 # `<prefix>(,).N[f|%]<suffix>` — the numeric format grammar of
@@ -699,7 +711,7 @@ _NUMBER_SPEC = re.compile(r"^([^,.%]*)(,)?\.([0-9]+)(f?)(%?)([^,.%]*)$")
 _TIME_SPEC = re.compile(r"%[YmdHMSbB]")
 
 
-def _fmt_number_spec(v: float, spec: Any) -> Optional[str]:
+def _fmt_number_spec(v: float, spec: Any, *, omit_zero: bool = False) -> Optional[str]:
     """Apply a numeric format string, or None when it does not apply."""
     if not isinstance(spec, str) or not np.isfinite(v):
         return None
@@ -711,9 +723,14 @@ def _fmt_number_spec(v: float, spec: Any) -> Optional[str]:
     # identically to how it always did.
     if not f and not pct and (prefix or suffix):
         return None
+    digits_text = digits_text.lstrip("0") or "0"
+    if len(digits_text) > 3 or int(digits_text) > 100:
+        return None  # Match the browser's toFixed precision range.
     digits = int(digits_text)
     value = v * 100.0 if pct else v
     text = f"{value:,.{digits}f}" if group else f"{value:.{digits}f}"
+    if omit_zero and not re.search("[1-9]", text):
+        return None
     return f"{prefix}{text}{'%' if pct else ''}{suffix}"
 
 
@@ -749,31 +766,6 @@ def _fmt_log(v: float) -> str:
         return f"{v:.1e}".replace("e+0", "e").replace("e-0", "e-").replace("e+", "e")
     dec = max(0, int(np.ceil(-np.log10(av)))) if av and av < 1 else 0
     return f"{v:.{min(dec, 8)}f}"
-
-
-# Everything a formatted number can carry that is not part of its value:
-# the affixes the spec grammar allows ("$", "K", "%") and the group separators.
-_NON_NUMERIC = re.compile(r"[^0-9eE+.\-]")
-
-
-def _collapsed_to_zero(formatted: Optional[str]) -> bool:
-    """Whether a formatted label has lost the value it was meant to show.
-
-    Tests the numeric CORE, not the whole label: the grammar allows prefixes
-    and suffixes, so a `"$,.0f"` axis produces `"$0"` for a sub-unit decade.
-    Comparing the affixed string against zero read `float("$0")`, which raises
-    and took the entire render down with it — and `Number("$0")` on the client
-    is `NaN`, so that side shipped the collapsed label instead. Two different
-    wrong answers from the layer that exists to keep them identical."""
-    if formatted is None:
-        return True
-    core = _NON_NUMERIC.sub("", formatted)
-    if not core:
-        return True
-    try:
-        return float(core) == 0.0
-    except ValueError:
-        return False
 
 
 def _fmt_angle(value: float, unit: str, step: float = 1.0) -> str:
@@ -818,13 +810,14 @@ def _fmt_axis(axis: dict[str, Any], v: float, step: float) -> str:
         return authored if authored is not None else _fmt_angle(v, axis["theta_unit"], step)
     if kind == "time":
         return _fmt_time_spec(v, axis.get("format")) or _fmt_time(v, step)
-    formatted = _fmt_number_spec(v, axis.get("format"))
-    # A fixed-decimal spec collapses sub-unit decades ("0.001" at `.0f`), and so
-    # does the linear fallback; the magnitude-derived label is the useful one
-    # either way. Mirrors `fmtAxis`.
-    if axis.get("scale") == "log" and 0 < v < 1 and _collapsed_to_zero(formatted):
+    log_subunit = axis.get("scale") == "log" and 0 < v < 1
+    # Check rounding before affixes. Currency text can contain digits or E.
+    formatted = _fmt_number_spec(v, axis.get("format"), omit_zero=log_subunit)
+    if formatted is not None:
+        return formatted
+    if log_subunit:
         return _fmt_log(v)
-    return formatted if formatted is not None else _fmt_linear(v, step)
+    return _fmt_linear(v, step, authored=axis.get("tick_values") is not None)
 
 
 def _tick_text(axis: dict[str, Any], value: float, step: float) -> str:
@@ -889,6 +882,12 @@ class _Scale:
                     return np.where(values > 0, np.log10(values), np.nan)
             return np.log10(np.maximum(values, 1e-300))
         return self._symlog(v) if self.symlog else v
+
+    def area_baseline(self, values: np.ndarray) -> np.ndarray:
+        """Resolve clipped log baselines at the live data floor, as in AREA_VS."""
+        if self.log and self.nonpositive == "clip":
+            return np.where(values <= 0, self.value(min(self.lo, self.hi)), values)
+        return values
 
     def _symlog(self, v: Any) -> Any:
         value = np.asarray(v)
@@ -4422,7 +4421,7 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
         elif kind in ("area", "error_band"):
             xv = _column(blob, cols[t["x"]])
             yv = _column(blob, cols[t["y"]])
-            bv = _column(blob, cols[t["base"]])
+            bv = trace_sy.area_baseline(_column(blob, cols[t["base"]]))
             smooth = style.get("curve") == "smooth"
             if polar is not None:
                 radial_min, radial_max = sorted((polar.r_lo, polar.r_hi))
@@ -5481,7 +5480,7 @@ def _segment_marks(
     if polar is None:
         px0, py0 = sx(x0), sy(y0)
         px1, py1 = sx(x1), sy(y1)
-        keep = np.ones(n, dtype=bool)
+        keep = np.isfinite(px0) & np.isfinite(px1) & np.isfinite(py0) & np.isfinite(py1)
     else:
         # Clip each independent segment jointly in radial *scale coordinates*.
         # Clamping endpoints independently bends a diagonal error bar along the
@@ -6313,6 +6312,8 @@ def _bar_marks(
         else:
             x0, x1 = float(sx(pos[i] - half)), float(sx(pos[i] + half))
             y0, y1 = float(sy(max(v0[i], v1[i]))), float(sy(min(v0[i], v1[i])))
+        if not all(map(math.isfinite, (x0, x1, y0, y1))):
+            continue
         w, h = abs(x1 - x0), abs(y1 - y0)
         x, y = min(x0, x1), min(y0, y1)
         r_tip, r_base = radii[i]
@@ -6371,6 +6372,8 @@ def _rect_marks(
     for i in range(len(x0v)):
         xa_, xb = float(sx(x0v[i])), float(sx(x1v[i]))
         ya_, yb = float(sy(y0v[i])), float(sy(y1v[i]))
+        if not all(map(math.isfinite, (xa_, xb, ya_, yb))):
+            continue
         x, y = min(xa_, xb), min(ya_, yb)
         w, h = abs(xb - xa_), abs(yb - ya_)
         r_tip, r_base = radii[i]
@@ -7552,7 +7555,7 @@ def _colorbar(
         ) or [lo, hi]
         tick_pairs = [(float(value), None) for value in automatic_positions]
     tick_positions = [value for value, _label in tick_pairs]
-    format_tick = _fmt_log if log_scale else lambda value: f"{value:g}"
+    format_tick = _colorbar_tick_formatter(tick_positions, log_scale and ticks is None)
     tick_nodes = (
         "".join(
             f'<text x="{_num(x + width + 4)}" '
@@ -7667,6 +7670,17 @@ def _colorbar(
         f"{_colorbar_body(options, x, y, width, height, orientation, gradient_id, text_color)}"
         f"{line_nodes}{extend_nodes}{minor_nodes}{tick_nodes}{label_node}"
     )
+
+
+def _colorbar_tick_formatter(ticks: Sequence[float], automatic_log: bool) -> Callable[[float], str]:
+    """Keep compact labels until distinct tick positions collide."""
+    values = set(ticks)
+    if automatic_log and len({_fmt_log(v) for v in values}) == len(values):
+        return _fmt_log
+    precision = 6
+    while precision < 17 and len({f"{v:.{precision}g}" for v in values}) < len(values):
+        precision += 1
+    return lambda value: f"{value:.{precision}g}"
 
 
 def _colorbar_tick_target(length: float) -> int:

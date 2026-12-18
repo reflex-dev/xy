@@ -586,9 +586,15 @@ class PayloadMixin(_Host):
             mask &= xv > 0
         if self._axis_scale(t.y_axis) == "log":
             mask &= yv > 0
-            if base is not None:
-                mask &= np.isfinite(base) & (base > 0)
-        elif base is not None:
+            # Clip-mode scales map finite nonpositive bases below the
+            # visible floor. Keep the raw base so later pans use the same
+            # clipping rule as first paint and M4 refinements.
+            if (
+                base is not None
+                and self.axis_options.get(t.y_axis, {}).get("nonpositive") == "mask"
+            ):
+                mask &= base > 0
+        if base is not None:
             mask &= np.isfinite(base)
         return mask
 

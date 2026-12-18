@@ -397,10 +397,12 @@ member of `TIME_STEPS` — a fixed ladder of 1/2/5/10/20/50/100/200/500 ms, then
 second, minute, hour, day multiples up to 14 days — that is at least the rough
 step, and emits multiples of it from `ceil(lo / step) * step`. This ladder is
 uniform-duration only. Once the rough step exceeds 14 days, `timeTicks` hands
-off to `calendarTicks`, which switches to calendar arithmetic: it picks a month
-stride from `1, 2, 3, 6, 12, 24, 60, 120` months and emits UTC month starts via
-`Date.UTC`, so ticks land on real month and year boundaries rather than drifting
-by a fixed 30-day approximation. `calendarTicks` reports `step` back as
+off to `calendarTicks`. It picks a stride of `1, 2, 3, 6, 12, 24, 60, 120`
+months. A cursor initialized at the Unix epoch uses `setUTCFullYear(year, month, 1)`
+to emit UTC month starts. This preserves years 0 through 99 and carries month
+overflow into the next year. A non-finite timestamp at the JavaScript Date
+limit ends iteration before another tick is emitted.
+`calendarTicks` reports `step` back as
 `stepM * 30 * MS.d`, an approximation used only to choose a label format.
 
 **Bounds.** Every client generator caps output at 200 ticks (`calendarTicks`

@@ -18,10 +18,12 @@ export function linearTicks(lo, hi, target = 6) {
   const b = Math.max(lo, hi);
   if (a === b) return { ticks: [a], step: 1 };
   const step = niceStep((b - a) / target);
+  if (!step || a + step === a) return { ticks: [a, b], step: b - a };
   const first = Math.ceil(a / step) * step;
   const out = [];
   for (let v = first; v <= b + step * 1e-9 && out.length < 200; v += step) {
     out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+    if (v + step === v) break;
   }
   return { ticks: out, step };
 }
@@ -42,7 +44,7 @@ export function logTicks(lo, hi, target = 6) {
     const base = Math.pow(10, e);
     for (const m of mults) {
       const v = m * base;
-      if (v >= a * (1 - 1e-12) && v <= b * (1 + 1e-12)) {
+      if (Number.isFinite(v) && v > 0 && v >= a * (1 - 1e-12) && v <= b * (1 + 1e-12)) {
         out.push(v);
         if (m === 1 && (e - e0) % labelEvery === 0) labels.push(v);
       }
@@ -98,13 +100,15 @@ function calendarTicks(lo, hi, rough) {
     if (s >= monthsRough) { stepM = s; break; }
   }
   const d = new Date(lo);
-  let y = d.getUTCFullYear();
+  const y = d.getUTCFullYear();
   let m = d.getUTCMonth();
   m = Math.ceil(m / stepM) * stepM;
   const out = [];
+  // setUTCFullYear preserves years 0–99 and normalizes month overflow.
+  const cursor = new Date(0);
   for (;;) {
-    const t = Date.UTC(y + Math.floor(m / 12), m % 12, 1);
-    if (t > hi) break;
+    const t = cursor.setUTCFullYear(y, m, 1);
+    if (!Number.isFinite(t) || t > hi) break;
     if (t >= lo) out.push(t);
     m += stepM;
     if (out.length > 1000) break;
@@ -175,12 +179,29 @@ function fmtTime(ms, step) {
   return `${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}.${pad(d.getUTCMilliseconds(), 3)}`;
 }
 
-export function fmtLinear(v, step) {
+export function fmtLinear(v, step, authored = false) {
   const av = Math.abs(v);
-  if (av >= 1e6 || (av !== 0 && av < 1e-4)) return v.toExponential(1).replace("e+", "e");
+  if (av >= 1e6 || (av !== 0 && av < 1e-4)) {
+    let digits = 1;
+    const tolerance = authored ? 0 : Math.abs(step) / 1000;
+    while (digits < 16 && Math.abs(Number(v.toExponential(digits)) - v) > tolerance) digits++;
+    return v.toExponential(digits).replace("e+", "e");
+  }
   let dec = step ? Math.max(0, Math.ceil(-Math.log10(Math.abs(step)))) : 0;
-  while (dec < 8 && Math.abs(Number(step.toFixed(dec)) - step) > Math.abs(step) / 1000) dec++;
-  return v.toFixed(Math.min(dec, 8));
+  while (dec < 21 && Math.abs(Number(step.toFixed(dec)) - step) > Math.abs(step) / 1000) dec++;
+  // Authored positions can have fractional origins even with integral spacing.
+  while (authored && dec < 21 && Number(v.toFixed(dec)) !== v) dec++;
+  return v.toFixed(Math.min(dec, 21));
+}
+
+// Mirror _colorbar_tick_formatter: widen the whole set only on collisions.
+export function colorbarPrecision(ticks: number[]) {
+  const values = [...new Set(ticks)];
+  let precision = 6;
+  while (precision < 17 && new Set(values.map(v => fmtGeneral(v, precision))).size < values.length) {
+    precision++;
+  }
+  return precision;
 }
 
 // Match Python's default ``:g`` formatting used by the SVG/native colorbar
@@ -216,21 +237,36 @@ export function fmtCategory(v, categories) {
 // "$,.0fK" → "$14,741K"); they may not contain `,`, `.`, or `%`, and the
 // bare `.N` core (no `f`/`%`) accepts no affixes so the historical grammar
 // parses identically. Anything else returns null and the caller falls back.
-export function fmtNumberSpec(v, format) {
+function fixedHalfEven(value: number, digits: number) {
+  // toFixed rounds exact halves away from zero. A binary64 value times
+  // 10^digits is exactly halfway iff shifting by 2^digits leaves a half:
+  // multiplying by the remaining odd factor 5^digits preserves that test.
+  const text = value.toFixed(digits);
+  const last = Number(text.at(-1));
+  if (last % 2 === 1 && (Math.abs(value) * 2 ** digits) % 1 === 0.5) {
+    return text.slice(0, -1) + (last - 1);
+  }
+  return text;
+}
+
+export function fmtNumberSpec(v, format, omitZero = false) {
   if (typeof format !== "string" || !Number.isFinite(Number(v))) return null;
   const match = format.match(/^([^,.%]*)(,)?\.([0-9]+)(f?)(%?)([^,.%]*)$/);
   if (!match) return null;
   const [, prefix, group, digitsText, f, pct, suffix] = match;
   if (!f && !pct && (prefix || suffix)) return null;
   const digits = Number(digitsText);
+  if (digits > 100) return null;
   const percent = pct === "%";
   const value = percent ? Number(v) * 100 : Number(v);
+  const rounded = fixedHalfEven(value, digits);
+  if (omitZero && !/[1-9]/.test(rounded)) return null;
   const text = group
-    ? value.toLocaleString(undefined, {
+    ? Number(rounded).toLocaleString(undefined, {
       minimumFractionDigits: digits,
       maximumFractionDigits: digits,
     })
-    : value.toFixed(digits);
+    : rounded;
   return `${prefix}${text}${percent ? "%" : ""}${suffix}`;
 }
 
@@ -327,21 +363,6 @@ export function fmtLog(v) {
   return v.toFixed(Math.min(dec, 8));
 }
 
-// Whether a formatted label has lost the value it was meant to show. Tests the
-// numeric CORE, not the whole label: the grammar allows prefixes and suffixes,
-// so a `"$,.0f"` axis produces `"$0"` for a sub-unit decade. Testing the
-// affixed string gave `Number("$0") === NaN`, so this side shipped the
-// collapsed label while Python's `float("$0")` raised outright — two different
-// wrong answers from the layer that exists to keep them identical.
-// Mirrored by `_collapsed_to_zero` in python/xy/_svg.py.
-function collapsedToZero(formatted) {
-  if (formatted === null) return true;
-  const core = String(formatted).replace(/[^0-9eE+.\-]/g, "");
-  if (!core) return true;
-  const value = Number(core);
-  return Number.isFinite(value) && value === 0;
-}
-
 export function fmtAxis(axis, v, tickStep) {
   // A categorical theta axis still carries theta_unit for its geometric
   // transform. Category labels own the display text, so they must win over
@@ -357,13 +378,10 @@ export function fmtAxis(axis, v, tickStep) {
     return authored || fmtAngle(v, axis.theta_unit, tickStep);
   }
   if (axis && axis.kind === "time") return fmtTimeSpec(v, axis.format) || fmtTime(v, tickStep);
-  const formatted = fmtNumberSpec(v, axis && axis.format);
-  if (axis && axis.scale === "log" && Number(v) > 0 && Number(v) < 1) {
-    // A fixed-decimal spec collapses sub-unit decades; so does the linear
-    // fallback. Either way the magnitude-derived label is the useful one.
-    if (collapsedToZero(formatted)) return fmtLog(v);
-  }
-  return formatted || fmtLinear(v, tickStep);
+  const logSubunit = axis?.scale === "log" && Number(v) > 0 && Number(v) < 1;
+  // Omit a rounded zero before applying any currency or unit affixes.
+  const formatted = fmtNumberSpec(v, axis?.format, logSubunit);
+  return formatted || (logSubunit ? fmtLog(v) : fmtLinear(v, tickStep, Array.isArray(axis?.tick_values)));
 }
 
 export function fmtValue(v, kind?: any) {
