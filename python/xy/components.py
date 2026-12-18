@@ -5878,7 +5878,9 @@ _FACET_CHANNEL_PROPS = (
 
 def _facet_check_mark_channels(mark: Mark, n: int) -> None:
     items = [("x", mark.x), ("y", mark.y), ("key", mark.key)]
-    items.extend((key, mark.props.get(key)) for key in _FACET_CHANNEL_PROPS)
+    plugin = plugins.get_mark_plugin(mark.kind)
+    channels = plugin.columns if plugin is not None else _FACET_CHANNEL_PROPS
+    items.extend((key, mark.props.get(key)) for key in channels)
     for channel, value in items:
         if value is None or isinstance(value, (str, bytes)) or np.isscalar(value):
             continue

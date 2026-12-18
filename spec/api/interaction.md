@@ -391,7 +391,11 @@ synchronizing view ranges in this case. An omitted axis policy still means
 all axes. Empty policies remain invalid outside selection-only linking.
 
 Facets subset row-aligned one-dimensional columns, including Python
-sequences such as `range`, in chart and mark tables. Panel copies retain
+sequences such as `range`, in chart and mark tables. A timezone-aware
+Series in a mapping retains UTC instants and missing dates when subset.
+Faceted plugin marks must bind full-length declared columns by name so
+each panel resolves only its rows. Raw full-length inputs raise the same
+error as on built-in marks. Other plugin options pass through. Panel copies retain
 the mark's key, row metadata and animation overrides. Notebook widgets
 bind the same callbacks as the corresponding single chart. Dictionary
 events include the display label as `event["facet"]`. Selection handlers
