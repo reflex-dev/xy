@@ -328,3 +328,29 @@ def test_object_spectra_reject_complex_sample_before_casting(sample):
         with pytest.raises(NotImplementedError, match="complex spectra"):
             ax.magnitude_spectrum(x)
     assert not ax.lines
+
+
+def test_boundary_norm_clim_keeps_band_boundaries_and_repaints_pixels():
+    mpl = pytest.importorskip("matplotlib")
+    from matplotlib.colors import BoundaryNorm
+
+    values = np.asarray([[0.5, 1.5], [2.5, 2.9]])
+    colors = mpl.colormaps["viridis"].with_extremes(over="red")
+    norm = BoundaryNorm([0, 1, 2, 3], ncolors=colors.N)
+    fig, ax = plt.subplots()
+    image = ax.imshow(values, cmap=colors, norm=norm, interpolation="nearest")
+    fig.colorbar(image)
+    before = _export(fig)
+    plt.sci(image)
+    plt.clim(0, 3)
+    assert _export(fig) == before
+    image.set_clim(vmax=2)
+    assert norm.vmax == 3
+    assert ax._colorbar["boundaries"] == [0, 1, 2, 3]
+    assert ax._colorbar["band_colors"][-1] == [255, 0, 0]
+    updated = _export(fig)
+    assert updated != before
+    image.set_data(values)
+    assert _export(fig) == updated
+    image.set_clim((0, 3))
+    assert _export(fig) == before
