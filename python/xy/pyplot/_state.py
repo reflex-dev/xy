@@ -6,6 +6,7 @@ activates, gcf/gca materialize on demand, close() forgets.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 # Runtime import so `typing.get_type_hints(gca)` resolves; `_axes` never
@@ -17,8 +18,8 @@ from ._rc import rcParams
 if TYPE_CHECKING:
     from ._axes import Axes
 
-_figures: dict[int, Figure] = {}
-_current: Optional[int] = None
+# The last entry is the active figure. Closing it restores the previous one.
+_figures: OrderedDict[int, Figure] = OrderedDict()
 
 
 def figure(
@@ -32,56 +33,45 @@ def figure(
     ``figsize`` is ``(width, height)`` in inches and ``dpi`` the dots
     per inch; on an existing figure they update it in place.
     ``facecolor`` and ``toolbar`` are also accepted. The figure becomes
-    current (the target of `gcf`/`gca`).
+    current (the target of `gcf`/`gca`). Use ``clear=True`` to reset
+    an existing figure in place.
     """
-    global _current
     toolbar = kwargs.pop("toolbar", None)
     layout = kwargs.pop("layout", None)
+    clear = kwargs.pop("clear", False)
+    if layout not in (None, "none", "tight", "constrained", "compressed"):
+        raise ValueError(f"Invalid value for 'layout': {layout!r}")
     if num is None:
         num = max(_figures) + 1 if _figures else 1
     key = num if isinstance(num, int) else hash(num)
-    if key not in _figures:
-        _figures[key] = Figure(
+    fig = _figures.get(key)
+    if fig is None:
+        fig = Figure(
             key,
             figsize=figsize,
             dpi=dpi,
             facecolor=kwargs.get("facecolor", rcParams["figure.facecolor"]),
             toolbar=toolbar,
         )
-        _figures[key]._label = "" if isinstance(num, int) else str(num)
-        _apply_factory_layout(_figures[key], layout)
+        fig._label = "" if isinstance(num, int) else str(num)
     elif figsize is not None or dpi is not None or toolbar is not None:
-        fig = _figures[key]
         fig._figsize = figsize or fig._figsize
         fig._dpi = dpi or fig._dpi
         fig._toolbar = toolbar if toolbar is not None else fig._toolbar
         fig._invalidate()
-    _current = key
-    fig = _figures[key]
-    return fig
-
-
-def _apply_factory_layout(fig: Figure, layout: Any) -> None:
-    """Apply a pyplot factory's deferred layout request to ``fig``.
-
-    ``figure(layout=...)`` runs before callers add axes, while ``subplots`` and
-    ``subplot_mosaic`` receive the same option alongside their axes factory.
-    ``tight_layout`` intentionally remains dirty after later axes/content
-    mutations, so one shared path handles all three entry points.
-    """
-    if layout is None or layout == "none":
-        return
-    if layout in {"tight", "constrained", "compressed"}:
+    if clear:
+        fig.clear()
+    if (key not in _figures or clear) and layout not in (None, "none"):
+        # Deferred until the axes and their content have been added.
         fig.tight_layout()
-        return
-    raise ValueError(f"Invalid value for 'layout': {layout!r}")
+    _figures[key] = fig
+    _figures.move_to_end(key)
+    return fig
 
 
 def gcf() -> Figure:
     """The current figure, creating one if none exists."""
-    if _current is None or _current not in _figures:
-        return figure()
-    return _figures[_current]
+    return next(reversed(_figures.values())) if _figures else figure()
 
 
 def gca() -> Axes:
@@ -91,29 +81,30 @@ def gca() -> Axes:
 
 def sca(ax: Axes) -> None:
     """Make ``ax`` (and its figure) current."""
-    global _current
-    fig = ax.get_figure(root=True) if ax.figure is not None else gcf()
-    _figures.setdefault(fig.number, fig)
-    _current = fig.number
-    fig._current_ax = ax
+    fig = ax.get_figure(root=True)
+    if fig is None or _figures.get(fig.number, fig) is not fig:
+        raise ValueError("Axes is not attached to an active figure")
+    fig.sca(ax)
+    _figures[fig.number] = fig
+    _figures.move_to_end(fig.number)
 
 
 def close(target: Any = None) -> None:
     """Close a figure: the current one, a `Figure`, a num, or ``"all"``."""
-    global _current
     if target == "all":
         _figures.clear()
-        _current = None
         return
     if target is None:
-        key = _current
+        if _figures:
+            _figures.popitem()
+        return
     elif isinstance(target, Figure):
         key = target.number
+        if _figures.get(key) is not target:
+            return
     else:
         key = target if isinstance(target, int) else hash(target)
     _figures.pop(key, None)
-    if _current == key:
-        _current = max(_figures) if _figures else None
 
 
 def fignums() -> list[int]:

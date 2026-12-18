@@ -1,0 +1,1 @@
+Fix pyplot figure reactivation, numbered clears and current image selection. Keep twins and shared axes independent when clearing or removing panels, drop cleared insets, and preserve empty grid cells in exports. Reject malformed scatter offset updates before changing either coordinate.

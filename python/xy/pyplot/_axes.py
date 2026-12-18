@@ -1489,6 +1489,7 @@ class Axes(PlotTypeMixin):
         self.figure = figure
         self._entries: list[dict[str, Any]] = []
         self._owned_artists: list[Any] = []
+        self._current_image: Any = None
         self._containers: list[Any] = []
         self._axis: dict[str, dict[str, Any]] = {"x": {}, "y": {}, "y2": {}}
         self._title: Optional[str] = None
@@ -1628,9 +1629,9 @@ class Axes(PlotTypeMixin):
 
     def remove(self) -> None:
         """Remove this axes from its figure."""
-        if self.figure is None or self not in self.figure._axes:
+        if self.figure is None:
             raise ValueError("Axes is not attached to a figure")
-        self.figure.delaxes(self)
+        self.get_figure(root=True).delaxes(self)
 
     def _load_rc_chrome(self) -> None:
         """Snapshot the rcParams-derived color cycle, theme, and chrome styles.
@@ -1699,24 +1700,22 @@ class Axes(PlotTypeMixin):
         host._invalidate()
 
     def _register_artist(self, artist: Any) -> None:
-        host = self._y2_of or self
-        if artist not in host._owned_artists:
-            host._owned_artists.append(artist)
+        if artist not in self._owned_artists:
+            self._owned_artists.append(artist)
 
     def _unregister_artist(self, artist: Any) -> None:
-        host = self._y2_of or self
-        if artist in host._owned_artists:
-            host._owned_artists.remove(artist)
+        if artist in self._owned_artists:
+            self._owned_artists.remove(artist)
+        if artist is self._current_image:
+            self._current_image = None
 
     def _register_container(self, container: Any) -> None:
-        host = self._y2_of or self
-        if container not in host._containers:
-            host._containers.append(container)
+        if container not in self._containers:
+            self._containers.append(container)
 
     def _unregister_container(self, container: Any) -> None:
-        host = self._y2_of or self
-        if container in host._containers:
-            host._containers.remove(container)
+        if container in self._containers:
+            self._containers.remove(container)
 
     @property
     def lines(self) -> list[Any]:
@@ -1858,6 +1857,17 @@ class Axes(PlotTypeMixin):
         host._invalidate()
         return entry
 
+    def _clear_right_axis(self) -> None:
+        """Remove a twin's part of the shared render stream and axis state."""
+        self._entries[:] = [entry for entry in self._entries if entry.get("y_axis") != "y2"]
+        self._axis["y2"] = {}
+        self._scale_specs["y2"] = {"name": "linear"}
+        self._tickers = {key: value for key, value in self._tickers.items() if key[0] != "y2"}
+        self._explicit_domains.discard("y2")
+        self._tick_expanded_domains.discard("y2")
+        self._auto_scale_axis_ticks.discard("y2")
+        self._invalidate()
+
     def clear(self) -> None:
         """Reset the axes to a pristine state, removing every plotted thing.
 
@@ -1865,19 +1875,31 @@ class Axes(PlotTypeMixin):
         limits, scales, ticks, title, legend, grid, aspect, and the color
         cycle to their rc defaults. ``cla`` is an alias of this method.
         """
-        self._entries.clear()
+        root = self.get_figure(root=True)
+        for child in root.axes:
+            if child._inset_parent is self:
+                root.delaxes(child)
+        if self._inset_layout_base is not None:
+            self._figure_rect = self._inset_layout_base
+            self._inset_layout_base = None
+        # The two Axes own their artists separately, but share a render
+        # stream and x transform on the host. Keep the surviving twin's
+        # transformed coordinates and authored limits paired with its data.
+        if self._y2_of is not None:
+            self._y2_of._clear_right_axis()
+        keep = {"x", "y2"} if self._twin is not None else set()
+        self._entries[:] = [e for e in self._entries if e.get("y_axis") in keep]
+        self._current_image = None
         self._owned_artists.clear()
         self._containers.clear()
-        self._axis = {"x": {}, "y": {}, "y2": {}}
         self._secondary_axes.clear()
-        self._scale_specs = {
-            "x": {"name": "linear"},
-            "y": {"name": "linear"},
-            "y2": {"name": "linear"},
-        }
-        self._auto_scale_axis_ticks = set()
-        self._tick_expanded_domains = set()
-        self._tickers = {}
+        for key in ("x", "y", "y2"):
+            if key not in keep:
+                self._axis[key] = {}
+                self._scale_specs[key] = {"name": "linear"}
+        self._auto_scale_axis_ticks.intersection_update(keep)
+        self._tick_expanded_domains.intersection_update(keep)
+        self._tickers = {key: value for key, value in self._tickers.items() if key[0] in keep}
         self._tick_rotation_modes = {"x": None, "y": None}
         self._tick_sides = {
             "x": {"bottom": True, "top": False},
@@ -1920,7 +1942,7 @@ class Axes(PlotTypeMixin):
         }
         self._margin_overrides = set()
         self._tight = None
-        self._explicit_domains = set()
+        self._explicit_domains.intersection_update(keep)
         self._grid = bool(rcParams["axes.grid"])
         self._grid_axes = {"x": self._grid, "y": self._grid}
         self._minor_grid_axes = {"x": False, "y": False}
@@ -1935,7 +1957,6 @@ class Axes(PlotTypeMixin):
         if self._projection == "polar":
             self._set_projection("polar")
         self._chart = None
-        self._twin = None
         self.xaxis = _AxisProxy(self, "x")
         self.yaxis = _AxisProxy(self, "y")
         self.spines = _SpineProxy(self)
@@ -5427,8 +5448,7 @@ class Axes(PlotTypeMixin):
 
     def get_lines(self) -> list[Line2D]:
         """The `Line2D` artists on this axes, in creation order."""
-        host = self._y2_of or self
-        return [artist for artist in host._owned_artists if isinstance(artist, Line2D)]
+        return self.lines
 
     def get_shared_x_axes(self) -> _SharedAxesGroup:
         """matplotlib's shared-x Grouper view over the figure's axes."""
@@ -5493,17 +5513,19 @@ class Axes(PlotTypeMixin):
         host = self._y2_of or self
         errorbar_containers = {
             id(container._artist._entry): container
-            for container in host._containers
+            for container in self._containers
             if isinstance(container, ErrorbarContainer)
         }
         bar_containers = {
             id(container._entry): container
-            for container in host._containers
+            for container in self._containers
             if isinstance(container, BarContainer) and container._entry.get("kind") == "bar"
         }
         handles: list[Any] = []
         labels: list[str] = []
         for entry in host._entries:
+            if (entry.get("y_axis") == "y2") != (self._y2_of is not None):
+                continue
             patch_labels = entry.get("patch_labels")
             if patch_labels is not None:
                 container = bar_containers.get(id(entry))
@@ -5523,7 +5545,7 @@ class Axes(PlotTypeMixin):
             if label and not str(label).startswith("_"):
                 handles.append(Artist(self, entry))
                 labels.append(str(label))
-        for container in host._containers:
+        for container in self._containers:
             if not isinstance(container, (BarContainer, ErrorbarContainer)):
                 continue
             if isinstance(container, BarContainer) and container._entry.get("kind") != "bar":
@@ -6440,9 +6462,6 @@ class Axes(PlotTypeMixin):
         kwargs = {} if kwargs is None else dict(kwargs)
         if scale not in ("linear", "log", "symlog", "logit", "asinh", "function"):
             raise ValueError(f"unknown {axis} scale {scale!r}")
-        host = self._y2_of or self
-        key = "y2" if axis == "y" and self._y2_of is not None else axis
-        old = host._scale_specs[key]
         if scale == "linear" and kwargs:
             check_unsupported(kwargs, f"set_{axis}scale('linear')")
         base = 10.0
@@ -6533,6 +6552,14 @@ class Axes(PlotTypeMixin):
             new["subs"] = tuple(float(value) for value in new["subs"])
         if scale == "asinh" and new["linear_width"] <= 0:
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
+        self._apply_scale(axis, new)
+
+    def _apply_scale(self, axis: str, new: dict[str, Any]) -> None:
+        """Re-express this panel's data and ticks with an already validated scale."""
+        scale = new["name"]
+        host = self._y2_of or self
+        key = "y2" if axis == "y" and self._y2_of is not None else axis
+        old = host._scale_specs[key]
         for entry in host._entries:
             if axis == "y" and entry.get("y_axis", "y") != key:
                 continue
@@ -6575,7 +6602,7 @@ class Axes(PlotTypeMixin):
         axis_props = self._axis_props(axis)
         axis_props["type_"] = "log" if scale == "log" else None
         if scale == "log":
-            axis_props["nonpositive"] = nonpositive
+            axis_props["nonpositive"] = new["nonpositive"]
         else:
             axis_props.pop("nonpositive", None)
         self._invalidate()
@@ -8893,7 +8920,7 @@ class Axes(PlotTypeMixin):
             children.append(secondary._component(index))
         if self._twin is not None:
             y2_props = {k: v for k, v in self._axis["y2"].items() if v is not None}
-            if "y" not in self._twin._explicit_domains and "y2" not in self._tick_expanded_domains:
+            if "y2" not in self._explicit_domains and "y2" not in self._tick_expanded_domains:
                 if self._twin._axis_is_dataless("y"):
                     y2_props["domain"] = (
                         self._twin._auto_domain("y")

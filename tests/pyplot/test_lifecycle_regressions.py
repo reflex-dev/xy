@@ -1,0 +1,212 @@
+"""Public pyplot operations must preserve unrelated figures, panels and artists."""
+
+from __future__ import annotations
+
+from io import BytesIO
+
+import numpy as np
+import pytest
+
+import xy.pyplot as plt
+
+
+def _export(fig, fmt="svg") -> bytes:
+    target = BytesIO()
+    fig.savefig(target, format=fmt)
+    return target.getvalue()
+
+
+def test_close_respects_figure_identity_and_activation_order():
+    old = plt.figure(7)
+    plt.close(old)
+    current = plt.figure(7)
+    plt.close(old)
+    assert plt.get_fignums() == [7]
+    assert plt.gcf() is current
+
+    first, ax = plt.subplots(num=1)
+    second = plt.figure(2)
+    plt.figure(3)
+    plt.sca(ax)
+    plt.figure(2)
+    plt.close(second)
+    plt.plot([11, 12])
+    assert plt.gcf() is first
+    assert len(ax.lines) == 1
+    plt.close()
+    assert plt.gcf().number == 3
+
+
+@pytest.mark.parametrize("factory", [plt.figure, plt.subplots])
+def test_invalid_layout_does_not_register_or_clear_a_figure(factory):
+    fig = plt.figure(1)
+    fig.gca().plot([1, 2])
+    for num in (7, 7, 1):
+        with pytest.raises(ValueError, match="layout"):
+            factory(num=num, layout="typo", clear=True)
+        assert plt.get_fignums() == [1]
+        assert plt.gcf() is fig
+        assert len(fig.gca().lines) == 1
+    with pytest.raises(ValueError, match="layout"):
+        plt.subplot_mosaic([["A"]], layout="typo")
+    assert plt.get_fignums() == [1]
+
+
+def test_numbered_subplots_can_clear_in_place():
+    fig = plt.figure(7)
+    old = fig.gca()
+    old.plot([1, 2])
+    twin = old.twinx()
+    current, axes = plt.subplots(1, 2, num=7, clear=True)
+    assert current is fig
+    assert fig.axes == list(axes)
+    assert not any(ax.lines for ax in axes)
+    assert old.figure is twin.figure is None
+    with pytest.raises(ValueError):
+        plt.sca(old)
+
+
+def test_current_image_tracks_selection_removal_and_clear():
+    _, (left, right) = plt.subplots(1, 2)
+    plt.sca(left)
+    first = plt.imshow([[0, 1], [2, 3]])
+    plt.sca(right)
+    second = plt.imshow([[10, 11], [12, 13]])
+    plt.sca(left)
+    assert plt.gci() is first
+    plt.clim(0, 2)
+    assert first.norm(1) == pytest.approx(0.5)
+    assert second.norm(11) == pytest.approx(1 / 3)
+    with pytest.raises(ValueError, match="current Axes"):
+        plt.sci(second)
+    plt.cla()
+    assert plt.gci() is second
+    second.remove()
+    assert plt.gci() is None
+    plt.imshow([[1, 2], [3, 4]])
+    left.remove()
+    assert plt.gci() is None
+
+
+def test_twin_artists_clear_and_remove_independently():
+    fig, ax = plt.subplots()
+    (primary,) = ax.plot([0, 1], [1, 2], color="#1369ab", label="primary")
+    twin = ax.twinx()
+    (secondary,) = twin.plot([0, 1], [101, 102], color="#ec12ab", label="secondary")
+    assert ax.lines == ax.get_lines() == [primary]
+    assert twin.lines == twin.get_lines() == [secondary]
+    assert ax.get_legend_handles_labels()[1] == ["primary"]
+    assert twin.get_legend_handles_labels()[1] == ["secondary"]
+    assert b"ec12ab" in _export(fig)
+    twin.set_ylim(50, 150)
+    twin.clear()
+    output = _export(fig)
+    assert b"1369ab" in output and b"ec12ab" not in output
+    assert not twin.lines and ax.lines == [primary]
+    assert twin.get_ylim() == pytest.approx((0, 1))
+
+    plt.sca(twin)
+    plt.plot([0, 1], [15, 10], color="#ec12ab")
+    twin.set_ylim(8, 16)
+    ax.clear()
+    output = _export(fig)
+    assert b"1369ab" not in output and b"ec12ab" in output
+    assert twin.get_ylim() == (8, 16)
+    twin.remove()
+    assert plt.gca() is ax
+    assert twin.figure is None
+    assert b"ec12ab" not in _export(fig)
+    assert ax.twinx() is not twin
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_shared_limits_and_ticks_survive_removing_source_or_follower(axis, index):
+    shape = (1, 3) if axis == "x" else (3, 1)
+    fig, panels = plt.subplots(*shape, **{f"share{axis}": True})
+    removed = panels[index]
+    first, last = (ax for ax in panels if ax is not removed)
+    setlim = f"set_{axis}lim"
+    getlim = f"get_{axis}lim"
+    getattr(removed, setlim)(3, 0)
+    getattr(removed, f"set_{axis}ticks")([1, 2], ["One", "Two"])
+    removed.remove()
+    getattr(removed, setlim)(90, 110)
+    assert getattr(first, getlim)() == (3, 0)
+    group = getattr(first, f"get_shared_{axis}_axes")()
+    assert group.joined(first, last)
+    assert not group.joined(removed, first)
+    assert b"One" in _export(fig)
+    getattr(last, setlim)(4, 5)
+    assert getattr(first, getlim)() == (4, 5)
+    assert getattr(removed, getlim)() == (90, 110)
+
+
+@pytest.mark.parametrize("scale", ["symlog", "asinh", "logit"])
+def test_replacement_shared_source_keeps_the_scale_of_its_limits(scale):
+    _, (removed, live) = plt.subplots(1, 2, sharex=True)
+    removed.set_xscale(scale)
+    removed.set_xlim(0.1, 0.9)
+    removed.remove()
+    assert live.get_xlim() == pytest.approx((0.1, 0.9))
+
+
+def test_removed_explicitly_shared_axes_cannot_mutate_the_live_axis():
+    fig = plt.figure()
+    ax = fig.add_subplot(121)
+    other = fig.add_subplot(122, sharex=ax)
+    ax.set_xlim(1, 3)
+    other.remove()
+    other.set_xlim(5, 6)
+    assert ax.get_xlim() == (1, 3)
+    assert not ax.get_shared_x_axes().joined(ax, other)
+
+
+def test_clear_discards_nested_insets_and_keeps_other_panels():
+    fig, (parent, sibling) = plt.subplots(1, 2)
+    inset = parent.inset_axes([0.1, 0.1, 0.6, 0.6])
+    child = inset.inset_axes([0.1, 0.1, 0.6, 0.6])
+    child.plot([1, 2], color="#fe1234")
+    sibling.plot([2, 1], color="#1369ab")
+    assert b"fe1234" in _export(fig)
+    parent.clear()
+    assert inset.figure is child.figure is None
+    assert fig.axes == [parent, sibling]
+    output = _export(fig)
+    assert b"fe1234" not in output and b"1369ab" in output
+
+
+@pytest.mark.parametrize("shape", [(1, 2), (2, 1)])
+@pytest.mark.parametrize("removed", [0, 1])
+def test_export_retains_the_surviving_grid_cell(shape, removed):
+    fig, panels = plt.subplots(*shape)
+    live = panels[1 - removed]
+    live.plot([0, 1], [1, 2], color="#fe1234")
+    bounds = live.get_position().bounds
+    panels[removed].remove()
+    assert b"fe1234" in _export(fig)
+    assert _export(fig, "png").startswith(b"\x89PNG")
+    assert _export(fig, "html")
+    assert fig._measure_layout().rects == [bounds]
+
+
+def test_shared_columns_do_not_shift_when_a_panel_is_removed():
+    fig, axes = plt.subplots(2, 2, sharex="col")
+    axes[0, 0].set_xlim(0, 3)
+    axes[0, 1].set_xlim(10, 13)
+    axes[0, 0].remove()
+    assert [chart.figure().x_range() for chart in fig._charts()] == [(10, 13), (0, 3), (10, 13)]
+
+
+@pytest.mark.parametrize("bad", [[[9], [8]], [1], 5, [[[1, 2]]], [[1, 2, 3]]])
+def test_scatter_offsets_are_atomic_and_copied(bad):
+    _, ax = plt.subplots()
+    points = ax.scatter([1, 2], [3, 4])
+    original = points.get_offsets().copy()
+    with pytest.raises(ValueError, match="shape"):
+        points.set_offsets(bad)
+    np.testing.assert_array_equal(points.get_offsets(), original)
+    pair = np.array([5.0, 6.0])
+    points.set_offsets(pair)
+    pair[:] = 0
+    np.testing.assert_array_equal(points.get_offsets(), [[5, 6]])

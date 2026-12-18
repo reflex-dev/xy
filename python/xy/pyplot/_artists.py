@@ -450,8 +450,11 @@ class PathCollection(Artist):
         import numpy as np
 
         arr = np.asarray(xy, dtype=np.float64)
-        self._entry["x"] = arr[:, 0]
-        self._entry["y"] = arr[:, 1]
+        if arr.shape == (2,):
+            arr = arr[None, :]
+        if arr.ndim != 2 or arr.shape[1] != 2:
+            raise ValueError("offsets must have shape (N, 2) or (2,)")
+        self._entry["x"], self._entry["y"] = arr.T.copy()
         self._touch()
 
     def _count(self) -> int:

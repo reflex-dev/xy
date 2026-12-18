@@ -67,7 +67,6 @@ from ._mplfig import Figure, GridSpec, SubFigure
 from ._rc import _PropCycle, rc, rc_context, rcdefaults
 from ._rc import rcParams as _native_rc_params
 from ._state import (
-    _apply_factory_layout,
     all_figures,
     close,
     figlabels,
@@ -382,12 +381,8 @@ def subplots(
     gridspec_kw = kwargs.pop("gridspec_kw", None) or {}
     subplot_kw = kwargs.pop("subplot_kw", None) or {}
     toolbar = kwargs.pop("toolbar", None)
-    layout = kwargs.pop("layout", None)
     # Remaining kwargs are matplotlib's **fig_kw, forwarded to figure().
     fig = _native_figure(figsize=figsize, dpi=dpi, toolbar=toolbar, **kwargs)
-    if fig._axes and any(ax._entries for ax in fig._axes):
-        # fresh figure, mpl semantics
-        fig = _native_figure(None, figsize=figsize, dpi=dpi, toolbar=toolbar, **kwargs)
     axes = fig.subplots(
         nrows,
         ncols,
@@ -399,7 +394,6 @@ def subplots(
         gridspec_kw=gridspec_kw,
         subplot_kw=subplot_kw,
     )
-    _apply_factory_layout(fig, layout)
     return fig, axes
 
 
@@ -429,9 +423,8 @@ def subplot_mosaic(
     figsize = kwargs.pop("figsize", None)
     dpi = kwargs.pop("dpi", None)
     layout = kwargs.pop("layout", None)
-    fig = _native_figure(None, figsize=figsize, dpi=dpi)
+    fig = _native_figure(None, figsize=figsize, dpi=dpi, layout=layout)
     axes = fig.subplot_mosaic(mosaic, **kwargs)
-    _apply_factory_layout(fig, layout)
     return fig, cast(dict[Any, AxesResult], axes)
 
 
@@ -784,7 +777,7 @@ def _record_mappable(result: Any) -> Any:
     image (pyplot's sci() bookkeeping) so colorbar()/clim() find it."""
     candidate = result[-1] if isinstance(result, tuple) else result
     if hasattr(candidate, "_entry"):
-        _native_gcf()._gci = candidate
+        _native_gca()._current_image = candidate
     return result
 
 
@@ -2864,7 +2857,10 @@ def gci() -> Any:
 
 def sci(mappable: Any) -> None:
     """Make ``mappable`` the figure's current image (target of `colorbar`)."""
-    _native_gcf()._gci = mappable
+    ax = _native_gca()
+    if mappable not in ax._owned_artists:
+        raise ValueError("The mappable must belong to the current Axes")
+    ax._current_image = mappable
 
 
 def clim(vmin: float | None = None, vmax: float | None = None) -> None:
