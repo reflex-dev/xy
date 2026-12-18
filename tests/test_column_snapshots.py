@@ -430,3 +430,38 @@ def test_color_and_size_are_captured_once_even_for_a_pinned_domain(monkeypatch):
     assert trace.size_ch.domain == (4, 6)
     np.testing.assert_equal(trace.color_ch.values, [2, 3, np.nan])
     np.testing.assert_equal(trace.size_ch.values, [4, 5, 6])
+
+
+@pytest.mark.parametrize("unit", ["D", "ms", "ns"])
+def test_masked_timestamp_matches_typed_nat(unit):
+    dates = np.array(["2026-01-01", "2026-01-02", "2026-01-03"], dtype=f"datetime64[{unit}]")
+    masked = np.ma.array(dates, mask=[False, True, False])
+    chart = scatter(masked)
+    expected = scatter(masked.filled(np.datetime64("NaT", unit)))
+    assert chart.figure().build_payload()[0]["traces"][0]["n_marks"] == 2
+    np.testing.assert_equal(chart.figure().traces[0].x.values, expected.figure().traces[0].x.values)
+    assert not np.isnat(dates).any()
+
+
+def test_copy_of_memmap_is_a_writable_ram_input(tmp_path):
+    path = tmp_path / "values.npy"
+    np.save(path, np.arange(3.0))
+    data = np.load(path, mmap_mode="r").copy()
+    chart = xy.chart(xy.scatter(data, [1, 2, 3], color=data, size=data))
+    fig = chart.figure()
+    data[1] = 100.0
+    row = chart.pick(0, 1)
+    assert (row["x"], row["color_value"], row["size_value"]) == (1, 1, 1)
+    assert fig.traces[0].x.max == 2
+    assert chart.memory_report()["canonical_mapped_bytes"] == 0
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64])
+def test_masked_channels_match_missing_values(dtype):
+    values = np.ma.array([1, 900, 3], mask=[False, True, False], dtype=dtype)
+    chart = xy.chart(xy.scatter([1, 2, 3], [1, 2, 3], color=values, size=values))
+    trace = chart.figure().build_payload()[0]["traces"][0]
+    row = chart.pick(0, 1)
+    assert trace["color"]["domain"] == trace["size"]["domain"] == [1, 3]
+    assert row["color_value"] is row["size_value"] is None
+    assert values.data[1] == 900
