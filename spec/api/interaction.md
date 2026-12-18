@@ -33,11 +33,21 @@ and are absent otherwise; the client fills their defaults (all declared axes,
 `"auto"`, `(1.0, None)`). Python validates them at chart construction, so a
 malformed policy fails before it reaches the wire (§2.1).
 
-`Chart` writes the interaction dict in three passes: chart-level keyword
-arguments, then any `xy.interaction_config(...)` children in order, then a
-final pass derived from the attached handlers (`components.py:2736-2740`).
-That last pass is not a defaulting step — it overwrites. Passing `on_hover=`
-together with `hover=False` yields `hover=True`.
+`xy.chart`, the family-specific chart factories and `xy.facet_chart` accept
+every `xy.interaction_config` field directly, including `history` and
+`link_axes`. Their signatures expose the supported keywords for inspection,
+with typed keyword dictionaries for static checkers. Sankey and funnel
+factories also expose their forwarded mark options. The generated argument
+descriptions follow the same signatures. Factory-specific descriptions
+override shared chart and mark documentation, including the grid dimensions
+and event labels on facet charts.
+
+`Chart` starts with the chart keywords, overlays non-`None` fields from
+`xy.interaction_config(...)` children in order, and validates the resulting
+policy. Attached handlers enable the events they require. For example,
+`on_hover=` together with `hover=False` yields `hover=True`. A callback
+must be callable and, where Python can inspect its signature, accept one
+positional event argument. Factories check this without calling the handler.
 
 ## 2. `xy.interaction_config(...)`
 
@@ -366,9 +376,7 @@ gestures keep working without it.
 
 ## 6. Facet-level linking
 
-`facet_chart(..., link=…, link_select=…)` (`python/xy/components.py:4480`; normalization in `FacetChart.__init__`,
-`components.py:3514`).
-`link` accepts `True` (normalized to `"both"`), `False`/`None`, `"x"`, `"y"`,
+In `facet_chart(..., link=…, link_select=…)`, `link` accepts `True` (normalized to `"both"`), `False`/`None`, `"x"`, `"y"`,
 or `"both"`; anything else raises. `link_select` is a strict bool.
 
 `link` expands to `linked_dims`, and each linked dimension is forced into the
@@ -378,8 +386,23 @@ incomparable views. When `linked_dims` is non-empty *or* `link_select` is
 set, every panel figure receives a common `link_group`: an existing panel
 group id if one is present, otherwise `xy-facet-<8 hex>`. `link_axes` is set
 to exactly `linked_dims`, so `link_select=True` with `link=None` produces an
-empty `link_axes` — panels share selections and nothing else. `link_select`
-is written straight into each panel's interaction dict.
+empty `link_axes`. The browser sends and receives selections without
+synchronizing view ranges in this case. An omitted axis policy still means
+all axes. Empty policies remain invalid outside selection-only linking.
+
+Facets subset row-aligned one-dimensional columns, including Python
+sequences such as `range`, in chart and mark tables. A timezone-aware
+Series in a mapping retains UTC instants and missing dates when subset.
+Only axis values convert to milliseconds. Timestamp keys and event fields
+keep their original precision and timezone offset.
+Faceted plugin marks must bind full-length declared columns by name so
+each panel resolves only its rows. Raw full-length inputs raise the same
+error as on built-in marks. Other plugin options pass through. Panel copies retain
+the mark's key, row metadata and animation overrides. Notebook widgets
+bind the same callbacks as the corresponding single chart. Dictionary
+events include the display label as `event["facet"]`. Selection handlers
+receive `Selection.facet` (the same label, or `None` on ordinary charts).
+Indices stay local to each panel. Use a key column for cross-panel identity.
 
 ## 7. Tooltip anchoring
 
