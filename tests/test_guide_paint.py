@@ -1,5 +1,7 @@
 """Compare actual encoded paints and color guide geometry."""
 
+from __future__ import annotations
+
 import base64
 import xml.etree.ElementTree as ET
 from io import BytesIO
