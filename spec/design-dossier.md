@@ -1161,10 +1161,11 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   Heatmap cell boundaries lie halfway between adjacent centers. Uniform
   grids keep their compact ranges. For an irregular dimension, the payload
   includes `x_centers` or `y_centers`. SVG and PNG locate each display
-  pixel in data coordinates, WebGL looks up the midpoint edges, and
+  pixel in data coordinates, WebGL looks up midpoint edges on texture unit 2, and
   hover and CSV return the supplied centers.
   RGB(A) inputs are read without modification. Integer images use byte
-  channels, including alpha. Float inputs use unit channels, with legacy
+  channels clipped to 0–255 before normalization, including alpha.
+  Float inputs use unit channels, with legacy
   byte-range RGB and alpha detected independently when they exceed one.
 
 ## 29. Transport Matrix — copies, format, and fallback per environment

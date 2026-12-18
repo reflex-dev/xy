@@ -1,1 +1,1 @@
-Place irregular heatmap cells at their supplied centers, preserve caller RGB(A) data and byte alpha, and honor reversed heatmap and density axes in exports.
+Place irregular heatmap cells at their supplied centers, preserve caller RGB(A) data and byte alpha, clip out-of-range integer colors once, reset shared GPU bindings, and honor reversed heatmap and density axes in exports.

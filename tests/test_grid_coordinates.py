@@ -144,3 +144,15 @@ def test_imshow_default_origin_keeps_first_row_at_top():
         np.testing.assert_array_equal(image[-1, 0], RGB[1, 0])
     finally:
         plt.close(fig)
+
+
+def test_integer_imshow_clips_channels_before_normalizing_once():
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.imshow(np.array([[[300, 128, 0], [-20, 128, 255]]]), interpolation="nearest")
+        image = _pixels(ax._build_chart(416, 248), "svg")
+        np.testing.assert_array_equal(image[0], [[255, 128, 0], [0, 128, 255]])
+    finally:
+        plt.close(fig)

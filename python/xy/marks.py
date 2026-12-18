@@ -3766,13 +3766,13 @@ def heatmap(
         rows, cols = zv.shape
     xpos = self._heatmap_axis_positions(x, cols, "x")
     ypos = self._heatmap_axis_positions(y, rows, "y")
-    x_edges = self._cell_edges(xpos, "heatmap x")
-    y_edges = self._cell_edges(ypos, "heatmap y")
+    x_edges, irregular_x = self._cell_bounds(xpos, "heatmap x")
+    y_edges, irregular_y = self._cell_bounds(ypos, "heatmap y")
     grid_centers = {}
-    for axis, centers in (("x", xpos), ("y", ypos)):
-        gaps = np.diff(centers)
-        if len(gaps) > 1 and not np.allclose(gaps, gaps[0], rtol=1e-10, atol=0.0):
-            grid_centers[f"{axis}_centers"] = centers.tolist()
+    if irregular_x:
+        grid_centers["x_centers"] = xpos.tolist()
+    if irregular_y:
+        grid_centers["y_centers"] = ypos.tolist()
     z_flat = zv.reshape(-1)
     if not truecolor:
         colormap = channels.resolve_colormap(colormap)
@@ -3801,8 +3801,8 @@ def heatmap(
             Trace(
                 id=len(self.traces),
                 kind="heatmap",
-                x=self.store.ingest(np.array([x_edges[0], x_edges[-1]], dtype=np.float64)),
-                y=self.store.ingest(np.array([y_edges[0], y_edges[-1]], dtype=np.float64)),
+                x=self.store.ingest(x_edges),
+                y=self.store.ingest(y_edges),
                 grid=grid,
                 rgba_grid=(
                     (

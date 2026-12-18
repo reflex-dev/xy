@@ -484,12 +484,12 @@ def _heatmap_span(entry: dict[str, Any], axis: str) -> Optional[np.ndarray]:
     if positions.size != count or not np.all(np.isfinite(positions)):
         return None
     try:
-        edges = Figure._cell_edges(positions, f"heatmap {axis}")
+        edges, _ = Figure._cell_bounds(positions, f"heatmap {axis}")
     except ValueError:
         # A build with these centers will raise for the same reason; leave the
         # decision to the core instead of guessing a span here.
         return None
-    return np.asarray([edges[0], edges[-1]], dtype=np.float64)
+    return edges
 
 
 def _box_spans(entry: dict[str, Any], axis: str) -> Iterator[np.ndarray]:
@@ -3422,7 +3422,7 @@ class Axes(PlotTypeMixin):
         if truecolor and np.issubdtype(source_grid.dtype, np.integer):
             # Convert before interpolation while integer byte alpha is still
             # distinguishable from fractional opacity, including 0 and 1.
-            grid = grid / 255.0
+            grid = np.clip(grid, 0.0, 255.0) / 255.0
         source_rows, source_cols = grid.shape[:2]
         effective_interpolation = (
             rcParams["image.interpolation"] if interpolation is None else interpolation
