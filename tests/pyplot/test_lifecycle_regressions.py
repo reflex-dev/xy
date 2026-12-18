@@ -322,3 +322,20 @@ def test_removing_a_marked_line_removes_its_marker_overlay(side):
     assert b"#dd3851" in _export(fig)
     line.remove()
     assert b"#dd3851" not in _export(fig)
+
+
+def test_triplot_marker_edits_and_removal_follow_the_line():
+    fig, ax = plt.subplots()
+    (line,) = ax.triplot(
+        [0, 1, 2], [0, 2, 0], "o-", triangles=[[0, 1, 2]], color="#126aa2", label="Edges"
+    )
+    initial = _export(fig)
+    line.set_markerfacecolor("#da3261")
+    line.set_markeredgecolor("#342052")
+    edited = _export(fig)
+    assert b"#da3261" in edited and b"#342052" in edited and edited != initial
+    line.set_markersize(14)
+    assert _export(fig) != edited
+    assert ax.get_legend_handles_labels()[1] == ["Edges"]
+    line.remove()
+    assert b"#da3261" not in _export(fig)

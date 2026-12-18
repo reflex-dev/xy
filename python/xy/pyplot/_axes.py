@@ -42,6 +42,7 @@ from ._artists import (
     PathCollection,
     PolyCollection,
     Text,
+    _attach_line_marker,
     _PatchFacade,
     unit_converted_values,
 )
@@ -2253,10 +2254,7 @@ class Axes(PlotTypeMixin):
                         },
                     },
                 )
-                # The overlay marks the same Line2D; it must not claim its own
-                # legend slot when labels are assigned positionally.
-                overlay["_legend_skip"] = True
-                entry[_LINE_MARKER] = overlay
+                _attach_line_marker(entry, overlay)
         handle = Line2D(self, entry)
         if transform is not None:
             handle._transform = transform

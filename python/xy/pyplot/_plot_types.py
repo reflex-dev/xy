@@ -35,6 +35,7 @@ from ._artists import (
     Table,
     Text,
     Wedge,
+    _attach_line_marker,
     _contour_legend_colors,
 )
 from ._colors import (
@@ -6048,7 +6049,7 @@ class PlotTypeMixin:
             },
         )
         if marker is not None:
-            self._add(
+            overlay = self._add(
                 "scatter",
                 {
                     "x": x,
@@ -6061,6 +6062,7 @@ class PlotTypeMixin:
                     },
                 },
             )
+            _attach_line_marker(entry, overlay)
         return [Line2D(self, entry)]
 
     def _tricontour(

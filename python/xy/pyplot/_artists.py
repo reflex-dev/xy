@@ -22,6 +22,12 @@ from ._transforms import Bbox, IdentityTransform
 _LINE_MARKER = "_line_marker"
 
 
+def _attach_line_marker(entry: dict[str, Any], overlay: dict[str, Any]) -> None:
+    """A Line2D and its scatter overlay share one handle and one legend slot."""
+    overlay["_legend_skip"] = True
+    entry[_LINE_MARKER] = overlay
+
+
 class _PatchFacade:
     """Stable facecolor facade for the figure and axes background patches."""
 
