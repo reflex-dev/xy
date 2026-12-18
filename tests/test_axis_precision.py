@@ -214,3 +214,18 @@ def test_browser_log_area_tracks_the_sloping_top_edge(tmp_path):
     left, right = result["heights"]
     assert 0.3 < left < 0.6
     assert right > left + 0.2
+
+
+def test_polar_multiple_locator_keeps_angular_labels():
+    from xy import pyplot as plt
+
+    fig, ax = plt.subplots(subplot_kw={"projection": "polar"})
+    try:
+        ax.plot(np.linspace(0, 2 * np.pi, 11), np.ones(11))
+        ax.xaxis.set_major_locator(plt.MultipleLocator(np.pi / 2))
+        svg = ET.fromstring(ax._build_chart(420, 320).to_svg())
+        labels = [node.text for node in svg.findall(".//{*}text")]
+        assert {"0", "π/2", "π", "3π/2"} <= set(labels)
+        assert "2π" not in labels
+    finally:
+        plt.close(fig)

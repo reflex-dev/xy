@@ -7502,6 +7502,19 @@ class Axes(PlotTypeMixin):
                 pad = (hi - lo) * 1e-9
                 ticks = ticks[(ticks >= lo - pad) & (ticks <= hi + pad)]
             auto_log = is_log
+        angular = self._projection == "polar" and key == "x"
+        if (
+            angular
+            and isinstance(locator, MultipleLocator)
+            and formatter is None
+            and authored_labels is None
+            and len(ticks) > 1
+        ):
+            unit = self._polar_options.get("theta_unit", "radians")
+            turn = math.tau if unit == "radians" else 360.0
+            if math.isclose(ticks[-1] - ticks[0], turn):
+                # The two ends of a generated full turn share one spoke.
+                ticks = ticks[:-1]
         props["tick_values"] = list(map(float, _scale_values(ticks, spec)))
         if formatter is not None:
             props["tick_labels"] = _formatter_tick_labels(
@@ -7521,6 +7534,7 @@ class Axes(PlotTypeMixin):
         elif (
             isinstance(locator, MultipleLocator)
             and not locator._offset
+            and not angular
             and not props.get("format")
             and not self._axis_holds_datetimes("y" if key == "y2" else key)
         ):
