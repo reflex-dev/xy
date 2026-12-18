@@ -1782,9 +1782,11 @@ carry `framealpha`, and `frameon=False` drops the box entirely.
 ### Native mark geometry
 
 In static output, open plus, cross, horizontal and vertical symbols use a
-centered stroke and no fill. Their default stroke is one pixel. An authored
+centered stroke with square caps and no fill. Their default stroke is one pixel. An authored
 transparent stroke preserves zero alpha even when the marker has an opaque
 fill. For cartesian bars the projected value and baseline coordinates determine
 which end receives each corner radius, including reversed axes. Smooth
 cartesian curves on log and symlog axes fit their tangents after the axis
-transformation. Polar paths retain straight chords between projected samples.
+transformation. Smooth area fills fit both edges in increasing x order and
+traverse the baseline backwards so coincident edges enclose no area.
+Polar paths retain straight chords between projected samples.

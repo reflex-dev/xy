@@ -1845,7 +1845,7 @@ def _area_fill_path(
     visible. Under polar each visible run closes separately."""
     if polar is None:
         top = _curve_path(xv, yv, sx, sy, smooth, None)
-        base = _curve_path(xv[::-1], bv[::-1], sx, sy, smooth, None)
+        base = _curve_path(xv, bv, sx, sy, smooth, reverse=True)
         return f"{top} L {base[2:]} Z" if top and base else ""
     parts = []
     for run in _polar_visible_runs(xv, yv, polar):
@@ -1870,6 +1870,8 @@ def _curve_path(
     sy: _Scale,
     smooth: bool,
     polar: "Optional[_PolarProjection]" = None,
+    *,
+    reverse: bool = False,
 ) -> str:
     """Pixel-space path for a polyline; smooth -> exact cubic Béziers of the
     monotone-cubic Hermite (affine axes), else polyline. The Bézier control
@@ -1900,15 +1902,22 @@ def _curve_path(
         )
         return " ".join(_poly_path(px[run], py[run]) for run in runs if len(run) >= 2)
     if not smooth or len(xv) < 3:
+        if reverse:
+            xv, yv = xv[::-1], yv[::-1]
         return _poly_path(sx(xv), sy(yv))
     xv, sx = _curve_coordinates(xv, sx)
     yv, sy = _curve_coordinates(yv, sy)
     px, py = sx(xv), sy(yv)
     m = _monotone_tangents(xv, yv)
+    if reverse:
+        # Fit both sides of the area in ascending order. Traverse the
+        # baseline backwards with the same slopes and a signed step.
+        xv, yv, m = xv[::-1], yv[::-1], m[::-1]
+        px, py = px[::-1], py[::-1]
     parts = [f"M {_num(px[0])} {_num(py[0])}"]
     for i in range(len(xv) - 1):
         h = xv[i + 1] - xv[i]
-        if h <= 0:
+        if (reverse and h >= 0) or (not reverse and h <= 0):
             parts.append(f"L {_num(px[i + 1])} {_num(py[i + 1])}")
             continue
         c1x, c1y = sx(xv[i] + h / 3), sy(yv[i] + m[i] * h / 3)
@@ -5787,6 +5796,8 @@ def _scatter_marks(
             if stroke_w > 0 or line_symbol
             else ""
         )
+        if symbol in _OPEN_SYMBOLS and not marker_path:
+            stroke_attr += ' stroke-linecap="square"'
         # `size` includes the edge; SVG strokes are centered on the path.
         marker_radius = max(0.0, float(radii[i]) - stroke_w / 2)
         if marker_glyph:

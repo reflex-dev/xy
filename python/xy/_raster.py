@@ -2013,7 +2013,7 @@ def _emit_area(
             pieces.append((run_top, run_base))
     else:
         top = _scene.curve_points(xv, yv, sx, sy, smooth)
-        base = _scene.curve_points(xv[::-1], bv[::-1], sx, sy, smooth)
+        base = _scene.curve_points(xv, bv, sx, sy, smooth)[::-1]
         pieces = [(top, base)]
     op = _fill_opacity(style, 0.35)
     fill_spec = style.get("fill")
