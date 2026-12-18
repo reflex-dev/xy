@@ -75,10 +75,12 @@ def structural_probe():
 class Selection:
     """The payload handed to an `on_select` callback. Holds the selected
     row indices per trace and lends convenient access to the underlying data —
-    callbacks receive real arrays, never JSON."""
+    callbacks receive real arrays, never JSON. ``facet`` holds the panel label
+    for a faceted chart and is ``None`` otherwise."""
 
     def __init__(self, figure: "Figure", per_trace: dict[int, np.ndarray]) -> None:
         self._figure = figure
+        self.facet = figure._facet_label
         self.per_trace = per_trace  # {trace_id: np.ndarray[uint32]}
 
     @property
@@ -140,6 +142,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         # padding + hidden axes gives an edge-to-edge sparkline for dashboards.
         self.padding = self._padding(padding, "padding")
         self.title = self._optional_text(title, "title")
+        self._facet_label: str | None = None
         # Optional renderer-owned title slots. Declarative charts keep using
         # ``title``; the pyplot shim fills this with Matplotlib's independent
         # left/center/right title artists.
@@ -543,8 +546,12 @@ class Figure(AnnotationsMixin, PayloadMixin):
             if not group:
                 raise ValueError("interaction link_group must be a non-empty string or None")
             updates["link_group"] = group
+        if link_axes is None and "link_select" in updates:
+            link_axes = self.interaction.get("link_axes")
         if link_axes is not None:
-            updates["link_axes"] = self._axis_policy(link_axes, "link_axes")
+            updates["link_axes"] = self._axis_policy(
+                link_axes, "link_axes", link_select=updates.get("link_select")
+            )
         self.interaction.update(updates)
         return self
 
@@ -771,11 +778,15 @@ class Figure(AnnotationsMixin, PayloadMixin):
     def _axis_dim(axis_id: str) -> str:
         return "x" if axis_id.startswith("x") else "y"
 
-    def _axis_policy(self, value: Any, name: str) -> list[str]:
+    def _axis_policy(self, value: Any, name: str, *, link_select: bool | None = None) -> list[str]:
         if not isinstance(value, (tuple, list)):
             raise ValueError(f"interaction {name} must be a tuple/list of declared axis IDs")
         axes = list(value)
         if not axes:
+            if link_select is None:
+                link_select = self.interaction.get("link_select")
+            if name == "link_axes" and link_select:
+                return []
             raise ValueError(f"interaction {name} must contain at least one axis")
         unknown = [axis for axis in axes if axis not in self.axis_options]
         if unknown:

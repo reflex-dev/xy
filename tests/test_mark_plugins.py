@@ -243,3 +243,57 @@ def test_a_plugin_option_named_href_is_not_built_in_row_metadata(hilo) -> None:
         xy.mark("hilo", t=[0.0, 1.0], low=[1.0, 2.0], high=[3.0, 4.0], href="/details")
     ).figure()
     assert all(t.hrefs is None for t in fig.traces)
+
+
+def test_plugin_children_keep_row_identity_and_widget_callbacks():
+    rows = {"x": [1, 2], "y": [4, 3], "id": ["a", "b"], "url": ["/a", "/b"]}
+    starts = []
+    child = xy.scatter(
+        "x",
+        "y",
+        key="id",
+        event_fields=["id"],
+        href="url",
+        aria_label="id",
+        class_name="child",
+        animation=xy.animation(match="key", on_start=starts.append),
+    )
+    plugin = xy.register_mark(xy.MarkPlugin(name="identity", build=lambda ctx: [child]))
+    try:
+        direct = xy.chart(child, data=rows)
+        via_plugin = xy.chart(xy.mark(plugin.name, data=rows, class_name="wrapper"))
+        assert via_plugin.pick(0, 1) == direct.pick(0, 1)
+        assert (
+            via_plugin.figure().build_payload()[0]["traces"]
+            == direct.figure().build_payload()[0]["traces"]
+        )
+        widget = via_plugin.widget()
+        try:
+            widget._on_custom_msg(widget, {"type": "animation_start"}, [])
+            assert starts == [{"phase": "update"}]
+        finally:
+            widget.close()
+    finally:
+        xy.unregister_mark(plugin.name)
+
+
+def test_wrapper_defaults_apply_to_children_with_their_own_data():
+    child = xy.scatter("x", "y", data={"x": [1, 2], "y": [3, 4]})
+    plugin = xy.register_mark(xy.MarkPlugin(name="defaults", build=lambda ctx: [child]))
+    try:
+        chart = xy.chart(
+            xy.mark(
+                plugin.name,
+                data={"id": ["a", "b"]},
+                key="id",
+                class_name="wrapper",
+                animation=False,
+            )
+        )
+        trace = chart.figure().traces[0]
+        assert chart.pick(0, 1)["key"] == "b"
+        assert trace.style["class_name"] == "wrapper"
+        assert trace.animation["enabled"] is False
+        assert child.class_name is child.key is child.animation is None
+    finally:
+        xy.unregister_mark(plugin.name)

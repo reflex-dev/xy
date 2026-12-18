@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import inspect
 import math
 import re
 import uuid
@@ -40,7 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from os import PathLike
-from typing import Any, Literal, Optional, TypeAlias, Union
+from typing import Any, Literal, Optional, TypeAlias, TypedDict, TypeVar, Union, Unpack
 
 import numpy as np
 
@@ -471,8 +472,10 @@ class Animation(Component):
                 f"{sorted(allowed_policies)}"
             )
         for callback, label in ((self.on_start, "on_start"), (self.on_end, "on_end")):
-            if callback is not None and not callable(callback):
-                raise ValueError(f"animation {label} must be callable or None")
+            try:
+                _validate_callback(callback, f"animation {label}")
+            except TypeError as exc:
+                raise ValueError(str(exc)) from exc
         return {
             "enabled": enabled,
             "delay": _nonnegative_animation_number(self.delay, "animation delay"),
@@ -3915,6 +3918,23 @@ def _is_datetime_like(values: Any) -> bool:
     return False
 
 
+def _validate_callback(callback: Any, label: str) -> None:
+    """Check a one-event callback without invoking it during construction."""
+    if callback is None:
+        return
+    if not callable(callback):
+        raise TypeError(f"{label} must be callable or None")
+    try:
+        signature = inspect.signature(callback)
+    except (TypeError, ValueError):
+        # Some extension callables have no inspectable signature.
+        return
+    try:
+        signature.bind(object())
+    except TypeError as exc:
+        raise TypeError(f"{label} must accept one positional event argument") from exc
+
+
 class Chart(Component):
     """Composes marks + axis/legend children into a `Figure`. Renders in
     notebooks and exports to HTML via the underlying engine."""
@@ -3959,6 +3979,7 @@ class Chart(Component):
         reset_axes: Optional[tuple[str, ...]] = None,
         link_group: Optional[str] = None,
         link_axes: Optional[tuple[str, ...]] = None,
+        history: Optional[bool] = None,
         coords: str = "cartesian",
     ) -> None:
         """Initialize a chart composition.
@@ -4002,6 +4023,7 @@ class Chart(Component):
             reset_axes: Declared axis IDs restored by reset.
             link_group: Identifier used to synchronize charts in the browser.
             link_axes: Axes synchronized within the link group.
+            history: Whether to keep view history and Back/Forward controls.
             coords: Coordinate system, ``"cartesian"`` (default) or ``"polar"``.
                 Under ``"polar"`` each mark's first channel is the angle and its
                 second is the radius. Prefer ``xy.polar_chart(...)``, which sets
@@ -4018,6 +4040,11 @@ class Chart(Component):
         self.class_names = _class_names_dict(class_names, "chart class_names")
         self.style = _style_dict(style, "chart style")
         self.styles = _slot_styles_dict(styles, "chart styles")
+        _validate_callback(on_hover, "on_hover")
+        _validate_callback(on_click, "on_click")
+        _validate_callback(on_brush, "on_brush")
+        _validate_callback(on_select, "on_select")
+        _validate_callback(on_view_change, "on_view_change")
         self.on_hover = on_hover
         self.on_click = on_click
         self.on_brush = on_brush
@@ -4045,9 +4072,11 @@ class Chart(Component):
         self.reset_axes = reset_axes
         self.link_group = link_group
         self.link_axes = link_axes
+        self.history = history
         self.coords = _validate.coords(coords, "coords")
         self._figure: Optional[Figure] = None
         self._widget: Any = None
+        self._mark_animations: list[Animation] = []
         # Facet builds pre-seed a union category order here (per axis dim) so
         # shared categorical domains align across panels; see FacetChart.
         self._facet_axis_categories: dict[str, list[Any]] = {}
@@ -4166,76 +4195,26 @@ class Chart(Component):
             fig.animation_options = chart_animation.to_spec()
         for slot, slot_style in self.styles.items():
             fig.chrome_styles[slot] = {**fig.chrome_styles.get(slot, {}), **slot_style}
-        if (
-            self.hover is not None
-            or self.click is not None
-            or self._select_switch is not None
-            or self.brush is not None
-            or self.crosshair is not None
-            or self.navigation is not None
-            or self.pan is not None
-            or self.pan_axes is not None
-            or self.zoom is not None
-            or self.default_drag_action is not None
-            or self.zoom_axes is not None
-            or self.zoom_limits is not None
-            or self.wheel_zoom is not None
-            or self.box_zoom is not None
-            or self.zoom_buttons is not None
-            or self.double_click_reset is not None
-            or self.reset_axes is not None
-            or self.link_group is not None
-        ):
-            fig.set_interaction(
-                hover=self.hover,
-                click=self.click,
-                select=self._select_switch,
-                brush=self.brush,
-                crosshair=self.crosshair,
-                navigation=self.navigation,
-                pan=self.pan,
-                pan_axes=self.pan_axes,
-                zoom=self.zoom,
-                default_drag_action=self.default_drag_action,
-                zoom_axes=self.zoom_axes,
-                zoom_limits=self.zoom_limits,
-                wheel_zoom=self.wheel_zoom,
-                box_zoom=self.box_zoom,
-                zoom_buttons=self.zoom_buttons,
-                double_click_reset=self.double_click_reset,
-                reset_axes=self.reset_axes,
-                link_group=self.link_group,
-                link_axes=self.link_axes,
-            )
+        # The same policy fields can be supplied on the chart or in children.
+        # Children override individual chart options in declaration order.
+        options = {
+            key: getattr(self, "_select_switch" if key == "select" else key)
+            for key in _InteractionOptions.__annotations__
+        }
         for node in interactions:
-            fig.set_interaction(
-                hover=node.hover,
-                click=node.click,
-                select=node.select,
-                brush=node.brush,
-                crosshair=node.crosshair,
-                navigation=node.navigation,
-                pan=node.pan,
-                pan_axes=node.pan_axes,
-                zoom=node.zoom,
-                default_drag_action=node.default_drag_action,
-                zoom_axes=node.zoom_axes,
-                zoom_limits=node.zoom_limits,
-                wheel_zoom=node.wheel_zoom,
-                box_zoom=node.box_zoom,
-                zoom_buttons=node.zoom_buttons,
-                double_click_reset=node.double_click_reset,
-                reset_axes=node.reset_axes,
-                link_group=node.link_group,
-                link_axes=node.link_axes,
-                history=node.history,
-            )
+            for key in _InteractionOptions.__annotations__:
+                if (value := getattr(node, key)) is not None:
+                    options[key] = value
+        fig.set_interaction(**options)
         fig.set_interaction(
             hover=True if self.on_hover is not None else None,
             click=True if self.on_click is not None else None,
             brush=True if self.on_brush is not None else None,
             select=True if self.on_brush is not None or self.on_select is not None else None,
         )
+        # Expand before binding tooltip columns or applying trace metadata.
+        # Plugin children follow the same path as ordinary authored marks.
+        marks = [child for mark in marks for child in _expand_mark(mark, self.data)]
         tooltip_aliases: dict[str, str] = {}
         tooltip_sources: dict[str, list[dict[str, Any]]] = {}
         tooltip_columns, tooltip_formats = _tooltip_text_columns(tooltips[-1] if tooltips else None)
@@ -4247,9 +4226,7 @@ class Chart(Component):
         colorbar_candidates: list[dict[str, Any]] = []
         for m in marks:
             data = m.data if m.data is not None else self.data
-            applier = _MARK_APPLIERS.get(m.kind) or _plugin_applier(m.kind)
-            if applier is None:
-                raise TypeError(f"no applier registered for mark kind {m.kind!r}")
+            applier = _MARK_APPLIERS[m.kind]
             x_axis_id, y_axis_id = _mark_axis_ids(m, axes)
             before = len(fig.traces)
             previous_axis_ids = fig._active_axis_ids
@@ -4413,6 +4390,7 @@ class Chart(Component):
                         options["ticks"] = node_ticks
                     fig.colorbar_options = options
         fig._validate_interaction()
+        self._mark_animations = [m.animation for m in marks if isinstance(m.animation, Animation)]
         self._figure = fig
         return fig
 
@@ -4453,11 +4431,7 @@ class Chart(Component):
 
             animations = [c for c in self.children if isinstance(c, Animation)]
             animation_node = animations[-1] if animations else None
-            mark_animations = [
-                c.animation
-                for c in self.children
-                if isinstance(c, Mark) and isinstance(c.animation, Animation)
-            ]
+            figure = self.figure()
 
             def animation_callback(name: str) -> Optional[Callable[[dict], None]]:
                 callbacks = []
@@ -4465,7 +4439,7 @@ class Chart(Component):
                     callback = getattr(animation_node, name)
                     if callback is not None:
                         callbacks.append(callback)
-                for node in mark_animations:
+                for node in self._mark_animations:
                     callback = getattr(node, name)
                     if callback is not None and callback not in callbacks:
                         callbacks.append(callback)
@@ -4491,7 +4465,11 @@ class Chart(Component):
                 widget_kwargs["on_animation_start"] = on_animation_start
             if on_animation_end is not None:
                 widget_kwargs["on_animation_end"] = on_animation_end
-            self._widget = FigureWidget(self.figure(), **widget_kwargs)
+            if figure._facet_label is not None:
+                for key, callback in widget_kwargs.items():
+                    if callback is not None and key != "on_select":
+                        widget_kwargs[key] = _facet_callback(callback, figure._facet_label)
+            self._widget = FigureWidget(figure, **widget_kwargs)
         return self._widget
 
     def show(self, display: Optional[str] = None) -> Any:
@@ -5899,7 +5877,7 @@ _FACET_CHANNEL_PROPS = (
 
 
 def _facet_check_mark_channels(mark: Mark, n: int) -> None:
-    items = [("x", mark.x), ("y", mark.y)]
+    items = [("x", mark.x), ("y", mark.y), ("key", mark.key)]
     items.extend((key, mark.props.get(key)) for key in _FACET_CHANNEL_PROPS)
     for channel, value in items:
         if value is None or isinstance(value, (str, bytes)) or np.isscalar(value):
@@ -5922,16 +5900,14 @@ def _facet_mark(mark: Mark, mask: np.ndarray, n: int) -> Mark:
         return mark
     from .facets import _subset_data
 
-    return Mark(
-        kind=mark.kind,
-        x=mark.x,
-        y=mark.y,
-        data=_subset_data(mark.data, mask, n),
-        name=mark.name,
-        class_name=mark.class_name,
-        style=mark.style,
-        props=mark.props,
-    )
+    return replace(mark, data=_subset_data(mark.data, mask, n))
+
+
+def _facet_callback(callback: Callable[[dict], None], label: str) -> Callable[[dict], None]:
+    def dispatch(event: dict) -> None:
+        callback({**event, "facet": label})
+
+    return dispatch
 
 
 class FacetChart(Component):
@@ -5978,6 +5954,8 @@ class FacetChart(Component):
         self.link = link
         self.link_select = _strict_bool(link_select, "facet_chart link_select")
         self.gap = int(gap)
+        for key in _CallbackOptions.__annotations__:
+            _validate_callback(props.get(key), key)
         self.props = dict(props)
         self._grid: Any = None
 
@@ -6008,8 +5986,8 @@ class FacetChart(Component):
                 _facet_check_mark_channels(child, n)
         masks = [codes == code for code in range(len(unique_labels))]
 
-        def build_panels(preseed: dict[str, list[str]]) -> list[Figure]:
-            figures: list[Figure] = []
+        def build_panels(preseed: dict[str, list[str]]) -> list[Chart]:
+            panels: list[Chart] = []
             for label, mask in zip(unique_labels, masks, strict=True):
                 panel_props = dict(self.props)
                 panel_props["data"] = None if data is None else _subset_data(data, mask, n)
@@ -6025,10 +6003,12 @@ class FacetChart(Component):
                 panel = Chart("facet_panel", children, **panel_props)
                 if preseed:
                     panel._facet_axis_categories = preseed
-                figures.append(panel.figure())
-            return figures
+                panel.figure()._facet_label = label
+                panels.append(panel)
+            return panels
 
-        figures = build_panels({})
+        panels = build_panels({})
+        figures = [panel.figure() for panel in panels]
         linked_dims = (
             [] if self.link is None else [self.link] if self.link != "both" else ["x", "y"]
         )
@@ -6079,7 +6059,8 @@ class FacetChart(Component):
             # category sets must be rebuilt with the union order pre-seeded —
             # otherwise a shared numeric domain aligns different categories
             # at the same position.
-            figures = build_panels(preseed)
+            panels = build_panels(preseed)
+            figures = [panel.figure() for panel in panels]
         for axis_id in shared_axis_ids:
             if axis_id in unshareable:
                 continue
@@ -6100,9 +6081,11 @@ class FacetChart(Component):
                 f"xy-facet-{uuid.uuid4().hex[:8]}",
             )
             for fig in figures:
-                fig.set_interaction(link_group=group, link_axes=tuple(linked_dims))
-                if self.link_select:
-                    fig.interaction["link_select"] = True
+                fig.set_interaction(
+                    link_group=group,
+                    link_axes=tuple(linked_dims),
+                    link_select=True if self.link_select else None,
+                )
         self._grid = FacetGrid(
             figures,
             unique_labels,
@@ -6111,6 +6094,7 @@ class FacetChart(Component):
             height=height,
             gap=self.gap,
             title=base_title,
+            panels=panels,
         )
         return self._grid
 
@@ -6973,73 +6957,86 @@ def _plugin_column(values: Any) -> Any:
         return values
 
 
-def _plugin_applier(kind: str) -> Optional[Callable[[Figure, Mark, Any], None]]:
-    """An applier for a registered mark plugin, or None if `kind` is unknown.
-
-    Resolved per compile rather than folded into `_MARK_APPLIERS` so a plugin
-    can never shadow a built-in, and so `registered_marks()` stays the single
-    answer to what is contributed from outside.
-    """
-    resolved = plugins.get_mark_plugin(kind)
-    if resolved is None:
-        return None
-    plugin = resolved
-
-    def apply(fig: Figure, m: Mark, data: Any) -> None:
-        # Declared columns arrive as arrays, never as the raw list a caller
-        # happened to pass: a calc function is arithmetic over columns (§24),
-        # and making every plugin author write np.asarray first would be a
-        # papercut that shows up as a TypeError in their code, not ours.
-        columns = {
-            column: _plugin_column(_resolve(data, m.props.get(column), context=f"{kind}.{column}"))
-            for column in plugin.columns
-        }
-        if plugin.calc is not None:
-            calculated = plugin.calc(columns)
-            if not isinstance(calculated, Mapping):
-                raise TypeError(
-                    f"mark plugin {kind!r} calc must return a mapping of columns, "
-                    f"got {type(calculated).__name__}"
-                )
-            columns = dict(calculated)
-        # Axis ids are chart plumbing, already applied by the compile loop.
-        options = {
-            k: v
-            for k, v in m.props.items()
-            if k not in plugin.columns and k not in {"x_axis", "y_axis"}
-        }
-        built = plugin.build(
-            plugins.MarkContext(
-                columns=columns,
-                options=options,
-                name=m.name,
-                style=dict(m.style or {}),
-                class_name=m.class_name,
+def _expand_mark(m: Mark, chart_data: Any) -> Sequence[Mark]:
+    """Expand one plugin level, leaving built-in marks untouched."""
+    kind = m.kind
+    if kind in _MARK_APPLIERS:
+        return (m,)
+    plugin = plugins.get_mark_plugin(kind)
+    if plugin is None:
+        raise TypeError(f"no applier registered for mark kind {kind!r}")
+    data = m.data if m.data is not None else chart_data
+    # Declared columns arrive as arrays, never as the raw list a caller
+    # happened to pass: a calc function is arithmetic over columns (§24),
+    # and making every plugin author write np.asarray first would be a
+    # papercut that shows up as a TypeError in their code, not ours.
+    columns = {
+        column: _plugin_column(_resolve(data, m.props.get(column), context=f"{kind}.{column}"))
+        for column in plugin.columns
+    }
+    if plugin.calc is not None:
+        calculated = plugin.calc(columns)
+        if not isinstance(calculated, Mapping):
+            raise TypeError(
+                f"mark plugin {kind!r} calc must return a mapping of columns, "
+                f"got {type(calculated).__name__}"
+            )
+        columns = dict(calculated)
+    # Axis ids are chart plumbing, handled by the compile loop.
+    options = {
+        k: v
+        for k, v in m.props.items()
+        if k not in plugin.columns and k not in {"x_axis", "y_axis"}
+    }
+    built = plugin.build(
+        plugins.MarkContext(
+            columns=columns,
+            options=options,
+            name=m.name,
+            style=dict(m.style or {}),
+            class_name=m.class_name,
+        )
+    )
+    if isinstance(built, (Mark, str, bytes)) or not isinstance(built, Sequence):
+        raise TypeError(
+            f"mark plugin {kind!r} build must return a sequence of marks, "
+            f"got {type(built).__name__}"
+        )
+    children: list[Mark] = []
+    for child in built:
+        if not isinstance(child, Mark):
+            raise TypeError(
+                f"mark plugin {kind!r} build returned {type(child).__name__}, "
+                "expected marks built by xy's mark constructors"
+            )
+        if child.kind not in _MARK_APPLIERS:
+            # One level only: a plugin composes built-in primitives. Letting
+            # plugins compose each other turns a registry into a dependency
+            # graph with cycles, for a case nothing has asked for yet.
+            raise TypeError(
+                f"mark plugin {kind!r} build returned mark kind {child.kind!r}, "
+                f"which is not a built-in; plugins compose built-in marks only"
+            )
+        # Per-child row identities, CSS classes and motion take precedence.
+        # A wrapper key references the wrapper table even if a child replaces it.
+        key = child.key
+        if key is None and m.key is not None:
+            key = _resolve(data, m.key, context=f"{kind}.key")
+        children.append(
+            replace(
+                child,
+                data=child.data if child.data is not None else data,
+                key=key,
+                animation=child.animation if child.animation is not None else m.animation,
+                class_name=child.class_name if child.class_name is not None else m.class_name,
+                props={
+                    **child.props,
+                    "x_axis": m.props.get("x_axis", "x"),
+                    "y_axis": m.props.get("y_axis", "y"),
+                },
             )
         )
-        if isinstance(built, (Mark, str, bytes)) or not isinstance(built, Sequence):
-            raise TypeError(
-                f"mark plugin {kind!r} build must return a sequence of marks, "
-                f"got {type(built).__name__}"
-            )
-        for child in built:
-            if not isinstance(child, Mark):
-                raise TypeError(
-                    f"mark plugin {kind!r} build returned {type(child).__name__}, "
-                    "expected marks built by xy's mark constructors"
-                )
-            child_applier = _MARK_APPLIERS.get(child.kind)
-            if child_applier is None:
-                # One level only: a plugin composes built-in primitives. Letting
-                # plugins compose each other turns a registry into a dependency
-                # graph with cycles, for a case nothing has asked for yet.
-                raise TypeError(
-                    f"mark plugin {kind!r} build returned mark kind {child.kind!r}, "
-                    f"which is not a built-in; plugins compose built-in marks only"
-                )
-            child_applier(fig, child, child.data if child.data is not None else data)
-
-    return apply
+    return children
 
 
 _ANNOTATION_APPLIERS: dict[str, Callable[[Figure, Annotation], None]] = {
@@ -7103,22 +7100,148 @@ def mark(
     )
 
 
-def chart(*children: Component, **props: Any) -> Chart:
+class _InteractionOptions(TypedDict, total=False):
+    hover: Optional[bool]
+    click: Optional[bool]
+    select: Optional[bool]
+    brush: Optional[bool]
+    crosshair: Optional[bool]
+    navigation: Optional[bool]
+    pan: Optional[bool]
+    pan_axes: Optional[tuple[str, ...]]
+    zoom: Optional[bool]
+    default_drag_action: Optional[DefaultDragAction]
+    zoom_axes: Optional[tuple[str, ...]]
+    zoom_limits: Optional[ZoomLimits]
+    wheel_zoom: Optional[bool]
+    box_zoom: Optional[bool]
+    zoom_buttons: Optional[bool]
+    double_click_reset: Optional[bool]
+    reset_axes: Optional[tuple[str, ...]]
+    link_group: Optional[str]
+    link_axes: Optional[tuple[str, ...]]
+    history: Optional[bool]
+
+
+class _CallbackOptions(TypedDict, total=False):
+    on_hover: Optional[Callable[[dict], None]]
+    on_click: Optional[Callable[[dict], None]]
+    on_brush: Optional[Callable[[dict], None]]
+    on_select: Optional[Callable[[Selection], None]]
+    on_view_change: Optional[Callable[[dict], None]]
+
+
+class _ChartOptions(_InteractionOptions, _CallbackOptions, total=False):
+    title: Optional[str]
+    width: int | str
+    height: int | str
+    padding: Union[float, Sequence[float], None]
+    data: TableLike
+    class_name: Optional[str]
+    class_names: Optional[dict[str, str]]
+    style: Optional[dict[str, StyleValue]]
+    styles: Optional[dict[str, dict[str, StyleValue]]]
+    coords: str
+
+
+class _SankeyMarkOptions(TypedDict, total=False):
+    nodes: Optional[Sequence[Any]]
+    node_width: float
+    node_padding: float
+    align: str
+    iterations: int
+    colors: Optional[Sequence[str]]
+    link_opacity: Any
+    labels: bool
+    label_size: float
+
+
+class _SankeyOptions(_ChartOptions, _SankeyMarkOptions, total=False):
+    pass
+
+
+class _FunnelMarkOptions(TypedDict, total=False):
+    stage: Union[str, ArrayLike, None]
+    value: Union[str, ArrayLike, None]
+    key: Any
+    orientation: str
+    geometry: str
+    gap: Optional[float]
+    neck: str
+    min_width: float
+    color: Optional[str]
+    colors: Optional[Sequence[str]]
+    name: Optional[str]
+    opacity: Any
+    stroke: Any
+    stroke_width: Any
+    show_values: bool
+    show_conversion: bool
+    show_dropoff: bool
+    labels: bool
+    label_size: float
+    value_format: str
+    percent_format: str
+    animation: Animation | bool | None
+
+
+class _FunnelOptions(_ChartOptions, _FunnelMarkOptions, total=False):
+    pass
+
+
+_Factory = TypeVar("_Factory", bound=Callable[..., Any])
+
+
+def _chart_signature(factory: _Factory) -> _Factory:
+    """Mirror the typed keyword options in help() and notebook signatures."""
+    signature = inspect.signature(factory)
+    parameters = [p for p in signature.parameters.values() if p.kind != p.VAR_KEYWORD]
+    name = getattr(factory, "__name__", "")
+    polar = name in {
+        "polar_chart",
+        "polar_bar_chart",
+        "radar_chart",
+        "pie_chart",
+        "wind_rose",
+    }
+    for param in inspect.signature(Chart.__init__).parameters.values():
+        if param.kind != param.KEYWORD_ONLY:
+            continue
+        if param.name == "coords" and polar:
+            param = param.replace(default="polar")
+        if param.name == "zoom" and name == "wind_rose":
+            param = param.replace(default=True)
+        parameters.append(param)
+    if name in {"sankey_chart", "funnel_chart"}:
+        mark, options = (
+            (sankey, _SankeyMarkOptions) if name == "sankey_chart" else (funnel, _FunnelMarkOptions)
+        )
+        for param in inspect.signature(mark).parameters.values():
+            if param.name in options.__annotations__:
+                parameters.append(param.replace(kind=param.KEYWORD_ONLY))
+    factory.__dict__["__signature__"] = signature.replace(parameters=parameters)
+    return factory
+
+
+@_chart_signature
+def chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A neutral single-panel chart for overlays and mixed mark composition."""
     return Chart("chart", children, **props)
 
 
-def scatter_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def scatter_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A scatter chart composing `scatter` marks and axis/legend children."""
     return Chart("scatter_chart", children, **props)
 
 
-def line_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def line_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A line chart composing `line` marks and axis/legend children."""
     return Chart("line_chart", children, **props)
 
 
-def _require_polar_coords(props: dict) -> None:
+def _require_polar_coords(props: _ChartOptions) -> None:
     """Pin `coords` to polar, refusing an explicit override.
 
     `coords` is the ONLY thing that makes one of these helpers polar — `Chart.kind`
@@ -7137,7 +7260,8 @@ def _require_polar_coords(props: dict) -> None:
     props["coords"] = "polar"
 
 
-def polar_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def polar_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A polar chart: the same marks, rendered through polar coordinates.
 
     Each mark's first channel is the angle and its second is the radius, so
@@ -7166,11 +7290,12 @@ def polar_chart(*children: Component, **props: Any) -> Chart:
     return Chart("polar_chart", children, **props)
 
 
+@_chart_signature
 def radar_chart(
     categories: Sequence[str],
     *children: Component,
     fill: bool = True,
-    **props: Any,
+    **props: Unpack[_ChartOptions],
 ) -> Chart:
     """A radar (spider) chart: one closed polygon per series.
 
@@ -7307,7 +7432,8 @@ def _radar_values(mark: "Mark", count: int) -> list[float]:
     return values
 
 
-def polar_bar_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def polar_bar_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """Radial bars: each bar is an annular sector rather than a rectangle.
 
     Bars carry the angle as their first channel and the radius as their second,
@@ -7332,6 +7458,7 @@ def polar_bar_chart(*children: Component, **props: Any) -> Chart:
     return Chart("polar_bar_chart", children, **props)
 
 
+@_chart_signature
 def pie_chart(
     labels: Sequence[Any],
     values: ArrayLike,
@@ -7342,7 +7469,7 @@ def pie_chart(
     corner_radius: float = 6.0,
     show_values: bool = True,
     show_percent: bool = True,
-    **props: Any,
+    **props: Unpack[_ChartOptions],
 ) -> Chart:
     """A pie or donut: one slice per label, sized by value.
 
@@ -7461,13 +7588,14 @@ def pie_chart(
     return Chart("pie_chart", children, **props)
 
 
+@_chart_signature
 def wind_rose(
     directions: ArrayLike,
     speeds: ArrayLike,
     *children_in: Component,
     sectors: int = 16,
     speed_bins: Optional[Sequence[float]] = None,
-    **props: Any,
+    **props: Unpack[_ChartOptions],
 ) -> Chart:
     """A wind rose: directional frequency, stacked by speed band.
 
@@ -7615,95 +7743,113 @@ def wind_rose(
     return Chart("wind_rose", children, **props)
 
 
-def area_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def area_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """An area chart composing `area` marks and axis/legend children."""
     return Chart("area_chart", children, **props)
 
 
-def histogram_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def histogram_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A histogram chart composing `histogram` marks and axis/legend children."""
     return Chart("histogram_chart", children, **props)
 
 
-def bar_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def bar_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A bar chart composing `bar` marks and axis/legend children."""
     return Chart("bar_chart", children, **props)
 
 
-def box_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def box_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A box/distribution chart composing `box` marks."""
     return Chart("box_chart", children, **props)
 
 
-def column_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def column_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A column chart composing `column` marks and axis/legend children."""
     return Chart("column_chart", children, **props)
 
 
-def heatmap_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def heatmap_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A heatmap chart composing `heatmap` marks and axis/legend children."""
     return Chart("heatmap_chart", children, **props)
 
 
-def violin_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def violin_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A violin chart composing `violin` marks."""
     return Chart("violin_chart", children, **props)
 
 
-def contour_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def contour_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A contour chart composing `contour` marks."""
     return Chart("contour_chart", children, **props)
 
 
-def hexbin_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def hexbin_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A hexbin chart composing `hexbin` marks."""
     return Chart("hexbin_chart", children, **props)
 
 
-def ecdf_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def ecdf_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """An ECDF chart composing `ecdf` marks."""
     return Chart("ecdf_chart", children, **props)
 
 
-def errorbar_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def errorbar_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """An error-bar chart composing `errorbar` marks."""
     return Chart("errorbar_chart", children, **props)
 
 
-def error_band_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def error_band_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """An uncertainty-band chart composing `error_band` marks."""
     return Chart("error_band_chart", children, **props)
 
 
-def step_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def step_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A step chart composing `step` marks."""
     return Chart("step_chart", children, **props)
 
 
-def stairs_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def stairs_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A stairs chart composing `stairs` marks."""
     return Chart("stairs_chart", children, **props)
 
 
-def stem_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def stem_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A stem chart composing `stem` marks."""
     return Chart("stem_chart", children, **props)
 
 
-def links_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def links_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A chart composing curved link marks (and any other marks)."""
     return Chart("links_chart", children, **props)
 
 
-def segments_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def segments_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A segment chart composing generic independent segment marks."""
     return Chart("segments_chart", children, **props)
 
 
+@_chart_signature
 def sankey_chart(
     links: Any = None,
     *children: Component,
-    **props: Any,
+    **props: Unpack[_SankeyOptions],
 ) -> Chart:
     """A Sankey diagram chart: flow layout, gradient ribbons, hidden axes.
 
@@ -7719,30 +7865,22 @@ def sankey_chart(
     The diagram lives in a unit box with a small margin, y inverted so flow
     reads top-down like every other Sankey.
     """
-    mark_keys = (
-        "nodes",
-        "node_width",
-        "node_padding",
-        "align",
-        "iterations",
-        "colors",
-        "link_opacity",
-        "labels",
-        "label_size",
-    )
-    mark_kwargs = {key: props.pop(key) for key in mark_keys if key in props}
+    chart_props: dict[str, Any] = dict(props)
+    mark_keys = _SankeyMarkOptions.__annotations__.keys()
+    mark_kwargs = {key: chart_props.pop(key) for key in mark_keys if key in chart_props}
     children = (
         sankey(links, **mark_kwargs),
         x_axis(domain=(-0.09, 1.09), show=False),
         y_axis(domain=(-0.05, 1.05), reverse=True, show=False),
         *children,
     )
-    return Chart("sankey_chart", children, **props)
+    return Chart("sankey_chart", children, **chart_props)
 
 
+@_chart_signature
 def funnel_chart(
     *children: Any,
-    **props: Any,
+    **props: Unpack[_FunnelOptions],
 ) -> Chart:
     """A funnel chart: ordered stages, centered segments, hidden cross axis.
 
@@ -7772,32 +7910,9 @@ def funnel_chart(
     (the DOM container, as on every ``*_chart``); segment styling goes through
     ``xy.funnel(style=...)`` or the forwarded ``stroke``/``opacity`` keywords.
     """
-    mark_keys = (
-        "data",
-        "stage",
-        "value",
-        "key",
-        "name",
-        "orientation",
-        "geometry",
-        "gap",
-        "neck",
-        "min_width",
-        "color",
-        "colors",
-        "opacity",
-        "stroke",
-        "stroke_width",
-        "show_values",
-        "show_conversion",
-        "show_dropoff",
-        "labels",
-        "label_size",
-        "value_format",
-        "percent_format",
-        "animation",
-    )
-    mark_kwargs = {key: props.pop(key) for key in mark_keys if key in props}
+    chart_props: dict[str, Any] = dict(props)
+    mark_keys = _FunnelMarkOptions.__annotations__.keys() | {"data"}
+    mark_kwargs = {key: chart_props.pop(key) for key in mark_keys if key in chart_props}
     rest = list(children)
     marks: list[Component] = []
     if rest and not isinstance(rest[0], Component):
@@ -7816,7 +7931,7 @@ def funnel_chart(
         # keyword would describe a second implicit mark, so refuse the mix
         # instead of appending a ghost funnel beside the authored one.
         if "data" in mark_kwargs:
-            props["data"] = mark_kwargs.pop("data")
+            chart_props["data"] = mark_kwargs.pop("data")
         if mark_kwargs:
             raise ValueError(
                 f"funnel_chart got {sorted(mark_kwargs)} alongside an explicit "
@@ -7828,7 +7943,7 @@ def funnel_chart(
         # A data-only chart has no implicit mark, matching the empty/axis-only
         # behaviour of the sibling chart factories.
         if "data" in mark_kwargs:
-            props["data"] = mark_kwargs.pop("data")
+            chart_props["data"] = mark_kwargs.pop("data")
         if mark_kwargs:
             raise ValueError(
                 f"funnel_chart got {sorted(mark_kwargs)} without stage/value data; "
@@ -7863,14 +7978,16 @@ def funnel_chart(
             x_axis(),
             legend(show=False),
         )
-    return Chart("funnel_chart", (*marks, *axes, *rest), **props)
+    return Chart("funnel_chart", (*marks, *axes, *rest), **chart_props)
 
 
-def triangle_mesh_chart(*children: Component, **props: Any) -> Chart:
+@_chart_signature
+def triangle_mesh_chart(*children: Component, **props: Unpack[_ChartOptions]) -> Chart:
     """A filled triangular mesh chart."""
     return Chart("triangle_mesh_chart", children, **props)
 
 
+@_chart_signature
 def facet_chart(
     *children: Component,
     by: Union[str, ArrayLike, None] = None,
@@ -7880,7 +7997,7 @@ def facet_chart(
     link: Optional[Union[str, bool]] = None,
     link_select: bool = False,
     gap: int = 12,
-    **props: Any,
+    **props: Unpack[_ChartOptions],
 ) -> FacetChart:
     """Repeat the child mark composition once per value of ``by``.
 

@@ -38,7 +38,7 @@ def _subset_data(data: Any, mask: np.ndarray, n: int) -> Any:
                 arr = value.to_numpy()
             elif isinstance(value, np.ndarray):
                 arr = value
-            elif isinstance(value, (list, tuple)):
+            elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
                 try:
                     arr = np.asarray(value)
                 except ValueError as exc:
@@ -131,9 +131,11 @@ class FacetGrid:
         height: int,
         gap: int = 12,
         title: Optional[str] = None,
+        panels: Sequence[Any] | None = None,
     ) -> None:
         if len(figures) != len(labels) or not figures:
             raise ValueError("FacetGrid needs one label per non-empty panel")
+        self._panels = tuple(panels) if panels is not None else None
         self.figures = tuple(figures)
         self.labels = tuple(labels)
         self.cols = int(cols)
@@ -468,6 +470,8 @@ for(const p of panels){{
 
     def widget(self) -> list[Any]:
         """Live notebook widgets, one per facet panel."""
+        if self._panels is not None:
+            return [panel.widget() for panel in self._panels]
         from .widget import FigureWidget
 
         return [FigureWidget(fig) for fig in self.figures]

@@ -1895,3 +1895,42 @@ def test_custom_tooltip_mount_owns_content_and_placement(tmp_path: Path) -> None
         label="custom tooltip mount probe",
     )
     assert result == {key: True for key in result}
+
+
+def test_selection_only_link_does_not_send_or_receive_view_changes(tmp_path: Path) -> None:
+    panel = (
+        xy.facet_chart(
+            xy.scatter("x", "y"),
+            data={"x": [0, 1, 2, 3], "y": [3, 2, 1, 0], "group": list("abab")},
+            by="group",
+            link_select=True,
+        )
+        .figure()
+        .figures[0]
+    )
+    probe = """
+      const view = xy.renderStandalone(document.getElementById("chart"), spec, buf);
+      view._drawNow();
+      const channel = view._linkChannel;
+      const packets = [];
+      channel.postMessage = msg => packets.push(msg);
+      const ranges = {x:[0.2, 1.2], y:[1.1, 1.9]};
+      const selection = {range:{x0:0.1, x1:1.3, y0:0.1, y1:1.3}};
+      const before = view._eventView().ranges;
+      view._broadcastLinkedView({axes:["x","y"], ranges});
+      view._broadcastLinkedSelection(selection);
+      channel.onmessage({data:{source:"other", view:{ranges}}});
+      channel.onmessage({data:{source:"other", selection}});
+      document.body.setAttribute("data-selection-only", JSON.stringify({
+        selected: view.root.xy.state().selection.range.x0 === 0.1,
+        unchanged: JSON.stringify(before) === JSON.stringify(view._eventView().ranges),
+        onlySelection: packets.length === 1 && !!packets[0].selection,
+      }));
+    """
+    result = _run(
+        tmp_path,
+        panel.to_html().replace(_RENDER_CALL, probe),
+        "data-selection-only",
+        label="selection-only facets",
+    )
+    assert result == {"selected": True, "unchanged": True, "onlySelection": True}

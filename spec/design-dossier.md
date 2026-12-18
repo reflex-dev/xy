@@ -974,7 +974,12 @@ partial-bundle pain). Neither exists today.
   reach the `Figure`, the trace list, or the column store, so a plugin cannot
   draw anything the engine could not already draw — and its output being
   ordinary traces is what lets it reuse the built-in rendering, picking, and
-  export paths instead of reimplementing them. Composition is one level deep:
+  export paths instead of reimplementing them. Expand plugin children before
+  resolving tooltips and attaching trace metadata. Each child retains its
+  key, event fields, links, accessible labels, CSS class and animation.
+  The wrapper supplies axes and defaults for omitted data, key, class and
+  animation. Wrapper key columns resolve against the wrapper's own table.
+  Composition is one level deep:
   plugins compose built-ins, not each other. The shader half stays deferred for
   the same reason the composition half works: a plugin carrying its own shader
   reuses none of that.
