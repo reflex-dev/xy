@@ -118,3 +118,21 @@ def test_density_view_drills_to_crisp_points_then_grids(tmp_path):
     tr2 = spec2["traces"][0]
     assert tr2["mode"] == "density" and tr2["binning"] == "spatial-exact"
     assert tr2["visible"] > 200_000
+
+
+def test_spatial_density_includes_limits_without_shifting_middle_bin(tmp_path, monkeypatch):
+    from xy import interaction
+
+    monkeypatch.setattr(interaction, "SCATTER_DENSITY_THRESHOLD", 1)
+    pts = np.array([0.0, 0.5, 1.0])
+    idx = SpatialIndex.load(_write_index(tmp_path, 2, (0, 2, 0, 2), pts, pts))
+    fig = xy.chart(xy.scatter(pts, pts, density=True)).figure()
+    fig.traces[0]._spatial_index = idx
+    msg, buffers = fig.density_view(0, 0, 1, 0, 1, 128, 128)
+    trace = msg["traces"][0]
+    assert trace["binning"] == "spatial-exact"
+    assert trace["visible"] == 3
+    grid = np.frombuffer(buffers[trace["density"]["buf"]], np.uint8).reshape(128, 128)
+    assert grid[0, 0] == grid[64, 64] == grid[-1, -1] == 255
+    msg, _ = fig.density_view(0, 0, np.nextafter(1.0, 0), 0, 1, 128, 128)
+    assert msg["traces"][0]["visible"] == 2
