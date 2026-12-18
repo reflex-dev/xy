@@ -18,15 +18,15 @@ const data=JSON.parse(require('fs').readFileSync(0,'utf-8'));
 (async()=>{
  const browser=await require("playwright").chromium.launch({executablePath:process.env.XY_TEST_BROWSER,args:["--enable-unsafe-swiftshader"]});
  try{
-  const page=await browser.newPage({acceptDownloads:true,deviceScaleFactor:1});
-  page.setDefaultTimeout(15000);
-  await page.setContent('<div id="root" style="width:800px;height:500px"></div>');
-  await page.addScriptTag({path:"python/xy/static/standalone.js"});
   const results={};
   for(const [kind,[s,b,format]] of Object.entries(data)){
+   const page=await browser.newPage({acceptDownloads:true,deviceScaleFactor:1});
+   page.setDefaultTimeout(15000);
+   await page.setContent('<div id="root" style="width:800px;height:500px"></div>');
+   await page.addScriptTag({path:"python/xy/static/standalone.js"});
    await page.evaluate(([s,b])=>{
     const v=window.xy.renderStandalone(document.getElementById("root"),s,Uint8Array.from(atob(b),c=>c.charCodeAt(0)));
-    window.chart=v;v._drawNow();
+    v._drawNow();
    },[s,b]);
    await page.locator('[data-xy-modebar-export-trigger]').click();
    const downloaded=page.waitForEvent("download");
@@ -35,7 +35,7 @@ const data=JSON.parse(require('fs').readFileSync(0,'utf-8'));
    const contents=require("fs").readFileSync(await file.path());
    results[kind]={name:file.suggestedFilename(),marks:s.traces.map(t=>t.n_marks),
       png:format === "png" ? contents.toString("base64") : undefined,content:format==='png'?[contents.readUInt32BE(16),contents.readUInt32BE(20)]:contents.toString()};
-   await page.evaluate(()=>window.chart.destroy());
+   await page.close();
   }
   console.log(JSON.stringify(results));
  }finally{await browser.close()}
@@ -54,6 +54,8 @@ def run():
     items = dict(
         scatter=xy.scatter(x, y, name='Series "1", XY'),
         hexbin=xy.hexbin(x, y, gridsize=4, mincnt=1),
+        linear_count=xy.hexbin([0, 1, 1, 2, 2, 2, 2], [0, 1, 1, 2, 2, 2, 2], gridsize=8, mincnt=1),
+        linear_mean=xy.hexbin([0, 1, 2], [0, 1, 2], C=[-1e10, 1, 1e10], gridsize=8, mincnt=1),
         log_count=xy.hexbin([0, 0, 1], [0, 0, 1], gridsize=4, bins="log", mincnt=1),
         log_mean=xy.hexbin(
             [0, 0, 1], [0, 0, 1], C=[0.25, 0.5, 3.75], gridsize=4, bins="log", mincnt=1
@@ -137,17 +139,24 @@ def test_mark_specific_data_survives_csv(files):
     assert [float(r["target_y0"]) for r in flows] == [3, 13, 23]
 
 
-@pytest.mark.parametrize(("kind", "expected"), [("log_count", [1, 2]), ("log_mean", [0.375, 3.75])])
-def test_hexbin_log_colors_do_not_change_csv_values(files, kind, expected):
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("linear_count", [1, 2, 4]),
+        ("linear_mean", [-1e10, 1, 1e10]),
+        ("log_count", [1, 2]),
+        ("log_mean", [0.375, 3.75]),
+    ],
+)
+def test_hexbin_colors_do_not_change_csv_values(files, kind, expected):
     assert sorted(float(row["value"]) for row in rows(files, kind)) == expected
 
 
-def test_hexbin_split_keeps_full_precision_reductions():
+@pytest.mark.parametrize("bins", ["count", "log"])
+def test_hexbin_split_keeps_full_precision_reductions(bins):
     import struct
 
-    mark = xy.hexbin(
-        [0, 1], [0, 1], C=[1e-120, 2.123456789012345], gridsize=4, bins="log", mincnt=1
-    )
+    mark = xy.hexbin([0, 1], [0, 1], C=[1e-120, 2.123456789012345], gridsize=4, bins=bins, mincnt=1)
     spec, buffers = xy.chart(mark).figure().build_payload_split()
     column = spec["columns"][spec["traces"][0]["hexbin_values"]]
     assert sorted(struct.unpack("<dd", buffers[column["buf"]])) == [1e-120, 2.123456789012345]

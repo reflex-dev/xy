@@ -184,3 +184,18 @@ def test_facet_and_plain_chart_share_the_browser(tmp_path, monkeypatch):
     doc, width, height = session.render_pdf.call_args.args
     assert "xy-facet-2" in doc
     assert (width, height) == (grid.width, grid.grid_height)
+
+
+def test_tiny_facet_png_keeps_positive_dimensions(tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    grid = _grid()
+    path = tmp_path / "grid.png"
+    path.write_bytes(grid.to_png(scale=1))
+    [data] = xy.write_images([grid], [path], scale=0.001)
+    assert data == path.read_bytes() == grid.to_png(scale=0.001)
+    with Image.open(BytesIO(data)) as png:
+        png.load()
+        assert png.size == (1, 1)
