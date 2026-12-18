@@ -233,8 +233,9 @@ The initial preparation baselines are the medians of Ubuntu CI runs
 [50133908456](https://github.com/reflex-dev/xy/actions/runs/50133908456),
 [50129750395](https://github.com/reflex-dev/xy/actions/runs/50129750395) and
 [49524035411](https://github.com/reflex-dev/xy/actions/runs/49524035411).
-Those reports predate native PNG timing. The initial PNG timings come from
-the Apple Silicon run in `pr-assets/xy-tooling/scatter.json`.
+Those reports predate native PNG timing. The PNG baselines use the first
+Ubuntu CI run that measured this phase, [50384284873](https://github.com/reflex-dev/xy/actions/runs/50384284873),
+from `regression-benchmark-report/scatter.json`.
 
 Each artifact is schema-checked by `scripts/verify_benchmark_report.py`
 (`--kind scatter-native`, `kernel-native`, `transport-loopback`) before the gate
