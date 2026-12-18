@@ -223,3 +223,98 @@ def test_only_wire_projections_stringify_wide_integer_keys_and_fields():
     msg, _ = handle_message(f, dict(type="select", x0=-1, x1=4, y0=-1, y1=4, include_rows=True))
     assert [row["key"] for row in msg["rows"]] == wire
     assert [row["fields"]["id"] for row in msg["rows"]] == wire
+
+
+@pytest.mark.parametrize("kind", ["line", "area", "error_band", "errorbar", "stem"])
+def test_picks_follow_each_mounts_initial_width(kind):
+    x = np.arange(12000.0)
+    if kind == "errorbar":
+        mark = xy.errorbar(x, x, yerr=np.ones(len(x)))
+    elif kind == "error_band":
+        mark = xy.error_band(x, x, x + 1)
+    else:
+        mark = getattr(xy, kind)(x, x)
+    fig = xy.chart(mark).figure()
+
+    def render(width):
+        spec, buffers = fig.build_payload_split(px_width=width)
+        trace = spec["traces"][0]
+        column = trace["x0"] if kind in {"errorbar", "stem"} else trace["x"]
+        x1 = _values(spec["columns"][column], buffers)[1]
+        return trace.get("drill_seq"), x1
+
+    wide, first = render(8192)
+    narrow, second = render(320)
+    assert first != second
+    for seq, displayed in [(wide, first), (narrow, second)]:
+        request = dict(trace=0, index=1, drill_seq=seq)
+        result, _ = handle_message(fig, dict(type="pick", **request))
+        assert result["row"]["x"] == displayed
+        clicks = []
+        handle_message(
+            fig, dict(type="click", **request), callbacks=ChannelCallbacks(on_click=clicks.append)
+        )
+        assert clicks[0]["x"] == displayed
+    assert fig.pick(0, 1)["x"] == second
+    ambiguous, _ = handle_message(fig, dict(type="pick", trace=0, index=1))
+    assert ambiguous["row"] is None
+
+
+def test_overview_picks_survive_refinement_but_expire_on_eviction_and_append():
+    from xy.config import DRILL_HISTORY_KEEP
+
+    x = np.arange(12000.0)
+    fig = xy.chart(xy.line(x, x)).figure()
+
+    def render(width):
+        return fig.build_payload(px_width=width)[0]["traces"][0]["drill_seq"]
+
+    first = render(8192)
+    assert render(8192) == first
+    for i in range(DRILL_HISTORY_KEEP + 1):
+        fig.decimate_view(i, i + 100, 256)
+        fig._export_copy().build_payload(px_width=300 + i)
+    assert fig.pick(0, 1, first)["x"] == 1
+    for width in range(300, 300 + DRILL_HISTORY_KEEP):
+        current = render(width)
+    assert fig.pick(0, 1, first) is None
+    assert fig.pick(0, 1, current) is not None
+    fig.append(0, [12000], [12000])
+    assert fig.pick(0, 1, current) is None
+
+
+def test_browser_echoes_overview_id_on_hover_and_fallback(tmp_path):
+    from conftest import probe_document, run_browser_probe
+    from xy.export import find_chromium
+
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("Chromium unavailable")
+    x = np.arange(12000.0)
+    chart = xy.chart(xy.line(x, x))
+    script = """
+    <script>
+    const v = window.__fcProbeView;
+    v._drawNow();
+    const g = v.gpuTraces[0], requests = [];
+    v.comm = {send: msg => {if (msg.type === "pick") requests.push(msg.drill_seq)}};
+    const pick = () => v._showTooltip({g: v._coveringTrace(g), trace: 0, index: 1}, 50, 50);
+    pick();
+    g._decimatedRefined = true;
+    g._decimatedWindow = [100, 200];
+    g._m4Seq = 999;
+    pick();
+    document.body.setAttribute("data-overview", JSON.stringify({
+        expected: g.trace.drill_seq, requests,
+    }));
+    </script>
+    """
+    result = run_browser_probe(
+        chromium,
+        probe_document(chart, script),
+        tmp_path / "overview.html",
+        "data-overview",
+        label="M4 overview picks",
+    )
+    assert result.get("expected") is not None
+    assert result["requests"] == [result["expected"]] * 2
