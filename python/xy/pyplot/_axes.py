@@ -43,6 +43,7 @@ from ._artists import (
     PolyCollection,
     Text,
     _attach_line_marker,
+    _collection_rows,
     _PatchFacade,
     unit_converted_values,
 )
@@ -1891,6 +1892,16 @@ class Axes(PlotTypeMixin):
             self._y2_of._clear_right_axis()
         keep = {"x", "y2"} if self._twin is not None else set()
         self._entries[:] = [e for e in self._entries if e.get("y_axis") in keep]
+        # The surviving group owns its shared scale and ticker state, even
+        # when this panel became the source after another panel was removed.
+        for dim in ("x", "y"):
+            if self._shared_axis_sources.get(dim) is self and any(
+                ax is not self and ax._shared_ticker_source(dim) is self for ax in root.axes
+            ):
+                shared: dict[str, Any] = {}
+                self._copy_shared_axis_state(dim, shared)
+                self._axis[dim] = shared
+                keep.add(dim)
         self._current_image = None
         self._owned_artists.clear()
         self._containers.clear()
@@ -7432,7 +7443,10 @@ class Axes(PlotTypeMixin):
         source = self._shared_ticker_source(axis)
         if source is self:
             return
-        source_props = source._axis[axis]
+        source._copy_shared_axis_state(axis, props)
+
+    def _copy_shared_axis_state(self, axis: str, props: dict[str, Any]) -> None:
+        source_props = self._axis[axis]
         for name in (
             "domain",
             "reverse",
@@ -7658,6 +7672,13 @@ class Axes(PlotTypeMixin):
                 children.append(xy.line(x=x, y=y, **kw, **axis_kw))
             elif kind == "scatter":
                 kw = dict(kw)
+                if "_offset_count" in e:
+                    # Collection properties cycle independently of offsets.
+                    # Keep the source arrays intact across shrink/grow edits.
+                    n = e["_offset_count"]
+                    for key in ("color", "stroke", "size", "stroke_width", "_artist_alpha"):
+                        if key in kw:
+                            kw[key] = _collection_rows(kw[key], n)
                 if "_mpl_line_marker_path_points" in e:
                     stroke_points = float(e["_mpl_line_marker_stroke_points"])
                     kw["stroke_width"] = stroke_points * self._point_scale()

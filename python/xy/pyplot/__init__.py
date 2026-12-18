@@ -67,6 +67,7 @@ from ._mplfig import Figure, GridSpec, SubFigure
 from ._rc import _PropCycle, rc, rc_context, rcdefaults
 from ._rc import rcParams as _native_rc_params
 from ._state import (
+    _pending_figure,
     all_figures,
     close,
     figlabels,
@@ -389,18 +390,18 @@ def subplots(
             "or pass clear=True to subplots() to replace its contents."
         )
     # Remaining kwargs are matplotlib's **fig_kw, forwarded to figure().
-    fig = _native_figure(figsize=figsize, dpi=dpi, toolbar=toolbar, **kwargs)
-    axes = fig.subplots(
-        nrows,
-        ncols,
-        sharex=sharex,
-        sharey=sharey,
-        squeeze=squeeze,
-        width_ratios=width_ratios,
-        height_ratios=height_ratios,
-        gridspec_kw=gridspec_kw,
-        subplot_kw=subplot_kw,
-    )
+    with _pending_figure(figsize=figsize, dpi=dpi, toolbar=toolbar, **kwargs) as fig:
+        axes = fig.subplots(
+            nrows,
+            ncols,
+            sharex=sharex,
+            sharey=sharey,
+            squeeze=squeeze,
+            width_ratios=width_ratios,
+            height_ratios=height_ratios,
+            gridspec_kw=gridspec_kw,
+            subplot_kw=subplot_kw,
+        )
     return fig, axes
 
 
@@ -430,8 +431,8 @@ def subplot_mosaic(
     figsize = kwargs.pop("figsize", None)
     dpi = kwargs.pop("dpi", None)
     layout = kwargs.pop("layout", None)
-    fig = _native_figure(None, figsize=figsize, dpi=dpi, layout=layout)
-    axes = fig.subplot_mosaic(mosaic, **kwargs)
+    with _pending_figure(None, figsize=figsize, dpi=dpi, layout=layout) as fig:
+        axes = fig.subplot_mosaic(mosaic, **kwargs)
     return fig, cast(dict[Any, AxesResult], axes)
 
 

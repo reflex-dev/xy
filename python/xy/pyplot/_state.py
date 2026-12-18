@@ -7,6 +7,8 @@ activates, gcf/gca materialize on demand, close() forgets.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 # Runtime import so `typing.get_type_hints(gca)` resolves; `_axes` never
@@ -36,6 +38,18 @@ def figure(
     current (the target of `gcf`/`gca`). Use ``clear=True`` to reset
     an existing figure in place.
     """
+    with _pending_figure(num, figsize, dpi, **kwargs) as fig:
+        return fig
+
+
+@contextmanager
+def _pending_figure(
+    num: Optional[Union[int, str]] = None,
+    figsize: Optional[tuple[float, float]] = None,
+    dpi: Optional[float] = None,
+    **kwargs: Any,
+) -> Iterator[Figure]:
+    """Publish a figure only once its requested axes have been built."""
     toolbar = kwargs.pop("toolbar", None)
     layout = kwargs.pop("layout", None)
     clear = kwargs.pop("clear", False)
@@ -45,6 +59,9 @@ def figure(
         num = max(_figures) + 1 if _figures else 1
     key = num if isinstance(num, int) else hash(num)
     fig = _figures.get(key)
+    # Clearing replaces containers wholesale. Keep the previous ones alive
+    # until subplot construction succeeds, without copying any artist data.
+    previous = vars(fig).copy() if fig is not None and clear else None
     if fig is None:
         fig = Figure(
             key,
@@ -59,14 +76,20 @@ def figure(
         fig._dpi = dpi or fig._dpi
         fig._toolbar = toolbar if toolbar is not None else fig._toolbar
         fig._invalidate()
-    if clear:
-        fig.clear()
-    if (key not in _figures or clear) and layout not in (None, "none"):
-        # Deferred until the axes and their content have been added.
-        fig.tight_layout()
+    try:
+        if previous is not None:
+            fig._reset_contents()
+        if (key not in _figures or clear) and layout not in (None, "none"):
+            fig.tight_layout()
+        yield fig
+    except BaseException:
+        if previous is not None:
+            vars(fig).update(previous)
+        raise
+    if previous is not None:
+        fig._detach_panels(previous["_axes"])
     _figures[key] = fig
     _figures.move_to_end(key)
-    return fig
 
 
 def gcf() -> Figure:

@@ -146,7 +146,10 @@ class Artist:
             self._visible_opacity = float(self._entry["kwargs"].get("opacity", 1.0))
         self._visible = visible
         for entry in self._owned_entries():
-            entry["kwargs"]["opacity"] = self._visible_opacity if visible else 0.0
+            opacity = self._visible_opacity if visible else 0.0
+            entry["kwargs"]["opacity"] = opacity
+            if _LINE_MARKER in entry:
+                entry[_LINE_MARKER]["kwargs"]["opacity"] = opacity
         self._touch()
 
     def get_visible(self) -> bool:
@@ -436,6 +439,15 @@ class _LegendElementHandle:
         self._entry = entry
 
 
+def _collection_rows(values: Any, n: int) -> Any:
+    """Cycle per-point properties for the current offsets, keeping colors intact."""
+    if not isinstance(values, np.ndarray) or not values.ndim or len(values) == n:
+        return values
+    if n < len(values):
+        return values[:n]
+    return np.resize(values, (n, *values.shape[1:]))
+
+
 class PathCollection(Artist):
     """Handle for plt.scatter marks."""
 
@@ -454,17 +466,16 @@ class PathCollection(Artist):
         if arr.ndim != 2 or arr.shape[1] != 2:
             raise ValueError("offsets must have shape (N, 2) or (2,)")
         self._entry["x"], self._entry["y"] = arr.T.copy()
+        self._entry["_offset_count"] = len(arr)
         self._touch()
 
     def _count(self) -> int:
         return len(np.asarray(self._entry.get("x", [])).reshape(-1))
 
     def get_facecolors(self) -> np.ndarray:
-        return resolve_rgba_array(
-            self._entry["kwargs"].get("color", "transparent"),
-            self._count(),
-            "collection facecolors",
-        )
+        n = self._count()
+        color = self._entry["kwargs"].get("color", "transparent")
+        return resolve_rgba_array(_collection_rows(color, n), n, "collection facecolors")
 
     get_facecolor = get_facecolors
 
@@ -478,7 +489,8 @@ class PathCollection(Artist):
 
     def get_edgecolors(self) -> np.ndarray:
         stroke = self._entry["kwargs"].get("stroke", self._entry["kwargs"].get("color"))
-        return resolve_rgba_array(stroke, self._count(), "collection edgecolors")
+        n = self._count()
+        return resolve_rgba_array(_collection_rows(stroke, n), n, "collection edgecolors")
 
     get_edgecolor = get_edgecolors
 

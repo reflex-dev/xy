@@ -847,12 +847,19 @@ class Figure:
 
     def clear(self, keep_observers: bool = False) -> None:
         del keep_observers  # compat-noop: the shim has no observer registry
-        for ax in self._axes:
+        self._detach_panels(self._axes)
+        self._reset_contents()
+
+    @staticmethod
+    def _detach_panels(axes: list[Axes]) -> None:
+        for ax in axes:
             ax.figure = None
             if ax._twin is not None:
                 ax._twin.figure = None
+
+    def _reset_contents(self) -> None:
         self._axes = []
-        self._tree.clear()
+        self._tree = FigureTree(self)
         self.subfigs = []
         self._current_ax = None
         self._nrows, self._ncols = 1, 1
@@ -3281,5 +3288,7 @@ def apply_sharing(fig: Figure, sharex: Any, sharey: Any) -> None:
             if not group:
                 continue
             source = fig._axes[group[0]]
-            for index in group:
+            # Only followers need a source. A self-reference later identifies
+            # a follower that inherited the source state after delaxes.
+            for index in group[1:]:
                 fig._axes[index]._shared_axis_sources[axis] = source
