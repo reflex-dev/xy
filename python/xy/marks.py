@@ -1347,6 +1347,15 @@ def _error_extent(
     return center - lower_amount, center + upper_amount
 
 
+def _distinct_position_gaps(positions: np.ndarray) -> np.ndarray:
+    """Spacing between distinct finite positions, skipping the sort for ordered data."""
+    finite = positions[np.isfinite(positions)]
+    gaps = np.diff(finite)
+    if (gaps < 0.0).any():
+        return np.diff(np.unique(finite))
+    return gaps[gaps > 0.0]
+
+
 def _split_by_positions(
     vals: np.ndarray, positions: np.ndarray
 ) -> tuple[list[np.ndarray], np.ndarray]:
@@ -1449,15 +1458,6 @@ def _contour_segments(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Extract flat contour segments through the native marching-squares kernel."""
     return kernels.marching_squares(z, x_coords, y_coords, levels, corner_mask=corner_mask)
-
-
-def _distinct_position_gaps(positions: np.ndarray) -> np.ndarray:
-    """Spacing between distinct finite positions, skipping the sort for ordered data."""
-    finite = positions[np.isfinite(positions)]
-    gaps = np.diff(finite)
-    if (gaps < 0.0).any():
-        return np.diff(np.unique(finite))
-    return gaps[gaps > 0.0]
 
 
 def _bar_like(
