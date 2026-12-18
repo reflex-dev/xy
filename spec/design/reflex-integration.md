@@ -449,7 +449,10 @@ into the web build, so the file ships with every compile — including
 backend running. Content addressing makes writes idempotent across workers
 and recompiles (prod workers re-evaluate stateful pages but skip writing,
 mirroring `rx.asset`'s backend-only guard) and makes the browser cache
-correct for free. What this tier gives up, deliberately: kernel round-trips
+correct for free. The build shares the figure's columns and starts a fresh
+pick history so live mounts keep their row mappings and their zoom or
+resize history cannot change the asset URL.
+What this tier gives up, deliberately: kernel round-trips
 (deep drilldown past the shipped tiers, exact server picks, streaming) and
 semantic events.
 

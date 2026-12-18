@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional, Self
 
 import numpy as np
 
-from . import _dodge, _linkgeom, _validate, channels, interaction, kernels, lod
+from . import _dodge, _linkgeom, _validate, channels, config, interaction, kernels, lod
 from ._trace import Trace
 from .columns import Column
 from .config import (
@@ -18,7 +18,6 @@ from .config import (
     DENSITY_GRID,
     DENSITY_SAMPLE_SEED,
     DENSITY_SAMPLE_TARGET,
-    DRILL_SEQ_KEY,
     MAX_ANIMATION_MATCH_ROWS,
     PROTOCOL_VERSION,
 )
@@ -303,6 +302,15 @@ class PayloadMixin(_Host):
 
         snapshot = copy(self)
         snapshot.traces = [copy(trace) for trace in self.traces]
+        # Start each standalone document with its own pick IDs. Live zoom
+        # and resize history must never change the bytes of a static asset.
+        for trace in snapshot.traces:
+            trace.drill_seq = 0
+            trace.overviews = None
+            trace.drill_history = {}
+            trace.drill_mode = False
+            trace.shipped_sel = None
+            trace.row_mapping_ready = False
         return snapshot
 
     def _build_raster_payload(
@@ -673,7 +681,7 @@ class PayloadMixin(_Host):
         t.shipped_sel = sel
         t.row_mapping_ready = True
         if decimate:
-            entry[DRILL_SEQ_KEY] = lod.remember_overview(t, sel)
+            entry[config.DRILL_SEQ_KEY] = lod.remember_overview(t, sel)
         return entry
 
     def _emit_area(
@@ -980,7 +988,7 @@ class PayloadMixin(_Host):
         }
         # A wide view can be direct while another view samples these rows.
         if t.kind in {"errorbar", "stem"} and t.count and t.count > _MIN_SEGMENT_BUDGET:
-            entry[DRILL_SEQ_KEY] = lod.remember_overview(t, rows)
+            entry[config.DRILL_SEQ_KEY] = lod.remember_overview(t, rows)
         if t.color_ch is not None:
             entry["color"], _size = self._ship_channels(t, source_sel, pw.ship_scalar, pw.ship_u8)
         self._ship_trace_styles(entry, t, source_sel, pw)

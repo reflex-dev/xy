@@ -128,11 +128,11 @@ def _wire_row(row: dict[str, Any]) -> dict[str, Any]:
 def _wire_pick(
     fig: "Figure", trace_id: int, index: int, drill_seq: int | None
 ) -> dict[str, Any] | None:
-    # Only the local Figure.pick caller knows it means the last build.
-    # A remote unversioned index is ambiguous across concurrent mounts.
+    # Even the first subset can receive a queued hit from a direct view
+    # that an append just replaced. Only local Figure.pick defaults to it.
     if drill_seq is None and 0 <= trace_id < len(fig.traces):
-        overviews = fig.traces[trace_id].overviews
-        if overviews and len(overviews) > 1:
+        trace = fig.traces[trace_id]
+        if trace.overviews or trace.drill_mode:
             return None
     return fig.pick(trace_id, index, drill_seq)
 

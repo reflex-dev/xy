@@ -279,7 +279,7 @@ def compose_html(
     payloads = []
     for index, chart in enumerate(charts):
         figure = chart.figure()
-        spec, blob = figure.build_payload()
+        spec, blob = figure._export_copy().build_payload()
         # Exact chart size: absolute placement relies on the panel's plot box
         # landing on its matplotlib rect, so a dense grid's sub-120px panels
         # must not be inflated here (the client honors small explicit sizes).

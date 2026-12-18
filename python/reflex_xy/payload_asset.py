@@ -66,7 +66,7 @@ def payload_asset(chart_or_figure: Any) -> str:
     from reflex.assets import AssetPathStr
 
     figure = _figure_of(chart_or_figure)
-    spec, blob = figure.build_payload()
+    spec, blob = figure._export_copy().build_payload()
     frame = encode_frame(spec, [blob])
     digest = hashlib.sha256(frame).hexdigest()[:_DIGEST_CHARS]
     name = f"{digest}{_SUFFIX}"

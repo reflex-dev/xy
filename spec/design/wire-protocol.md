@@ -94,9 +94,11 @@ drilled point subset, an M4 window or a width-dependent overview.
 The client echoes this ID even on first paint and when drawing the retained
 overview during refinement. Different widths can yield different rows for the
 same vertex. The kernel keeps up to eight distinct overview maps per trace,
-independent of refinement traffic. When several maps exist, a remote
-index without an ID yields no row. Local `Figure.pick` still defaults to the
-latest build. A versioned pick translates
+independent of refinement traffic. Remote index-based picks and clicks must
+echo the ID whenever the overview or drill carries one. A missing ID yields
+no row, even on the first subset, because an unversioned hit can still be
+in flight from a direct view before an append changed tiers. Local
+`Figure.pick` still defaults to the latest build. A versioned pick translates
 through the kernel's bounded subset history when it is still remembered (the
 client may be drawing a retired cached point window, LOD doc T13) and
 resolves to `row: null` otherwise — never to a row in a dead index space.

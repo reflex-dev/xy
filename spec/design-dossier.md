@@ -1159,7 +1159,9 @@ means uniform in the axis's scale coordinates, not in raw data. Concretely:
   samples differ. Each trace keeps up to eight distinct overview mappings
   and echoes their IDs on picks. Refined windows share the
   bounded subset history used for point drills (§17). Static export and
-  inspection isolate their own mappings. A data change invalidates that
+  inspection start with empty mapping histories and a fresh ID sequence.
+  Identical figures produce identical standalone payloads even after live
+  mounts resize or zoom. A data change invalidates that
   trace's remembered windows. See `tests/test_pick_rows.py`.
 - **M4 line decimation** buckets on transformed x (first paint and
   `decimate_view`) so each bucket is one screen column; the selected rows ship
