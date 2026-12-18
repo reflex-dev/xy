@@ -544,9 +544,14 @@ def test_channel_report_includes_direct_rgba_and_style_arrays():
 def test_channel_report_counts_overlapping_rgba_and_opacity_once(offset):
     n = 4
     data = np.linspace(0, 1, 5 * n)
+    # Borrow both views. Writable inputs may be captured in separate snapshots.
+    data.flags.writeable = False
     rgba = data[: 4 * n].reshape(n, 4)
     opacity = data[offset : offset + n]
     chart = xy.chart(xy.scatter(np.arange(n), np.arange(n), color=rgba, opacity=opacity))
+    trace = chart.figure().traces[0]
+    assert np.shares_memory(trace.color_ch.rgba, data)
+    assert np.shares_memory(trace.style_channels["opacity"].values, data)
     assert chart.memory_report()["channel_bytes"] == max(4 * n, offset + n) * data.itemsize
 
 
