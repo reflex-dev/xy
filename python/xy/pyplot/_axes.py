@@ -32,6 +32,7 @@ from .. import _textblock
 from .._typing import ArrayLike, ColorLike, ColorsLike, LimitsLike, Scalar
 from ..components import _polar_axis_kwargs
 from ._artists import (
+    _LINE_MARKER,
     Artist,
     AxesImage,
     BarContainer,
@@ -41,7 +42,10 @@ from ._artists import (
     PathCollection,
     PolyCollection,
     Text,
+    _attach_line_marker,
+    _collection_rows,
     _PatchFacade,
+    _set_collection_size_range,
     unit_converted_values,
 )
 from ._colors import (
@@ -989,6 +993,43 @@ class _TickLabel:
         return self._axes._tick_rotation_modes.get(self._axis) or "default"
 
 
+class _ClearedSharedView:
+    """A shared source clear resets the view but leaves autoscale enabled."""
+
+    def __init__(self, source: Axes, axis: str) -> None:
+        # Matplotlib keeps the old dataLim until the first new plot on the
+        # cleared panel. Keep only the bounds, never the cleared arrays.
+        self.previous = self._bounds(source, axis)
+        self.domain: tuple[float, float] | None = (0.0, 1.0)
+
+    @staticmethod
+    def _bounds(panel: Axes, axis: str) -> tuple[float, float] | None:
+        lo, hi = math.inf, -math.inf
+        for values, needs_filter in panel._iter_entry_arrays(axis):
+            valid = np.isfinite(values) if needs_filter else True
+            lo = min(lo, float(values.min(where=valid, initial=math.inf)))
+            hi = max(hi, float(values.max(where=valid, initial=-math.inf)))
+        return (lo, hi) if lo <= hi else None
+
+    def resolve(self, source: Axes, axis: str) -> tuple[float, float]:
+        if self.domain is None:
+            bounds = [self.previous] if self.previous is not None else []
+            for panel in _SharedAxesGroup(axis).get_siblings(source):
+                limits = self._bounds(panel, axis)
+                if limits is not None:
+                    bounds.append(limits)
+            if not bounds:
+                return (0.0, 1.0)
+            lo = min(p[0] for p in bounds)
+            hi = max(p[1] for p in bounds)
+            if lo == hi:
+                half = abs(lo) * 0.05 or 0.05
+                lo, hi = lo - half, hi + half
+            pad = (hi - lo) * source._effective_margin(axis)
+            self.domain = (lo - pad, hi + pad)
+        return self.domain
+
+
 class _SharedAxesGroup:
     """matplotlib's shared-axes Grouper over the shim's shared props dicts."""
 
@@ -1485,10 +1526,13 @@ def _patch_edge_color(patch: Any) -> Any:
 
 
 class Axes(PlotTypeMixin):
+    _cleared_shared_views: dict[str, _ClearedSharedView] | None = None
+
     def __init__(self, figure: Any, *, y2_of: Optional["Axes"] = None) -> None:
         self.figure = figure
         self._entries: list[dict[str, Any]] = []
         self._owned_artists: list[Any] = []
+        self._current_image: Any = None
         self._containers: list[Any] = []
         self._axis: dict[str, dict[str, Any]] = {"x": {}, "y": {}, "y2": {}}
         self._title: Optional[str] = None
@@ -1628,9 +1672,9 @@ class Axes(PlotTypeMixin):
 
     def remove(self) -> None:
         """Remove this axes from its figure."""
-        if self.figure is None or self not in self.figure._axes:
+        if self.figure is None:
             raise ValueError("Axes is not attached to a figure")
-        self.figure.delaxes(self)
+        self.get_figure(root=True).delaxes(self)
 
     def _load_rc_chrome(self) -> None:
         """Snapshot the rcParams-derived color cycle, theme, and chrome styles.
@@ -1699,24 +1743,22 @@ class Axes(PlotTypeMixin):
         host._invalidate()
 
     def _register_artist(self, artist: Any) -> None:
-        host = self._y2_of or self
-        if artist not in host._owned_artists:
-            host._owned_artists.append(artist)
+        if artist not in self._owned_artists:
+            self._owned_artists.append(artist)
 
     def _unregister_artist(self, artist: Any) -> None:
-        host = self._y2_of or self
-        if artist in host._owned_artists:
-            host._owned_artists.remove(artist)
+        if artist in self._owned_artists:
+            self._owned_artists.remove(artist)
+        if artist is self._current_image:
+            self._current_image = None
 
     def _register_container(self, container: Any) -> None:
-        host = self._y2_of or self
-        if container not in host._containers:
-            host._containers.append(container)
+        if container not in self._containers:
+            self._containers.append(container)
 
     def _unregister_container(self, container: Any) -> None:
-        host = self._y2_of or self
-        if container in host._containers:
-            host._containers.remove(container)
+        if container in self._containers:
+            self._containers.remove(container)
 
     @property
     def lines(self) -> list[Any]:
@@ -1845,6 +1887,15 @@ class Axes(PlotTypeMixin):
             if spec["name"] != "linear":
                 _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
         host._entries.append(entry)
+        if host._cleared_shared_views:
+            for dim, view in host._cleared_shared_views.items():
+                if dim == "y" and self._y2_of is not None:
+                    continue
+                if host._shared_ticker_source(dim) is host:
+                    view.previous = None
+                view.domain = None
+                if dim == "y":
+                    host._invalidate_shared_ticker_axis(dim)
         for axis in ("x", "y"):
             key = "y2" if axis == "y" and self._y2_of is not None else axis
             if key in host._tick_expanded_domains:
@@ -1858,6 +1909,17 @@ class Axes(PlotTypeMixin):
         host._invalidate()
         return entry
 
+    def _clear_right_axis(self) -> None:
+        """Remove a twin's part of the shared render stream and axis state."""
+        self._entries[:] = [entry for entry in self._entries if entry.get("y_axis") != "y2"]
+        self._axis["y2"] = {}
+        self._scale_specs["y2"] = {"name": "linear"}
+        self._tickers = {key: value for key, value in self._tickers.items() if key[0] != "y2"}
+        self._explicit_domains.discard("y2")
+        self._tick_expanded_domains.discard("y2")
+        self._auto_scale_axis_ticks.discard("y2")
+        self._invalidate()
+
     def clear(self) -> None:
         """Reset the axes to a pristine state, removing every plotted thing.
 
@@ -1865,19 +1927,52 @@ class Axes(PlotTypeMixin):
         limits, scales, ticks, title, legend, grid, aspect, and the color
         cycle to their rc defaults. ``cla`` is an alias of this method.
         """
-        self._entries.clear()
+        root = self.get_figure(root=True)
+        for child in root.axes:
+            if child._inset_parent is self:
+                root.delaxes(child)
+        if self._inset_layout_base is not None:
+            self._figure_rect = self._inset_layout_base
+            self._inset_layout_base = None
+        # The two Axes own their artists separately, but share a render
+        # stream and x transform on the host. Keep the surviving twin's
+        # transformed coordinates and authored limits paired with its data.
+        if self._y2_of is not None:
+            self._y2_of._clear_right_axis()
+        keep = {"x", "y2"} if self._twin is not None else set()
+        # The surviving group owns its shared scale and ticker state, even
+        # when this panel became the source after another panel was removed.
+        for dim in ("x", "y"):
+            if self._shared_axis_sources.get(dim) is self and any(
+                ax is not self and ax._shared_ticker_source(dim) is self for ax in root.axes
+            ):
+                shared: dict[str, Any] = {}
+                self._copy_shared_axis_state(dim, shared)
+                self._axis[dim] = shared
+                keep.add(dim)
+            elif dim not in keep and dim not in self._shared_axis_sources and len(root._axes) > 1:
+                siblings = [ax for ax in root._axes if ax._shared_ticker_source(dim) is self]
+                if len(siblings) > 1:
+                    view = _ClearedSharedView(self, dim)
+                    for panel in siblings:
+                        if panel._cleared_shared_views is None:
+                            panel._cleared_shared_views = {}
+                        panel._cleared_shared_views[dim] = view
+                        if panel is not self and panel._axis[dim] is self._axis[dim]:
+                            panel._axis[dim] = {}
+                        panel._chart = None
+        self._entries[:] = [e for e in self._entries if e.get("y_axis") in keep]
+        self._current_image = None
         self._owned_artists.clear()
         self._containers.clear()
-        self._axis = {"x": {}, "y": {}, "y2": {}}
         self._secondary_axes.clear()
-        self._scale_specs = {
-            "x": {"name": "linear"},
-            "y": {"name": "linear"},
-            "y2": {"name": "linear"},
-        }
-        self._auto_scale_axis_ticks = set()
-        self._tick_expanded_domains = set()
-        self._tickers = {}
+        for key in ("x", "y", "y2"):
+            if key not in keep:
+                self._axis[key] = {}
+                self._scale_specs[key] = {"name": "linear"}
+        self._auto_scale_axis_ticks.intersection_update(keep)
+        self._tick_expanded_domains.intersection_update(keep)
+        self._tickers = {key: value for key, value in self._tickers.items() if key[0] in keep}
         self._tick_rotation_modes = {"x": None, "y": None}
         self._tick_sides = {
             "x": {"bottom": True, "top": False},
@@ -1920,7 +2015,7 @@ class Axes(PlotTypeMixin):
         }
         self._margin_overrides = set()
         self._tight = None
-        self._explicit_domains = set()
+        self._explicit_domains.intersection_update(keep)
         self._grid = bool(rcParams["axes.grid"])
         self._grid_axes = {"x": self._grid, "y": self._grid}
         self._minor_grid_axes = {"x": False, "y": False}
@@ -1935,7 +2030,6 @@ class Axes(PlotTypeMixin):
         if self._projection == "polar":
             self._set_projection("polar")
         self._chart = None
-        self._twin = None
         self.xaxis = _AxisProxy(self, "x")
         self.yaxis = _AxisProxy(self, "y")
         self.spines = _SpineProxy(self)
@@ -2231,9 +2325,7 @@ class Axes(PlotTypeMixin):
                         },
                     },
                 )
-                # The overlay marks the same Line2D; it must not claim its own
-                # legend slot when labels are assigned positionally.
-                overlay["_legend_skip"] = True
+                _attach_line_marker(entry, overlay)
         handle = Line2D(self, entry)
         if transform is not None:
             handle._transform = transform
@@ -2398,16 +2490,7 @@ class Axes(PlotTypeMixin):
             entry_kwargs["_artist_alpha"] = (
                 scalar_float(alpha) if np.isscalar(alpha) else np.asarray(alpha, dtype=np.float64)
             )
-        if isinstance(size_px, np.ndarray) and size_px.size:
-            # matplotlib s= is absolute (points²); pin the engine's size range
-            # to the converted pixel values so normalization is the identity
-            # instead of compressing everything into the default 2-18 px band.
-            size_values = np.asarray(size_px, dtype=np.float64)
-            finite_sizes = size_values[np.isfinite(size_values)]
-            if finite_sizes.size:
-                lo_px, hi_px = float(finite_sizes.min()), float(finite_sizes.max())
-                if hi_px > lo_px:
-                    entry_kwargs["size_range"] = (lo_px, hi_px)
+        _set_collection_size_range(entry_kwargs)
         if c is None:
             entry_kwargs["color"] = self._next_color()
         elif isinstance(c, str) or single_numeric_color:
@@ -4308,6 +4391,14 @@ class Axes(PlotTypeMixin):
         host._tick_expanded_domains.discard("x")
         host._invalidate_shared_ticker_axis("x")
 
+    def _view_limits(self, source: Axes, key: str) -> tuple[float, float]:
+        domain = source._axis[key].get("domain")
+        if domain is not None:
+            return domain
+        if source._cleared_shared_views and key in source._cleared_shared_views:
+            return source._cleared_shared_views[key].resolve(source, key)
+        return self._auto_domain("x" if key == "x" else "y")
+
     def get_xlim(self) -> tuple[float, float]:
         """The current x view limits, in data space and display order."""
         host = (self._y2_of or self)._shared_ticker_source("x")
@@ -4317,7 +4408,7 @@ class Axes(PlotTypeMixin):
             # theta-limit setters/getters below; automatic Cartesian x padding
             # must never become an authored sector.
             return (0.0, 2.0 * math.pi)
-        lo, hi = host._axis["x"].get("domain", self._auto_domain("x"))
+        lo, hi = self._view_limits(host, "x")
         lo, hi = map(
             float,
             _scale_values(np.asarray((lo, hi)), host._scale_specs["x"], inverse=True),
@@ -4376,7 +4467,7 @@ class Axes(PlotTypeMixin):
         base = self._y2_of or self
         key = "y2" if self._y2_of is not None else "y"
         host = base._shared_ticker_source(key)
-        lo, hi = host._axis[key].get("domain", self._auto_domain("y"))
+        lo, hi = self._view_limits(host, key)
         lo, hi = map(
             float,
             _scale_values(np.asarray((lo, hi)), host._scale_specs[key], inverse=True),
@@ -5427,8 +5518,7 @@ class Axes(PlotTypeMixin):
 
     def get_lines(self) -> list[Line2D]:
         """The `Line2D` artists on this axes, in creation order."""
-        host = self._y2_of or self
-        return [artist for artist in host._owned_artists if isinstance(artist, Line2D)]
+        return self.lines
 
     def get_shared_x_axes(self) -> _SharedAxesGroup:
         """matplotlib's shared-x Grouper view over the figure's axes."""
@@ -5479,8 +5569,13 @@ class Axes(PlotTypeMixin):
 
     def get_legend(self) -> Any:
         """Return the current legend artist, or ``None`` when hidden."""
+        return self._legend_handle if self._legend else None
+
+    def _legend_entries(self) -> Iterator[dict[str, Any]]:
         host = self._y2_of or self
-        return host._legend_handle if host._legend else None
+        for entry in host._entries:
+            if (entry.get("y_axis") == "y2") == (self._y2_of is not None):
+                yield entry
 
     def get_legend_handles_labels(self) -> tuple[list[Any], list[str]]:
         """Handles and labels of the entries that would appear in the legend.
@@ -5490,20 +5585,24 @@ class Axes(PlotTypeMixin):
         """
         from ._artists import ErrorbarContainer
 
-        host = self._y2_of or self
         errorbar_containers = {
             id(container._artist._entry): container
-            for container in host._containers
+            for container in self._containers
             if isinstance(container, ErrorbarContainer)
         }
         bar_containers = {
             id(container._entry): container
-            for container in host._containers
+            for container in self._containers
             if isinstance(container, BarContainer) and container._entry.get("kind") == "bar"
+        }
+        owned = {
+            id(artist._entry): artist
+            for artist in self._owned_artists
+            if isinstance(artist, Artist)
         }
         handles: list[Any] = []
         labels: list[str] = []
-        for entry in host._entries:
+        for entry in self._legend_entries():
             patch_labels = entry.get("patch_labels")
             if patch_labels is not None:
                 container = bar_containers.get(id(entry))
@@ -5521,9 +5620,10 @@ class Axes(PlotTypeMixin):
                 continue
             label = entry.get("kwargs", {}).get("name")
             if label and not str(label).startswith("_"):
-                handles.append(Artist(self, entry))
+                handle = owned.get(id(entry))
+                handles.append(handle if handle is not None else Artist(self, entry))
                 labels.append(str(label))
-        for container in host._containers:
+        for container in self._containers:
             if not isinstance(container, (BarContainer, ErrorbarContainer)):
                 continue
             if isinstance(container, BarContainer) and container._entry.get("kind") != "bar":
@@ -5895,12 +5995,11 @@ class Axes(PlotTypeMixin):
         ``add_patch()``/``add_collection()``.
         """
         if isinstance(artist, Legend):
-            host = self._y2_of or self
-            artist._attach(host)
-            host._extra_legends.append(artist)
-            if artist is host._legend_artist:
-                host._legend_artist = None
-            host._invalidate()
+            artist._attach(self)
+            self._extra_legends.append(artist)
+            if artist is self._legend_artist:
+                self._legend_artist = None
+            self._invalidate()
             return artist
         if hasattr(artist, "get_array"):
             data = artist.get_array()
@@ -6440,9 +6539,6 @@ class Axes(PlotTypeMixin):
         kwargs = {} if kwargs is None else dict(kwargs)
         if scale not in ("linear", "log", "symlog", "logit", "asinh", "function"):
             raise ValueError(f"unknown {axis} scale {scale!r}")
-        host = self._y2_of or self
-        key = "y2" if axis == "y" and self._y2_of is not None else axis
-        old = host._scale_specs[key]
         if scale == "linear" and kwargs:
             check_unsupported(kwargs, f"set_{axis}scale('linear')")
         base = 10.0
@@ -6531,6 +6627,14 @@ class Axes(PlotTypeMixin):
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
         if scale == "symlog" and new["subs"] is not None:
             new["subs"] = tuple(float(value) for value in new["subs"])
+        self._apply_scale(axis, new)
+
+    def _apply_scale(self, axis: str, new: dict[str, Any]) -> None:
+        """Re-express this panel's data and ticks with a parsed or shared scale."""
+        scale = new["name"]
+        host = self._y2_of or self
+        key = "y2" if axis == "y" and self._y2_of is not None else axis
+        old = host._scale_specs[key]
         if scale == "asinh" and new["linear_width"] <= 0:
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
         for entry in host._entries:
@@ -6575,7 +6679,7 @@ class Axes(PlotTypeMixin):
         axis_props = self._axis_props(axis)
         axis_props["type_"] = "log" if scale == "log" else None
         if scale == "log":
-            axis_props["nonpositive"] = nonpositive
+            axis_props["nonpositive"] = new["nonpositive"]
         else:
             axis_props.pop("nonpositive", None)
         self._invalidate()
@@ -7119,7 +7223,6 @@ class Axes(PlotTypeMixin):
         raise loudly. ``reverse=True`` reverses the resolved handle/label
         order. ``loc="best"`` picks the least occupied corner.
         """
-        host = self._y2_of or self
         reverse = bool(kwargs.pop("reverse", False))
         if len(args) >= 2:
             handles = list(args[0])
@@ -7127,57 +7230,39 @@ class Axes(PlotTypeMixin):
             if reverse:
                 handles.reverse()
                 labels.reverse()
-            legend_artist = Legend(host, handles, labels, **kwargs)
-            host._legend_handle = legend_artist
+            legend_artist = Legend(self, handles, labels, **kwargs)
+            self._legend_handle = legend_artist
             # An explicit handles/labels call defines the primary legend even
             # when the handles are proxy artists rather than plotted entries.
             # Freeze those items without renaming the underlying traces:
             # subsequent legend calls and secondary ``add_artist`` legends
             # must remain independent.
-            host._legend_options = dict(legend_artist._options)
-            if host._extra_legends:
+            self._legend_options = dict(legend_artist._options)
+            if self._extra_legends:
                 # Once a prior legend has been retained with add_artist(),
                 # keep the replacement primary legend in the same explicit
                 # artist layer so both boxes preserve their independent items.
-                host._legend_artist = legend_artist
-                host._legend_items = None
+                self._legend_artist = legend_artist
+                self._legend_items = None
             else:
-                host._legend_artist = None
-                host._legend_items = list(legend_artist.spec()["items"])
-        elif len(args) == 1:
-            # legend(labels): assign labels positionally to the plotted artists,
-            # skipping marker overlays that share their line's legend slot.
-            labels = args[0]
-            eligible = [entry for entry in host._entries if not entry.get("_legend_skip")]
-            for entry, label in zip(eligible, labels, strict=False):
-                entry.setdefault("kwargs", {})["name"] = _plain_text(label)
-            host._legend_artist = None
-            host._legend_items = None
-            handles, labels = host.get_legend_handles_labels()
-            if reverse:
-                handles.reverse()
-                labels.reverse()
-            host._legend_handle = Legend(host, handles, labels, **kwargs)
-            host._legend_options = dict(host._legend_handle._options)
-            if reverse:
-                # Automatic legends ordinarily let the renderer derive items
-                # from trace order. Freeze the reversed result so this call's
-                # explicit ordering survives materialization.
-                host._legend_items = list(host._legend_handle.spec()["items"])
+                self._legend_artist = None
+                self._legend_items = list(legend_artist.spec()["items"])
         else:
-            host._legend_artist = None
-            host._legend_items = None
-            handles, labels = host.get_legend_handles_labels()
+            if len(args) == 1:
+                eligible = (e for e in self._legend_entries() if not e.get("_legend_skip"))
+                for entry, label in zip(eligible, args[0], strict=False):
+                    entry.setdefault("kwargs", {})["name"] = _plain_text(label)
+            handles, labels = self.get_legend_handles_labels()
             if reverse:
                 handles.reverse()
                 labels.reverse()
-            host._legend_handle = Legend(host, handles, labels, **kwargs)
-            host._legend_options = dict(host._legend_handle._options)
-            if reverse:
-                host._legend_items = list(host._legend_handle.spec()["items"])
-        host._legend = True
-        host._invalidate()
-        return host._legend_handle
+            self._legend_handle = Legend(self, handles, labels, **kwargs)
+            self._legend_options = dict(self._legend_handle._options)
+            self._legend_artist = None
+            self._legend_items = list(self._legend_handle.spec()["items"]) if reverse else None
+        self._legend = True
+        self._invalidate()
+        return self._legend_handle
 
     def _compose_legend_options(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Translate legend() keyword styling into the engine's option dict.
@@ -7417,7 +7502,10 @@ class Axes(PlotTypeMixin):
         source = self._shared_ticker_source(axis)
         if source is self:
             return
-        source_props = source._axis[axis]
+        source._copy_shared_axis_state(axis, props)
+
+    def _copy_shared_axis_state(self, axis: str, props: dict[str, Any]) -> None:
+        source_props = self._axis[axis]
         for name in (
             "domain",
             "reverse",
@@ -7643,6 +7731,13 @@ class Axes(PlotTypeMixin):
                 children.append(xy.line(x=x, y=y, **kw, **axis_kw))
             elif kind == "scatter":
                 kw = dict(kw)
+                if "_offset_count" in e:
+                    # Collection properties cycle independently of offsets.
+                    # Keep the source arrays intact across shrink/grow edits.
+                    n = e["_offset_count"]
+                    for key in ("color", "stroke", "size", "stroke_width", "_artist_alpha"):
+                        if key in kw:
+                            kw[key] = _collection_rows(kw[key], n)
                 if "_mpl_line_marker_path_points" in e:
                     stroke_points = float(e["_mpl_line_marker_stroke_points"])
                     kw["stroke_width"] = stroke_points * self._point_scale()
@@ -7994,7 +8089,7 @@ class Axes(PlotTypeMixin):
         claimed = set() if claimed_trace_ids is None else claimed_trace_ids
         traces = list(core_figure.traces)
         line_factories = {"segments", "step", "stairs", "errorbar"}
-        for index, entry in enumerate(self._entries):
+        for entry in self._entries:
             kwargs = entry.get("kwargs") or {}
             name = kwargs.get("name")
             if not name or str(name).startswith("_"):
@@ -8022,12 +8117,8 @@ class Axes(PlotTypeMixin):
             gap_color = kwargs.get("_gapcolor")
             if isinstance(gap_color, str):
                 target.style["legend_gap_color"] = gap_color
-            if index + 1 >= len(self._entries):
-                continue
-            marker_entry = self._entries[index + 1]
-            if marker_entry.get("kind") != "scatter" or not marker_entry.get("_legend_skip"):
-                continue
-            target.style["legend_marker"] = _legend_marker_style(marker_entry)
+            if (marker_entry := entry.get(_LINE_MARKER)) is not None:
+                target.style["legend_marker"] = _legend_marker_style(marker_entry)
         return claimed
 
     def _plot_rect_px(
@@ -8707,7 +8798,18 @@ class Axes(PlotTypeMixin):
                 chart_padding = list(map(float, chart_padding))
                 chart_padding[1] += 26.0
         anchored_legends: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-        if self._legend and self._legend_artist is None and self._legend_options.get("anchor"):
+        legend_items = self._legend_items
+        if (
+            legend_items is None
+            and self._twin is not None
+            and self._legend_handle is not None
+            and self._legend_artist is None
+        ):
+            legend_items = self._legend_handle.spec()["items"]
+        # Empty explicit legends must not fall back to all named traces in a
+        # shared panel. The twin's legend remains an independent layer.
+        show_primary = self._legend and self._legend_artist is None and legend_items != []
+        if show_primary and self._legend_options.get("anchor"):
             _, labels = self.get_legend_handles_labels()
             if labels:
                 anchored_legends.append(
@@ -8716,6 +8818,11 @@ class Axes(PlotTypeMixin):
         extra_legend_artists = list(self._extra_legends)
         if self._legend_artist is not None:
             extra_legend_artists.append(self._legend_artist)
+        if self._twin is not None:
+            extra_legend_artists.extend(self._twin._extra_legends)
+            secondary = self._twin.get_legend()
+            if secondary is not None and secondary not in extra_legend_artists:
+                extra_legend_artists.append(secondary)
         for legend_artist in extra_legend_artists:
             legend_spec = legend_artist.spec()
             if legend_spec.get("anchor") and legend_spec.get("items"):
@@ -8829,6 +8936,11 @@ class Axes(PlotTypeMixin):
             )
         if aspect_domains is not None:
             x_props["domain"], y_props["domain"] = aspect_domains
+        if self._cleared_shared_views:
+            for dim, props in (("x", x_props), ("y", y_props)):
+                if dim in self._cleared_shared_views:
+                    props["domain"] = self._view_limits(self._shared_ticker_source(dim), dim)
+                    props.pop("margin", None)
         auto_tick_counts = self._auto_tick_counts(x_props, width, height)
         if (
             rcParams["axes.autolimit_mode"] == "round_numbers"
@@ -8893,7 +9005,7 @@ class Axes(PlotTypeMixin):
             children.append(secondary._component(index))
         if self._twin is not None:
             y2_props = {k: v for k, v in self._axis["y2"].items() if v is not None}
-            if "y" not in self._twin._explicit_domains and "y2" not in self._tick_expanded_domains:
+            if "y2" not in self._explicit_domains and "y2" not in self._tick_expanded_domains:
                 if self._twin._axis_is_dataless("y"):
                     y2_props["domain"] = (
                         self._twin._auto_domain("y")
@@ -8921,9 +9033,9 @@ class Axes(PlotTypeMixin):
             children.extend(self._twin._chart_children(resolved_domains=twin_domains))
             children.append(xy.y_axis(id="y2", side="right", **y2_props))
         legend_needs_best = False
-        if self._legend and self._legend_artist is not None:
+        if self._legend and not show_primary:
             children.append(xy.legend(show=False))
-        elif self._legend:
+        elif show_primary:
             legend_options = dict(self._legend_options)
             if legend_options.get("loc") in (None, "best"):
                 # Left unresolved here on purpose and filled in below, once the
@@ -8941,7 +9053,9 @@ class Axes(PlotTypeMixin):
             component_legend_options.pop("handlelength", None)
             component_legend_options.pop("handletextpad", None)
             children.append(xy.legend(**component_legend_options))
-        elif not any(entry.get("kwargs", {}).get("name") for entry in self._entries):
+        elif self._twin is not None or not any(
+            entry.get("kwargs", {}).get("name") for entry in self._entries
+        ):
             # Core XY can auto-create a continuous-color "value" legend.
             # An unlabeled Matplotlib collection must not acquire one.
             children.append(xy.legend(show=False))
@@ -9009,8 +9123,8 @@ class Axes(PlotTypeMixin):
             self._twin._apply_legend_handle_styles(core_figure, claimed_legend_traces)
         if self._legend and self._legend_artist is None and "border_pad" in self._legend_options:
             core_figure.legend_options["border_pad"] = self._legend_options["border_pad"]
-        if self._legend_items is not None:
-            core_figure.legend_options["items"] = list(self._legend_items)
+        if legend_items is not None:
+            core_figure.legend_options["items"] = list(legend_items)
         best_ranges: Optional[
             tuple[Optional[tuple[float, float]], Optional[tuple[float, float]]]
         ] = None
@@ -9051,16 +9165,13 @@ class Axes(PlotTypeMixin):
                 if derived is not None:
                     options["domain"] = [derived[0], derived[1]]
             figure.colorbar_options = options
-        legends = list(self._extra_legends)
-        if self._legend_artist is not None:
-            legends.append(self._legend_artist)
-        if legends:
+        if extra_legend_artists:
             if best_ranges is None:
                 best_ranges = self._displayed_ranges(core_figure, x_props, y_props)
             if best_plot_size is None:
                 best_plot_size = self._displayed_plot_size(core_figure, best_ranges)
             extras = []
-            for leg in legends:
+            for leg in extra_legend_artists:
                 spec = leg.spec()
                 automatic = spec.get("loc") in (None, "best")
                 if automatic:
@@ -9113,6 +9224,7 @@ class Axes(PlotTypeMixin):
         for axis, props in (("x", x_props), ("y", y_props)):
             if (
                 self._has_explicit_shared_domain(axis)
+                or (self._cleared_shared_views and axis in self._cleared_shared_views)
                 or axis in self._tick_expanded_domains
                 or self._axis_is_dataless(axis)
             ):
