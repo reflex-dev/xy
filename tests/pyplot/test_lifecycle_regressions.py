@@ -343,6 +343,89 @@ def test_triplot_marker_edits_and_removal_follow_the_line():
 
 
 @pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize(("target", "auto"), [(0, (1.15, 41.85)), (1, (-0.95, 41.95))])
+def test_clear_shared_source_resets_group_then_autoscales_new_plots(axis, target, auto):
+    fig, panels = plt.subplots(1, 3, **{f"share{axis}": True})
+    for i, panel in enumerate(panels):
+        values = [1 + 2 * i, 2 + 2 * i]
+        panel.plot(values, values)
+    source, middle, last = panels
+    getattr(source, f"set_{axis}lim")(5, 10)
+
+    def check(expected):
+        for panel in panels:
+            assert getattr(panel, f"get_{axis}lim")() == pytest.approx(expected)
+        for chart in fig._charts():
+            domain = chart.figure().axis_options[axis]["domain"]
+            assert domain == pytest.approx(sorted(expected))
+
+    check((5, 10))
+    source.clear()
+    assert not source.lines and middle.lines and last.lines
+    check((0, 1))
+    # Matplotlib retains the cleared panel's data limits for group autoscale
+    # until the first new plot on that panel replaces them.
+    panels[target].plot([20, 40], [20, 40])
+    check(auto)
+    getattr(last, f"set_{axis}lim")(20, 10)
+    check((20, 10))
+    source.plot([100, 200], [100, 200])
+    check((20, 10))
+
+
+@pytest.mark.parametrize(("axis", "share"), [("x", "col"), ("y", "row")])
+def test_clearing_source_preserves_disjoint_groups_and_followers(axis, share):
+    fig, grid = plt.subplots(2, 2, **{f"share{axis}": share})
+    (source, sibling), others = grid.T if share == "col" else grid
+    for panel in grid.flat:
+        panel.plot([3, 4], [3, 4])
+    setlim, getlim = f"set_{axis}lim", f"get_{axis}lim"
+    getattr(sibling, setlim)(25, 5)
+    getattr(others[1], setlim)(40, 50)
+    fig._charts()
+    source.cla()
+    domains = [chart.figure().axis_options[axis]["domain"] for chart in fig._charts()]
+    for panel, domain in zip(grid.flat, domains, strict=True):
+        expected = (0, 1) if panel in (source, sibling) else (40, 50)
+        assert domain == pytest.approx(expected)
+        assert getattr(panel, getlim)() == pytest.approx(expected)
+    getattr(source, setlim)(3, 8)
+    sibling.clear()
+    assert getattr(sibling, getlim)() == getattr(source, getlim)() == (3, 8)
+    assert all(getattr(panel, getlim)() == (40, 50) for panel in others)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_clear_explicitly_shared_source_keeps_panels_linked(axis):
+    fig = plt.figure()
+    source = fig.add_subplot(121)
+    sibling = fig.add_subplot(122, **{f"share{axis}": source})
+    sibling.plot([3, 4], [3, 4])
+    getattr(source, f"set_{axis}lim")(5, 10)
+    source.clear()
+    assert getattr(sibling, f"get_{axis}lim")() == (0, 1)
+    assert all(chart.figure().axis_options[axis]["domain"] == (0, 1) for chart in fig._charts())
+    getattr(sibling, f"set_{axis}lim")(3, 1)
+    assert getattr(source, f"get_{axis}lim")() == (3, 1)
+
+
+def test_removing_cleared_shared_source_drops_its_previous_data_limits():
+    fig, (source, first, last) = plt.subplots(1, 3, sharex=True)
+    source.plot([1, 2], [0, 1])
+    first.plot([3, 4], [0, 1])
+    last.plot([5, 6], [0, 1])
+    source.clear()
+    source.remove()
+    assert first.get_xlim() == last.get_xlim() == (0, 1)
+    last.plot([20, 40], [0, 1])
+    assert first.get_xlim() == last.get_xlim() == pytest.approx((1.15, 41.85))
+    assert all(
+        chart.figure().axis_options["x"]["domain"] == pytest.approx((1.15, 41.85))
+        for chart in fig._charts()
+    )
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
 def test_clear_after_shared_source_removal_preserves_group(axis):
     _, (old, first, last) = plt.subplots(1, 3, **{f"share{axis}": True})
     for panel in (old, first, last):
