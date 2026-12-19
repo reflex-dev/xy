@@ -1,5 +1,6 @@
 """Data captured at ingest must match axes, events and derived statistics."""
 
+import datetime as dt
 import warnings
 
 import numpy as np
@@ -137,6 +138,43 @@ def test_timezone_and_nat(source):
     expected = [v.value // 1_000_000 for v in dates[:2]]
     np.testing.assert_equal(fig.traces[0].x.values, [*expected, np.nan])
     assert fig.build_payload()[0]["traces"][0]["n_marks"] == 2
+
+
+def test_object_timestamps_match_zoned_series_with_missing_row():
+    pd = pytest.importorskip("pandas")
+    dates = pd.Series(
+        pd.DatetimeIndex(
+            ["1969-12-31 15:59:59.999999999", None, "2026-07-01 00:00:00.123999999"],
+            tz="America/Los_Angeles",
+        )
+    )
+    values = dates.to_numpy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        chart = scatter(values)
+        fig = chart.figure()
+    spec, _ = fig.build_payload()
+    assert spec["x_axis"]["kind"] == "time"
+    assert spec["traces"][0]["n_marks"] == 2
+    np.testing.assert_equal(fig.traces[0].x.values, scatter(dates).figure().traces[0].x.values)
+    assert [chart.pick(0, i)["x"] for i in range(2)] == [-1, 1782889200123]
+    assert values[1] is pd.NaT
+
+
+def test_object_timestamps_keep_missing_values_and_offsets():
+    east = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    date = dt.datetime(1970, 1, 1, 5, 29, 59, 999999, tzinfo=east)
+    values = np.array([np.float32("nan"), date, None, np.datetime64("NaT", "ms")], dtype=object)
+    column = columns.ColumnStore().ingest(values)
+    assert column.kind == "time_ms"
+    np.testing.assert_equal(column.values, [np.nan, -1, np.nan, np.nan])
+
+
+def test_all_missing_object_timestamps_keep_time_kind():
+    pd = pytest.importorskip("pandas")
+    column = columns.ColumnStore().ingest(np.array([pd.NaT, None, pd.NA], dtype=object))
+    assert column.kind == "time_ms"
+    assert column.zone.null_count == 3
 
 
 @pytest.mark.parametrize("unit", ["ms", "D", "ns"])
