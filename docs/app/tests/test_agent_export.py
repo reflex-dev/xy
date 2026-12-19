@@ -4,6 +4,7 @@ import ast
 import runpy
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from reflex_docgen.markdown import Block, CodeBlock, DirectiveBlock, parse_document
@@ -33,8 +34,16 @@ def _examples(blocks: tuple[Block, ...]) -> Iterator[tuple[str, str]]:
                 yield block.language, block.content.replace("# --- chart ---\n", "")
 
 
-def test_every_published_article_preserves_visible_examples_and_matches_combined() -> None:
+@pytest.mark.parametrize("mount", ["", "/docs/xy"])
+def test_every_published_article_preserves_visible_examples_and_matches_combined(
+    monkeypatch: pytest.MonkeyPatch, mount: str
+) -> None:
     """Verify both Markdown aliases and the full file, including every generated API."""
+    # A root checkout and the standalone docs app resolve different Reflex configs.
+    monkeypatch.setattr(
+        "xy_docs.prerender.get_config", lambda: SimpleNamespace(frontend_path=mount)
+    )
+    root = Path("public") / mount.lstrip("/")
     assets = dict(XyDocsMarkdownPlugin(docs=DOCS_CONFIG).get_static_assets())
     full = build_llms_full_txt(DOCS_CONFIG)
     pages = discover_docs(DOCS_CONFIG)
@@ -43,9 +52,8 @@ def test_every_published_article_preserves_visible_examples_and_matches_combined
     assert full.count(f"\nSource: {PUBLIC_DOCS_URL}/") == len(pages) + 1
     for page in pages:
         asset = markdown_asset_path(page)
-        prefix = Path("public/docs/xy")
-        direct = assets[prefix / asset]
-        assert direct == assets[prefix / page.route.strip("/") / ".md"]
+        direct = assets[root / asset]
+        assert direct == assets[root / page.route.strip("/") / ".md"]
         title = page.content.lstrip().splitlines()[0].removeprefix("# ")
         header = f"{_markdown_directive()}\n\n# {title}\n"
         assert direct.startswith(header), page.route
