@@ -13,6 +13,7 @@ from reflex_site_shared.docs.markdown import render_inline_markdown
 import reflex_xy
 import xy
 from xy.components import _POLAR_INERT_AXIS_KEYWORDS
+from xy_docs.constants import PUBLIC_DOCS_URL
 
 COMPONENT_API_METADATA_KEY = "components"
 API_REFERENCE_HEADING = "API Reference"
@@ -72,6 +73,7 @@ CHART_FACTORY_GROUPS = (
     ("Annotations and Layers", (xy.chart,)),
     ("Facets", (xy.facet_chart,)),
 )
+_POLAR_FACTORIES = frozenset(dict(CHART_FACTORY_GROUPS)["Polar"])
 _CHART_FACTORY_COMPONENTS = frozenset(
     factory for _group_name, factories in CHART_FACTORY_GROUPS for factory in factories
 )
@@ -156,6 +158,15 @@ class ComponentApiParameter:
     required: bool = False
     forwarded: bool = False
     href: str | None = None
+    fixed: bool = False
+
+    @property
+    def display_description(self) -> str:
+        """Scope the inherited constructor default when the factory pins its own value."""
+        if not self.fixed:
+            return self.description
+        inherited = self.description.replace("(default)", "(Chart constructor default)")
+        return f"Fixed by this factory. {inherited}"
 
     @property
     def is_event(self) -> bool:
@@ -311,13 +322,17 @@ def _inspect_reference(
             parameter.kind, ""
         )
         value = parameter.default
+        fixed_coords = name == "coords" and component in _POLAR_FACTORIES
         if animation is not None:
             value = getattr(animation, name)
-        elif name == "coords" and component in dict(CHART_FACTORY_GROUPS)["Polar"]:
+        elif fixed_coords:
             value = "polar"
         elif component is xy.wind_rose and name == "zoom":
             value = True
-        no_default = value is inspect.Parameter.empty
+        # FacetChart rejects the by=None sentinel before it builds any panels.
+        no_default = value is inspect.Parameter.empty or (
+            component is xy.facet_chart and name == "by"
+        )
         entries.append(
             ComponentApiParameter(
                 name=f"{prefix}{name}",
@@ -325,6 +340,7 @@ def _inspect_reference(
                 description=_parameter_description(parameter, descriptions),
                 default=None if no_default else _format_default(value),
                 required=no_default and not prefix,
+                fixed=fixed_coords,
                 forwarded=name not in own,
                 href=f"#{_heading_id(_SHARED_CHART_PROPS)}"
                 if prefix == "**" and component in _CHART_FACTORY_COMPONENTS
@@ -452,7 +468,11 @@ def _tables(reference: ComponentApiReference) -> tuple[_ParameterTable, ...]:
     shared = "Shared axis props" if axis else _SHARED_CHART_PROPS
     groups: dict[str, list[ComponentApiParameter]] = {"Props": [], shared: [], "Events": []}
     for entry in reference.parameters:
-        if entry.is_event:
+        if reference.component is xy.Chart.__init__ and entry.name == "children":
+            # A factory passes its positional children itself. This is a
+            # constructor argument, never a keyword for the caller's **props.
+            groups["Constructor input supplied by the factory"] = [entry]
+        elif entry.is_event:
             groups["Events"].append(entry)
         elif entry.forwarded and reference.display_name != _SHARED_CHART_PROPS:
             groups[shared].append(entry)
@@ -494,7 +514,7 @@ def _table_row(entry: ComponentApiParameter) -> rx.Component:
             rx.el.code(entry.default) if entry.default is not None else entry.default_label,
             class_name="xy-api-default",
         ),
-        rx.el.td(_inline(entry.description), class_name="xy-api-description"),
+        rx.el.td(_inline(entry.display_description), class_name="xy-api-description"),
     )
 
 
@@ -548,9 +568,11 @@ def _markdown_row(entry: ComponentApiParameter) -> str:
     """Include full annotations and preserve Python defaults in Markdown."""
     name = f"`{entry.name}`"
     if entry.href:
-        name = f"[{name}]({entry.href})"
+        # Unlike the standalone HTML page, the combined Markdown has many
+        # headings named Shared chart props. Always link to the owning page.
+        name = f"[{name}]({PUBLIC_DOCS_URL}/api-reference/chart-factories/{entry.href})"
     default = f"`{entry.default}`" if entry.default is not None else entry.default_label
-    cells = (name, f"`{entry.type_name}`", default, entry.description)
+    cells = (name, f"`{entry.type_name}`", default, entry.display_description)
     return "| " + " | ".join(map(_markdown_cell, cells)) + " |"
 
 

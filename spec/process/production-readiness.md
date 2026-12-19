@@ -408,7 +408,11 @@ Use one ordered set of signature and docstring records for HTML, per-page
 Markdown and the combined export. Show prop, type, default and description,
 with separate event rows and grouped shared options. Preserve complete types
 in native disclosures and expose them in full in Markdown. Below a 38rem
-reference width, keep each row's labels beside its values.
+reference width, keep each row's labels beside its values. Distinguish
+factory-supplied constructor arguments and fixed polar coordinates from
+caller options. Facet construction requires `by` even though its Python
+signature uses a sentinel. Link factory keywords in Markdown to the public
+factory inventory so repeated headings in the combined file stay unambiguous.
 
 Every public route has two identical Markdown aliases, a titled and described
 link in `llms.txt`, and a section in `llms-full.txt`. The combined file has

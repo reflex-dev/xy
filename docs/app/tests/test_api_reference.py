@@ -77,3 +77,34 @@ def test_generated_inventory_matches_html_and_links_to_shared_chart_options() ->
     for name in signature(xy.Chart).parameters:
         assert shared.count(f"| `{name}` |") == int(name != "kind")
     assert "| `self` |" not in shared
+
+
+def test_factory_defaults_are_scoped_to_the_callable() -> None:
+    """Separate fixed polar coordinates and required facets from constructor defaults."""
+    for name in ("polar_chart", "pie_chart", "polar_bar_chart", "radar_chart", "wind_rose"):
+        refs = component_api_references((f"xy.{name}",))
+        markdown = component_api_markdown(refs)
+        row = next(line for line in markdown.splitlines() if line.startswith("| `coords` |"))
+        assert "`'polar'`" in row
+        assert "Fixed by this factory" in row
+        assert "(Chart constructor default)" in row and "(default)" not in row
+        assert "Fixed by this factory" in str(component_page_api(refs))
+    facet = component_api_references(("xy.facet_chart",))
+    markdown = component_api_markdown(facet)
+    assert "| `by` | `Union[str, ArrayLike, None]` | Required |" in markdown
+    assert "| `coords` | `str` | `'cartesian'` |" in markdown
+
+
+def test_factory_keywords_exclude_constructor_inputs_and_link_to_the_public_inventory() -> None:
+    """Combined Markdown has repeated shared-prop headings, so local fragments are ambiguous."""
+    inventory = generated_api_markdown("chart_factories_api")
+    assert "](#shared-chart-props)" not in inventory
+    assert (
+        "](https://reflex.dev/docs/xy/api-reference/chart-factories/#shared-chart-props)"
+        in inventory
+    )
+    shared = generated_api_markdown("chart_containers_api")
+    props, constructor = shared.split("#### Constructor input supplied by the factory")
+    assert "| `children` |" not in props
+    assert "| `children` |" in constructor
+    assert "Constructor input supplied by the factory" in str(chart_containers_api())
