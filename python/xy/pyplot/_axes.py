@@ -8936,6 +8936,11 @@ class Axes(PlotTypeMixin):
             )
         if aspect_domains is not None:
             x_props["domain"], y_props["domain"] = aspect_domains
+        if self._cleared_shared_views:
+            for dim, props in (("x", x_props), ("y", y_props)):
+                if dim in self._cleared_shared_views:
+                    props["domain"] = self._view_limits(self._shared_ticker_source(dim), dim)
+                    props.pop("margin", None)
         auto_tick_counts = self._auto_tick_counts(x_props, width, height)
         if (
             rcParams["axes.autolimit_mode"] == "round_numbers"
@@ -8943,11 +8948,6 @@ class Axes(PlotTypeMixin):
             and not self._tight
         ):
             self._apply_round_number_domains(x_props, y_props, auto_tick_counts)
-        if self._cleared_shared_views:
-            for dim, props in (("x", x_props), ("y", y_props)):
-                if dim in self._cleared_shared_views:
-                    props["domain"] = self._view_limits(self._shared_ticker_source(dim), dim)
-                    props.pop("margin", None)
         self._apply_tickers("x", x_props, auto_tick_counts["x"])
         self._apply_tickers("y", y_props, auto_tick_counts["y"])
         self._apply_auto_tick_density(x_props, y_props, auto_tick_counts)
@@ -9224,6 +9224,7 @@ class Axes(PlotTypeMixin):
         for axis, props in (("x", x_props), ("y", y_props)):
             if (
                 self._has_explicit_shared_domain(axis)
+                or (self._cleared_shared_views and axis in self._cleared_shared_views)
                 or axis in self._tick_expanded_domains
                 or self._axis_is_dataless(axis)
             ):
