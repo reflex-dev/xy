@@ -993,6 +993,43 @@ class _TickLabel:
         return self._axes._tick_rotation_modes.get(self._axis) or "default"
 
 
+class _ClearedSharedView:
+    """A shared source clear resets the view but leaves autoscale enabled."""
+
+    def __init__(self, source: Axes, axis: str) -> None:
+        # Matplotlib keeps the old dataLim until the first new plot on the
+        # cleared panel. Keep only the bounds, never the cleared arrays.
+        self.previous = self._bounds(source, axis)
+        self.domain: tuple[float, float] | None = (0.0, 1.0)
+
+    @staticmethod
+    def _bounds(panel: Axes, axis: str) -> tuple[float, float] | None:
+        lo, hi = math.inf, -math.inf
+        for values, needs_filter in panel._iter_entry_arrays(axis):
+            valid = np.isfinite(values) if needs_filter else True
+            lo = min(lo, float(values.min(where=valid, initial=math.inf)))
+            hi = max(hi, float(values.max(where=valid, initial=-math.inf)))
+        return (lo, hi) if lo <= hi else None
+
+    def resolve(self, source: Axes, axis: str) -> tuple[float, float]:
+        if self.domain is None:
+            bounds = [self.previous] if self.previous is not None else []
+            for panel in _SharedAxesGroup(axis).get_siblings(source):
+                limits = self._bounds(panel, axis)
+                if limits is not None:
+                    bounds.append(limits)
+            if not bounds:
+                return (0.0, 1.0)
+            lo = min(p[0] for p in bounds)
+            hi = max(p[1] for p in bounds)
+            if lo == hi:
+                half = abs(lo) * 0.05 or 0.05
+                lo, hi = lo - half, hi + half
+            pad = (hi - lo) * source._effective_margin(axis)
+            self.domain = (lo - pad, hi + pad)
+        return self.domain
+
+
 class _SharedAxesGroup:
     """matplotlib's shared-axes Grouper over the shim's shared props dicts."""
 
@@ -1489,6 +1526,8 @@ def _patch_edge_color(patch: Any) -> Any:
 
 
 class Axes(PlotTypeMixin):
+    _cleared_shared_views: dict[str, _ClearedSharedView] | None = None
+
     def __init__(self, figure: Any, *, y2_of: Optional["Axes"] = None) -> None:
         self.figure = figure
         self._entries: list[dict[str, Any]] = []
@@ -1848,6 +1887,15 @@ class Axes(PlotTypeMixin):
             if spec["name"] != "linear":
                 _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
         host._entries.append(entry)
+        if host._cleared_shared_views:
+            for dim, view in host._cleared_shared_views.items():
+                if dim == "y" and self._y2_of is not None:
+                    continue
+                if host._shared_ticker_source(dim) is host:
+                    view.previous = None
+                view.domain = None
+                if dim == "y":
+                    host._invalidate_shared_ticker_axis(dim)
         for axis in ("x", "y"):
             key = "y2" if axis == "y" and self._y2_of is not None else axis
             if key in host._tick_expanded_domains:
@@ -1892,7 +1940,6 @@ class Axes(PlotTypeMixin):
         if self._y2_of is not None:
             self._y2_of._clear_right_axis()
         keep = {"x", "y2"} if self._twin is not None else set()
-        self._entries[:] = [e for e in self._entries if e.get("y_axis") in keep]
         # The surviving group owns its shared scale and ticker state, even
         # when this panel became the source after another panel was removed.
         for dim in ("x", "y"):
@@ -1903,6 +1950,18 @@ class Axes(PlotTypeMixin):
                 self._copy_shared_axis_state(dim, shared)
                 self._axis[dim] = shared
                 keep.add(dim)
+            elif dim not in keep and dim not in self._shared_axis_sources and len(root._axes) > 1:
+                siblings = [ax for ax in root._axes if ax._shared_ticker_source(dim) is self]
+                if len(siblings) > 1:
+                    view = _ClearedSharedView(self, dim)
+                    for panel in siblings:
+                        if panel._cleared_shared_views is None:
+                            panel._cleared_shared_views = {}
+                        panel._cleared_shared_views[dim] = view
+                        if panel is not self and panel._axis[dim] is self._axis[dim]:
+                            panel._axis[dim] = {}
+                        panel._chart = None
+        self._entries[:] = [e for e in self._entries if e.get("y_axis") in keep]
         self._current_image = None
         self._owned_artists.clear()
         self._containers.clear()
@@ -4332,6 +4391,14 @@ class Axes(PlotTypeMixin):
         host._tick_expanded_domains.discard("x")
         host._invalidate_shared_ticker_axis("x")
 
+    def _view_limits(self, source: Axes, key: str) -> tuple[float, float]:
+        domain = source._axis[key].get("domain")
+        if domain is not None:
+            return domain
+        if source._cleared_shared_views and key in source._cleared_shared_views:
+            return source._cleared_shared_views[key].resolve(source, key)
+        return self._auto_domain("x" if key == "x" else "y")
+
     def get_xlim(self) -> tuple[float, float]:
         """The current x view limits, in data space and display order."""
         host = (self._y2_of or self)._shared_ticker_source("x")
@@ -4341,7 +4408,7 @@ class Axes(PlotTypeMixin):
             # theta-limit setters/getters below; automatic Cartesian x padding
             # must never become an authored sector.
             return (0.0, 2.0 * math.pi)
-        lo, hi = host._axis["x"].get("domain", self._auto_domain("x"))
+        lo, hi = self._view_limits(host, "x")
         lo, hi = map(
             float,
             _scale_values(np.asarray((lo, hi)), host._scale_specs["x"], inverse=True),
@@ -4400,7 +4467,7 @@ class Axes(PlotTypeMixin):
         base = self._y2_of or self
         key = "y2" if self._y2_of is not None else "y"
         host = base._shared_ticker_source(key)
-        lo, hi = host._axis[key].get("domain", self._auto_domain("y"))
+        lo, hi = self._view_limits(host, key)
         lo, hi = map(
             float,
             _scale_values(np.asarray((lo, hi)), host._scale_specs[key], inverse=True),
@@ -8876,6 +8943,11 @@ class Axes(PlotTypeMixin):
             and not self._tight
         ):
             self._apply_round_number_domains(x_props, y_props, auto_tick_counts)
+        if self._cleared_shared_views:
+            for dim, props in (("x", x_props), ("y", y_props)):
+                if dim in self._cleared_shared_views:
+                    props["domain"] = self._view_limits(self._shared_ticker_source(dim), dim)
+                    props.pop("margin", None)
         self._apply_tickers("x", x_props, auto_tick_counts["x"])
         self._apply_tickers("y", y_props, auto_tick_counts["y"])
         self._apply_auto_tick_density(x_props, y_props, auto_tick_counts)

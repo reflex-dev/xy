@@ -529,9 +529,11 @@ class Figure:
     def _share_subplot_axes(ax: Axes, *, sharex: Any = None, sharey: Any = None) -> None:
         """Wire construction-only subplot sharing without routing it through ``Axes.set``."""
         if sharex is not None:
-            ax._axis["x"] = sharex._axis_props("x")  # static share, as in twiny()
+            ax._axis["x"] = sharex._axis_props("x")
+            ax._shared_axis_sources["x"] = sharex._shared_ticker_source("x")
         if sharey is not None:
             ax._axis["y"] = sharey._axis_props("y")
+            ax._shared_axis_sources["y"] = sharey._shared_ticker_source("y")
         if sharex is not None or sharey is not None:
             ax._invalidate()
 
@@ -797,6 +799,8 @@ class Figure:
                 if source._scale_specs[dim] != ax._scale_specs[dim]:
                     ax._apply_scale(dim, source._scale_specs[dim].copy())
                 if source not in replacements:
+                    if source._cleared_shared_views and dim in source._cleared_shared_views:
+                        source._cleared_shared_views[dim].previous = None
                     ax._inherit_shared_axis_state(dim, ax._axis[dim])
                     if dim in source._explicit_domains:
                         ax._explicit_domains.add(dim)
@@ -808,6 +812,7 @@ class Figure:
                     replacements[source] = ax
                 ax._shared_axis_sources[dim] = replacements[source]
         for ax in removed:
+            ax._cleared_shared_views = None
             ax._shared_axis_sources.clear()
             # Explicit sharex=other/sharey=other also alias the property store.
             ax._axis = {key: props.copy() for key, props in ax._axis.items()}
@@ -2257,8 +2262,10 @@ class Figure:
                 for group in self._share_groups(shared, len(figures)):
                     members = [figures[i] for i in group]
                     source_ax = self._axes[group[0]]
-                    if dim in source_ax._explicit_domains:
-                        raw_domain = source_ax._axis[dim]["domain"]
+                    if dim in source_ax._explicit_domains or (
+                        source_ax._cleared_shared_views and dim in source_ax._cleared_shared_views
+                    ):
+                        raw_domain = source_ax._view_limits(source_ax, dim)
                         domain = float(raw_domain[0]), float(raw_domain[1])
                     else:
                         # Matplotlib shared limits autoscale over the group's
@@ -2905,7 +2912,7 @@ class SubFigure:
             groups = self._share_groups(mode, len(axes))
             for group in groups:
                 source = axes[group[0]]
-                for index in group:
+                for index in group[1:]:
                     axes[index]._axis[axis] = source._axis_props(axis)
                     axes[index]._shared_axis_sources[axis] = source
         for index, ax in enumerate(axes):
