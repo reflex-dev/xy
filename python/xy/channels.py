@@ -15,12 +15,15 @@ import numbers
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias, Union
 
 import numpy as np
 import numpy.typing as npt
 
-from . import _validate, config, kernels
+from . import _validate, columns, config, kernels
+
+if TYPE_CHECKING:
+    from .columns import ColumnStore
 
 _finite_scalar = _validate.finite_scalar
 
@@ -483,8 +486,21 @@ def _size_range(range_px: tuple[float, float]) -> tuple[float, float]:
     return (lo, hi)
 
 
+def _continuous_values(
+    values: npt.NDArray[np.float64], store: ColumnStore | None
+) -> tuple[npt.NDArray[np.float64], tuple[float, float]]:
+    if store is None:
+        bounds = kernels.min_max(values)
+    else:
+        values, bounds = store.continuous_channel(values)
+    return values, _domain_from_bounds(bounds)
+
+
 def _continuous_domain(values: npt.NDArray[np.float64]) -> tuple[float, float]:
-    bounds = kernels.min_max(values)
+    return _domain_from_bounds(kernels.min_max(values))
+
+
+def _domain_from_bounds(bounds: tuple[float, float] | None) -> tuple[float, float]:
     if bounds is None:
         return (0.0, 1.0)
     lo, hi = bounds
@@ -537,6 +553,19 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
         channel.domain = (min(lo, float(finite.min())), max(hi, float(finite.max())))
 
 
+def _channel_array(data: Any) -> np.ndarray:
+    """Preserve numeric masks before discarding NumPy subclass metadata."""
+    if hasattr(data, "to_numpy"):
+        data = data.to_numpy()
+    if isinstance(data, np.ma.MaskedArray) and data.dtype.kind in "iuf":
+        values, copies = columns._numpy_with_missing(data)
+        if copies:
+            # The masked conversion already owns the channel snapshot.
+            values.flags.writeable = False
+        return values
+    return np.asarray(data)
+
+
 def resolve_color(
     color: Any,
     n: int,
@@ -545,6 +574,7 @@ def resolve_color(
     default_constant: Union[str, Callable[[], str]],
     domain: Optional[tuple[float, float]] = None,
     palette: Union[list[str], dict[str, str], None] = None,
+    _store: ColumnStore | None = None,
 ) -> ColorChannel:
     """Interpret the `color=` argument.
 
@@ -584,9 +614,7 @@ def resolve_color(
             mode="constant", constant=_validate.css_color(color, "color"), colormap=colormap
         )
 
-    if hasattr(color, "to_numpy"):
-        color = color.to_numpy()
-    arr = np.asarray(color)
+    arr = _channel_array(color)
     if arr.ndim == 2 and arr.shape in {(n, 3), (n, 4)}:
         try:
             rgba = np.asarray(arr, dtype=np.float64)
@@ -693,6 +721,12 @@ def resolve_color(
         )
 
     vals = _as_real_array(arr, "color array")
+    if _store is not None:
+        if domain is None:
+            # Keep inferred bounds distinct from a domain fixed by the user.
+            vals, inferred = _continuous_values(vals, _store)
+            return ColorChannel(mode="continuous", values=vals, domain=inferred, colormap=colormap)
+        vals = _store.snapshot_channel(vals)
     return ColorChannel(
         mode="continuous",
         values=vals,
@@ -701,7 +735,13 @@ def resolve_color(
     )
 
 
-def resolve_size(size: Any, n: int, *, range_px: tuple[float, float] = (2.0, 18.0)) -> SizeChannel:
+def resolve_size(
+    size: Any,
+    n: int,
+    *,
+    range_px: tuple[float, float] = (2.0, 18.0),
+    _store: ColumnStore | None = None,
+) -> SizeChannel:
     """Resolve a scatter ``size`` input into a `SizeChannel`.
 
     A scalar (or None) becomes a constant size; a length-``n`` numeric
@@ -715,16 +755,14 @@ def resolve_size(size: Any, n: int, *, range_px: tuple[float, float] = (2.0, 18.
             raise ValueError("size must be non-negative")
         return SizeChannel(mode="constant", constant=constant)
 
-    if hasattr(size, "to_numpy"):
-        size = size.to_numpy()
-    arr = np.asarray(size)
+    arr = _channel_array(size)
     if arr.ndim != 1 or len(arr) != n:
         raise ValueError(f"size array must be 1-D length {n}, got shape {arr.shape}")
-    vals = _as_real_array(arr, "size array")
+    vals, domain = _continuous_values(_as_real_array(arr, "size array"), _store)
     return SizeChannel(
         mode="continuous",
         values=vals,
-        domain=_continuous_domain(vals),
+        domain=domain,
         range_px=_size_range(range_px),
     )
 

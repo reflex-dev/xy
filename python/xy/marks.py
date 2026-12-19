@@ -1315,6 +1315,27 @@ def triangle_mesh(
         raise
 
 
+def _error_segments(
+    positions: np.ndarray, low: np.ndarray, high: np.ndarray, cap: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build error bar endpoints once, sharing only geometry created by XY."""
+    if cap > 0.0:
+        left, right = positions - cap, positions + cap
+        endpoints = (
+            np.concatenate((positions, left, left)),
+            np.concatenate((positions, right, right)),
+            np.concatenate((low, low, high)),
+            np.concatenate((high, low, high)),
+        )
+        for values in endpoints:
+            values.flags.writeable = False
+        return endpoints
+    # Both extents are fresh arithmetic results. Leave the position column
+    # alone since it may refer to a caller's original storage.
+    low.flags.writeable = high.flags.writeable = False
+    return positions, positions, low, high
+
+
 def _error_extent(
     value: Union[Scalar, ArrayLike], n: int, center: np.ndarray, label: str
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -1345,6 +1366,15 @@ def _error_extent(
     if np.any(arr < 0):
         raise ValueError(f"{label} must be non-negative")
     return center - lower_amount, center + upper_amount
+
+
+def _distinct_position_gaps(positions: np.ndarray) -> np.ndarray:
+    """Spacing between distinct finite positions, skipping the sort for ordered data."""
+    finite = positions[np.isfinite(positions)]
+    gaps = np.diff(finite)
+    if (gaps < 0.0).any():
+        return np.diff(np.unique(finite))
+    return gaps[gaps > 0.0]
 
 
 def _split_by_positions(
@@ -1491,7 +1521,20 @@ def _bar_like(
             "so the orientation is fixed. See spec/design/polar-axes.md."
         )
     category_axis = "x" if orientation == "vertical" else "y"
-    pos, category_labels = self._axis_positions_with_labels(x, category_axis)
+    raw = self._materialize_sequence(x)
+    positions = np.asarray(raw)
+    time_positions = positions.dtype.kind == "M" or columns._is_datetime_object_array(positions)
+    if time_positions:
+        pos = columns._canonicalize(raw)[0]
+        category_labels = None
+    else:
+        pos, category_labels = self._axis_positions_with_labels(raw, category_axis)
+    if width is None:
+        width = 0.8
+        if time_positions:
+            gaps = _distinct_position_gaps(pos)
+            # A single date has no spacing to infer. Use one day in milliseconds.
+            width *= float(gaps.min()) if gaps.size else 86_400_000.0
     # Zero is legal and draws nothing, like the library-wide `line_width=0` rule.
     # A bar of no size is an ordinary DATA state, not an author error: a 0%
     # progress ring, an empty category in aggregated output, and the first frame
@@ -1627,6 +1670,7 @@ def _bar_like(
         ]
     else:
         resolved_strokes = [None] * n_series if direct_strokes is None else list(direct_strokes)
+    first_trace = len(self.traces)
     checkpoint = self._checkpoint()
     try:
         if category_labels is not None:
@@ -1695,6 +1739,10 @@ def _bar_like(
                 )
                 pos_base = np.where(row >= 0, y1, pos_base)
                 neg_base = np.where(row < 0, y1, neg_base)
+        if time_positions:
+            for trace in self.traces[first_trace:]:
+                center = trace.x if orientation == "vertical" else trace.y
+                center.kind = "time_ms"
     except Exception:
         self._rollback(checkpoint)
         raise
@@ -1823,11 +1871,12 @@ def area(
     checkpoint = self._checkpoint()
     try:
         xc, yc = self._ingest_xy(x, y, "area")
-        bc = (
-            self.store.ingest(np.full(len(xc), self._finite_scalar(base, "area base")))
-            if np.isscalar(base)
-            else self.store.ingest(base)
-        )
+        if np.isscalar(base):
+            baseline = np.full(len(xc), self._finite_scalar(base, "area base"))
+            baseline.flags.writeable = False
+            bc = self.store.ingest(baseline)
+        else:
+            bc = self.store.ingest(base)
         if len(bc) != len(xc):
             raise ValueError(f"area base must have length {len(xc)}, got {len(bc)}")
         if self.coords != "polar" and not kernels.is_sorted(xc.values):
@@ -1944,24 +1993,9 @@ def _auto_cap_size(positions: np.ndarray) -> float:
 
     0.25x the median adjacent spacing of the distinct finite positions along
     the cap's axis; 0.4 when fewer than two are distinct (no spacing exists).
-
-    The positions an error bar carries are usually an ordered independent
-    variable, and `np.unique` sorts unconditionally — an O(N log N) pass over
-    the whole column to answer a question about adjacent gaps. One O(N) diff
-    both proves the column is already non-decreasing and yields those gaps
-    directly; only an out-of-order column pays for the sort. Same distinct
-    values in the same order either way, so the median is identical.
     """
-    finite = positions[np.isfinite(positions)]
-    if len(finite) >= 2:
-        gaps = np.diff(finite)
-        if (gaps >= 0.0).all():
-            positive = gaps[gaps != 0.0]
-            return 0.25 * float(np.median(positive)) if len(positive) else 0.4
-    distinct = np.unique(finite)
-    if len(distinct) < 2:
-        return 0.4
-    return 0.25 * float(np.median(np.diff(distinct)))
+    gaps = _distinct_position_gaps(positions)
+    return 0.25 * float(np.median(gaps)) if gaps.size else 0.4
 
 
 def errorbar(
@@ -2010,14 +2044,7 @@ def errorbar(
         if yerr is not None:
             low, high = _error_extent(yerr, n, yvals, "errorbar yerr")
             cap = _auto_cap_size(xvals) if cap_size is None else cap_size
-            if cap > 0.0:
-                x0 = np.concatenate((xvals, xvals - cap, xvals - cap))
-                x1 = np.concatenate((xvals, xvals + cap, xvals + cap))
-                y0 = np.concatenate((low, low, high))
-                y1 = np.concatenate((high, low, high))
-            else:
-                # No caps: ship only the n main segments, not 2n degenerate ones.
-                x0, x1, y0, y1 = xvals, xvals, low, high
+            x0, x1, y0, y1 = _error_segments(xvals, low, high, cap)
             self._append_segment_trace(
                 "errorbar",
                 x0,
@@ -2036,13 +2063,7 @@ def errorbar(
         if xerr is not None:
             low, high = _error_extent(xerr, n, xvals, "errorbar xerr")
             cap = _auto_cap_size(yvals) if cap_size is None else cap_size
-            if cap > 0.0:
-                x0 = np.concatenate((low, low, high))
-                x1 = np.concatenate((high, low, high))
-                y0 = np.concatenate((yvals, yvals - cap, yvals - cap))
-                y1 = np.concatenate((yvals, yvals + cap, yvals + cap))
-            else:
-                x0, x1, y0, y1 = low, high, yvals, yvals
+            y0, y1, x0, x1 = _error_segments(yvals, low, high, cap)
             self._append_segment_trace(
                 "errorbar",
                 x0,
@@ -2417,8 +2438,15 @@ def scatter(
             default_constant=self.next_series_color,
             domain=color_domain,
             palette=self.palette,
+            _store=self.store,
         )
-        size_ch = channels.resolve_size(size, n, range_px=size_range)
+        size_ch = channels.resolve_size(size, n, range_px=size_range, _store=self.store)
+        for channel in (stroke_ch, *style_channels.values()):
+            if channel is not None and channel.values is not None:
+                channel.values = self.store.snapshot_channel(channel.values)
+        for paint in (color_ch, stroke_ch):
+            if paint is not None and paint.rgba is not None:
+                paint.rgba = self.store.snapshot_channel(paint.rgba)
 
         point_style: dict[str, Any] = {"opacity": opacity_value}
         if _marker_path is not None and _marker_glyph is not None:
@@ -3605,7 +3633,7 @@ def bar(
     name: Optional[str] = None,
     color: Any = None,
     colors: Optional[list[str]] = None,
-    width: Any = 0.8,
+    width: Any = None,
     base: Union[Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",
@@ -3665,7 +3693,7 @@ def column(
     name: Optional[str] = None,
     color: Union[str, Sequence[str], None] = None,
     colors: Optional[list[str]] = None,
-    width: Any = 0.8,
+    width: Any = None,
     base: Union[Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",

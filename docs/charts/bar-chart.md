@@ -200,7 +200,7 @@ a Reflex app, or exported HTML with no extra configuration.
 | `base` | Stacking baseline as a scalar, array, or another bar series. |
 | `color` | Bar fill color (any CSS color). |
 | `corner_radius` | Rounded bar corners in pixels. |
-| `width` | Bar thickness as a fraction of the category band. |
+| `width` | Bar thickness in axis units (milliseconds for dates). The default is 0.8 units or 80% of the shortest gap between distinct dates. A single date uses 80% of one day. |
 | `opacity` | Bar opacity from 0 to 1. |
 | `name` | Series label shown in the `legend()`. |
 | `labels`, `label_position`, `label_min_share` | Value labels: text source, placement, and the smallest labelled share. |

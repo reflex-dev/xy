@@ -83,7 +83,7 @@ unsafe fn borrowed_byte_spans<'a>(
 /// ABI version — bumped on any signature change. The Python wrapper checks this
 /// at load time and refuses a mismatched library loudly (§33 comm-versioning
 /// rule, applied to the in-process boundary).
-pub const ABI_VERSION: u32 = 47;
+pub const ABI_VERSION: u32 = 49;
 const FACTORIZE_CAPACITY_EXCEEDED: usize = usize::MAX - 1;
 
 #[no_mangle]
@@ -558,6 +558,36 @@ pub unsafe extern "C" fn xy_zone_maps_pair(
     out_x: *mut ZoneMap,
     out_y: *mut ZoneMap,
 ) -> usize {
+    xy_zone_maps_pair_snapshot(
+        x,
+        y,
+        len,
+        chunk_size,
+        out_x,
+        out_y,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    )
+}
+
+/// Like [`xy_zone_maps_pair`], also copying each requested input while
+/// computing its statistics. Returns the chunk count or `usize::MAX` on error.
+///
+/// # Safety
+/// The requirements of [`xy_zone_maps_pair`] apply. Each non-null snapshot
+/// must address `len` writable f64 slots. All output buffers must be disjoint
+/// from one another and from both inputs.
+#[no_mangle]
+pub unsafe extern "C" fn xy_zone_maps_pair_snapshot(
+    x: *const f64,
+    y: *const f64,
+    len: usize,
+    chunk_size: usize,
+    out_x: *mut ZoneMap,
+    out_y: *mut ZoneMap,
+    snapshot_x: *mut f64,
+    snapshot_y: *mut f64,
+) -> usize {
     if chunk_size == 0 {
         return usize::MAX;
     }
@@ -570,14 +600,23 @@ pub unsafe extern "C" fn xy_zone_maps_pair(
     let n_chunks = len.div_ceil(chunk_size);
     let x = std::slice::from_raw_parts(x, len);
     let y = std::slice::from_raw_parts(y, len);
-    let Some((x_maps, y_maps)) = ffi_guard(None, || kernels::zone_maps_pair(x, y, chunk_size))
-    else {
+    let snapshot =
+        |ptr: *mut f64| (!ptr.is_null()).then(|| std::slice::from_raw_parts_mut(ptr.cast(), len));
+    let Some((x_maps, y_maps)) = ffi_guard(None, || {
+        kernels::zone_maps_pair_snapshot(
+            x,
+            y,
+            chunk_size,
+            snapshot(snapshot_x),
+            snapshot(snapshot_y),
+        )
+    }) else {
         return usize::MAX;
     };
     debug_assert_eq!(x_maps.len(), n_chunks);
     debug_assert_eq!(y_maps.len(), n_chunks);
-    std::slice::from_raw_parts_mut(out_x, n_chunks).copy_from_slice(&x_maps);
-    std::slice::from_raw_parts_mut(out_y, n_chunks).copy_from_slice(&y_maps);
+    std::ptr::copy_nonoverlapping(x_maps.as_ptr(), out_x, n_chunks);
+    std::ptr::copy_nonoverlapping(y_maps.as_ptr(), out_y, n_chunks);
     n_chunks
 }
 
@@ -2415,6 +2454,39 @@ pub unsafe extern "C" fn xy_is_sorted(data: *const f64, len: usize) -> i32 {
     }
     let data = std::slice::from_raw_parts(data, len);
     ffi_guard(0, || i32::from(kernels::is_sorted_f64(data)))
+}
+
+/// Capture a continuous channel and its finite domain. Return 1 for bounds,
+/// 0 for no finite samples (snapshot valid), -1 on error (discard outputs).
+///
+/// # Safety
+/// `data` must point to `len` readable f64s and `snapshot` to `len` writable
+/// f64s. Bounds each require one writable f64. All ranges must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn xy_snapshot_bounds(
+    data: *const f64,
+    len: usize,
+    snapshot: *mut f64,
+    out_min: *mut f64,
+    out_max: *mut f64,
+) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    if data.is_null() || snapshot.is_null() || out_min.is_null() || out_max.is_null() {
+        return -1;
+    }
+    let data = std::slice::from_raw_parts(data, len);
+    let dst = std::slice::from_raw_parts_mut(snapshot.cast(), len);
+    ffi_guard(-1, || {
+        if let Some((lo, hi)) = kernels::snapshot_bounds(data, dst) {
+            *out_min = lo;
+            *out_max = hi;
+            1
+        } else {
+            0
+        }
+    })
 }
 
 /// NaN-skipping min/max (autorange primitive). Returns 1 and writes the result,

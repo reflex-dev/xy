@@ -150,8 +150,12 @@ def load() -> ctypes.CDLL:
         ctypes.POINTER(CZoneMap),
         ctypes.POINTER(CZoneMap),
     ]
+    lib.xy_zone_maps_pair_snapshot.restype = ctypes.c_size_t
+    lib.xy_zone_maps_pair_snapshot.argtypes = [*lib.xy_zone_maps_pair.argtypes, F64P, F64P]
     lib.xy_min_max.restype = ctypes.c_int32
     lib.xy_min_max.argtypes = [F64P, ctypes.c_size_t, F64P, F64P]
+    lib.xy_snapshot_bounds.restype = ctypes.c_int32
+    lib.xy_snapshot_bounds.argtypes = [F64P, ctypes.c_size_t, F64P, F64P, F64P]
     lib.xy_is_sorted.restype = ctypes.c_int32
     lib.xy_is_sorted.argtypes = [F64P, ctypes.c_size_t]
     D = ctypes.c_double
@@ -1266,6 +1270,28 @@ def main() -> None:
         "zone_maps_pair y statistics",
     )
 
+    snapshot = array("d", [0.0]) * len(data)
+    wrote = lib.xy_zone_maps_pair_snapshot(
+        _ptr(data, ctypes.c_double),
+        _ptr(pair_y, ctypes.c_double),
+        len(data),
+        65536,
+        pair_x_out,
+        pair_y_out,
+        _ptr(snapshot, ctypes.c_double),
+        None,
+    )
+    ok(wrote == 1 and data.tobytes() == snapshot.tobytes(), "paired snapshot with borrowed y")
+    ok(
+        lib.xy_zone_maps_pair_snapshot(None, None, 0, 1, None, None, None, None) == 0,
+        "empty paired snapshot accepts null pointers",
+    )
+    ok(
+        lib.xy_zone_maps_pair_snapshot(None, None, 1, 1, None, None, None, None)
+        == ctypes.c_size_t(-1).value,
+        "invalid paired snapshot returns sentinel",
+    )
+
     # inf must be treated as null too (§19 hardening): min/max stay finite.
     idata = array("d", [1.0, float("inf"), float("-inf"), 3.0])
     izm = [array("d", [0.0]) for _ in range(6)]
@@ -1298,6 +1324,19 @@ def main() -> None:
         lib.xy_min_max(_ptr(allnan, ctypes.c_double), 1, ctypes.byref(lo), ctypes.byref(hi)) == 0,
         "min_max all-NaN returns 0",
     )
+
+    # Ownership and domain are separate. Even an all-null input is copied.
+    channel = array("d", [0.0, -0.0, -3.0, float("inf"), float("nan"), 5.0, 1.0, 2.0, 4.0])
+    captured = array("d", [42.0]) * len(channel)
+    snapshot = _ptr(captured, ctypes.c_double)
+    bounds = ctypes.byref(lo), ctypes.byref(hi)
+    got = lib.xy_snapshot_bounds(_ptr(channel, ctypes.c_double), len(channel), snapshot, *bounds)
+    ok(got == 1 and lo.value == -3.0 and hi.value == 5.0, "snapshot finite bounds")
+    ok(captured.tobytes() == channel.tobytes(), "snapshot preserves every input bit")
+    got = lib.xy_snapshot_bounds(_ptr(allnan, ctypes.c_double), 1, snapshot, *bounds)
+    ok(got == 0 and captured[:1].tobytes() == allnan.tobytes(), "snapshot all-null input")
+    ok(lib.xy_snapshot_bounds(None, 0, None, None, None) == 0, "snapshot empty input")
+    ok(lib.xy_snapshot_bounds(None, 1, snapshot, *bounds) == -1, "snapshot invalid pointer")
 
     # bin_2d: 4 points, one per quadrant of a 2×2 grid; count conserved, row0 bottom.
     bx = array("d", [0.25, 0.75, 0.25, 0.75])
