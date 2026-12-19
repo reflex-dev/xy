@@ -136,6 +136,12 @@ conversion to epoch milliseconds. Continuous color and size channels omit
 masked samples from inferred bounds and return null for those values in
 exact picks. Finite durations retain their input unit.
 Timezone-bearing timestamps use the UTC instant in epoch milliseconds.
+For object arrays, preserve the absolute instant of each timestamp even
+when local times repeat during daylight saving transitions. Convert to
+whole milliseconds by rounding down, including before 1970. Python dates
+and naive datetimes keep their wall time at UTC. Missing entries (None,
+NaN, pandas NA and NaT) remain missing, and an all-NaT column keeps its
+time axis. Typed datetime arrays retain the vectorized conversion path.
 Date positions on bar and column plots use the same units as lines,
 including horizontal orientation.
 

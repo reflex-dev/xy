@@ -737,7 +737,15 @@ def _datetime_to_float_ms(
 ) -> tuple[npt.NDArray[np.float64], int]:
     """Canonicalize datetime-like columns to f64 ms, preserving nulls as NaN."""
     try:
-        dt_ms, copies = _astype_counted(arr, "datetime64[ms]", copies)
+        if arr.dtype == object:
+            # NumPy cannot cast pandas NaT directly. Keep integer units all
+            # the way to milliseconds so sub-ms pre-epoch values round down.
+            dt_ms = np.fromiter(
+                map(_datetime_scalar, arr.flat), dtype="datetime64[ms]", count=arr.size
+            ).reshape(arr.shape)
+            copies += 1
+        else:
+            dt_ms, copies = _astype_counted(arr, "datetime64[ms]", copies)
     except (TypeError, ValueError) as e:
         raise ValueError("columns must be real numeric or datetime-like") from e
     nat = np.isnat(dt_ms)
@@ -754,15 +762,35 @@ def _astype_counted(arr: npt.NDArray[Any], dtype: Any, copies: int) -> tuple[npt
     return out, copies
 
 
+_EPOCH = dt.datetime(1970, 1, 1)
+_UTC_EPOCH = _EPOCH.replace(tzinfo=dt.UTC)
+_MILLISECOND = dt.timedelta(milliseconds=1)
+
+
+def _datetime_scalar(value: Any) -> Any:
+    """Return a scalar suitable for datetime64[ms], without a float timestamp."""
+    if isinstance(value, dt.datetime):
+        if hasattr(value, "to_datetime64"):
+            # pandas Timestamp supplies the UTC instant, and NaT stays NaT.
+            return value.to_datetime64()
+        epoch = _EPOCH if value.tzinfo is None else _UTC_EPOCH
+        return (value - epoch) // _MILLISECOND
+    if isinstance(value, dt.date):
+        return (value.toordinal() - _EPOCH.toordinal()) * 86_400_000
+    return None if _is_object_missing(value) else value
+
+
 def _is_datetime_object_array(arr: npt.NDArray[Any]) -> bool:
     """Detect Python datetime/date object arrays without classifying strings."""
     if arr.dtype != object:
         return False
+    has_nat = False
     for value in arr:
         if _is_object_missing(value):
+            has_nat |= value.__class__.__name__ == "NaTType"
             continue
-        return isinstance(value, (dt.datetime, dt.date, np.datetime64))
-    return False
+        return isinstance(value, (dt.date, np.datetime64))
+    return has_nat
 
 
 def _is_object_missing(value: Any) -> bool:
@@ -770,6 +798,6 @@ def _is_object_missing(value: Any) -> bool:
         return True
     if value.__class__.__name__ in {"NAType", "NaTType"}:
         return True
-    if isinstance(value, float):
+    if isinstance(value, (float, np.floating)):
         return bool(np.isnan(value))
     return False
