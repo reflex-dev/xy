@@ -167,6 +167,7 @@ def _navigation_menu() -> rx.Component:
         ui.navigation_menu.list(
             ui.navigation_menu.item(
                 algolia_search(),
+                class_name="docs-navbar-search",
                 unstyled=True,
                 custom_attrs={"role": "menuitem"},
             ),

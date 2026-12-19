@@ -92,10 +92,7 @@ class XyDocsMarkdownPlugin(DocsMarkdownPlugin):
 
         assets: list[tuple[Path, str]] = []
         for page in discover_docs(self.docs):
-            content = page_markdown_with_api_reference(
-                page,
-                include_frontmatter=True,
-            )
+            content = page_markdown_with_api_reference(page)
             route = page.route.strip("/")
             assets.extend(
                 (

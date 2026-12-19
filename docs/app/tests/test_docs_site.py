@@ -35,7 +35,7 @@ from reflex_docgen.markdown import (
 from reflex_site_shared.components.blocks.typography import list_comp
 from reflex_site_shared.docs import render_markdown
 from reflex_site_shared.docs.content import discover_docs
-from reflex_site_shared.docs.markdown import _file_modules
+from reflex_site_shared.docs.markdown import _file_modules, render_inline_markdown
 from reflex_site_shared.docs.models import DocsPage
 from rxconfig import config
 from xy_docs.api_reference import (
@@ -3047,11 +3047,14 @@ def test_component_api_html_and_markdown_share_cached_metadata() -> None:
     rendered_markdown = component_api_markdown(references)
     assert rendered_markdown.startswith(f"## {API_REFERENCE_HEADING}\n")
     assert "### xy.x_axis" in rendered_markdown
-    assert "| Prop | Type | Description |" in rendered_markdown
+    assert "| Prop | Type | Default | Description |" in rendered_markdown
     for parameter in references[0].parameters:
         assert parameter.name in rendered_html
         assert parameter.name in rendered_markdown
-        assert json.dumps(parameter.description)[1:-1] in rendered_html
+        if "`" in parameter.description:
+            assert str(render_inline_markdown(parameter.description)) in rendered_html
+        else:
+            assert json.dumps(parameter.description)[1:-1] in rendered_html
         assert parameter.description in rendered_markdown
 
 

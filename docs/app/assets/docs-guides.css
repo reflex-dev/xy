@@ -1,0 +1,269 @@
+/* Top-level guide elements use the shared website's light and dark tokens. */
+.xy-guide-cards,
+.xy-guide-steps,
+.xy-guide-callout,
+.xy-guide-prompt,
+.xy-guide-frame {
+  margin: 1rem 0 1.75rem;
+  min-width: 0;
+}
+
+.docs-article .xy-guide-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(16rem, 40%)), 1fr));
+  gap: .75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.xy-guide-cards > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+.docs-article .xy-guide-cards > li {
+  display: flex;
+  position: relative;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem;
+  min-width: 0;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: .9375rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.xy-guide-cards > li > svg {
+  flex: none;
+  margin-top: .22rem;
+}
+
+.docs-article .xy-guide-cards a {
+  color: var(--foreground);
+  font-weight: 550;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: .2em;
+}
+
+/* Stretch only single links. A sentence with two destinations keeps distinct targets. */
+.xy-guide-card a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  content: "";
+}
+
+.xy-guide-card:focus-within,
+.xy-guide-card-multi a:focus-visible,
+.xy-guide-question summary:focus-visible,
+.xy-guide-question summary a:focus-visible,
+.xy-guide-prompt-tools :is(button, a):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.docs-article .xy-guide-steps {
+  display: grid;
+  margin: 1rem 0 1.75rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.docs-article .xy-guide-steps > li {
+  position: relative;
+  min-height: 1.875rem;
+  margin: 0;
+  padding: .1rem 0 1.25rem 2.875rem;
+  counter-increment: step;
+  overflow-wrap: anywhere;
+}
+
+.xy-guide-steps > li::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  width: 1.875rem;
+  height: 1.875rem;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--subtle);
+  color: var(--foreground);
+  font-size: .875rem;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  content: counter(step);
+  content: counter(step) / "";
+}
+
+.xy-guide-steps > li:not(:last-child)::after {
+  position: absolute;
+  top: 2.125rem;
+  bottom: .25rem;
+  left: calc(.9375rem - .5px);
+  border-left: 1px solid var(--border-strong);
+  content: "";
+}
+
+.docs-article .xy-guide-steps > li:last-child {
+  padding-bottom: 0;
+}
+
+.xy-guide-callout,
+.xy-guide-prompt,
+.xy-guide-question,
+.xy-guide-frame {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.xy-guide-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: .8rem;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--muted) 55%, var(--background));
+}
+
+.xy-guide-callout > svg {
+  flex: none;
+  margin-top: .26rem;
+  color: var(--foreground);
+}
+
+.xy-guide-callout > div { min-width: 0; }
+.xy-guide-callout > div > strong { font-weight: 550; }
+.docs-article .xy-guide-callout > div > :last-child { margin-bottom: 0; }
+.docs-article .xy-guide-callout > div > p {
+  margin-top: .25rem;
+  color: var(--foreground);
+  font-size: .9375rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.docs-article .xy-guide-callout > div > p:first-child { margin-top: 0; }
+
+.xy-guide-question { margin: .625rem 0; }
+.xy-guide-question summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: 1rem 1.125rem;
+  cursor: pointer;
+  border-radius: inherit;
+  list-style: none;
+}
+
+.xy-guide-question summary::-webkit-details-marker { display: none; }
+.xy-guide-question summary > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.xy-guide-question[open] summary > svg { transform: rotate(180deg); }
+
+/* Let the question toggle the native disclosure. The heading link remains
+   keyboard reachable and its link icon can still be clicked to copy a URL. */
+.docs-article .xy-guide-question summary a {
+  min-width: 0;
+  margin: 0;
+  pointer-events: none;
+}
+.docs-article .xy-guide-question summary a > svg {
+  flex-shrink: 0;
+  margin-top: 0;
+  pointer-events: auto;
+}
+.xy-guide-question summary:hover a > svg,
+.xy-guide-question summary a:focus-visible > svg { visibility: visible; }
+
+.docs-reading-column .xy-guide-question summary h3.docs-heading {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+  font-weight: 550;
+  letter-spacing: -.015em;
+}
+.xy-guide-question > div { padding: 0 1.125rem 1rem; }
+.docs-article .xy-guide-question > div > :last-child { margin-bottom: 0; }
+
+.docs-article .xy-guide-frame {
+  margin-inline: 0;
+  padding: .5rem;
+  background: var(--subtle);
+}
+.docs-article .xy-guide-frame > :first-child { margin: 0; }
+
+.xy-guide-prompt-tools {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: .625rem;
+  padding: .75rem 3.25rem .75rem 1.125rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--subtle);
+  border-radius: 12px 12px 0 0;
+}
+
+.xy-guide-prompt-tools > strong { font-size: .9375rem; font-weight: 550; }
+.xy-guide-prompt-tools > a {
+  display: grid;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  margin-left: auto;
+  border-radius: var(--docs-control-radius);
+  color: var(--muted-foreground);
+}
+
+.xy-guide-prompt-tools [data-xy-code-copy-control] {
+  position: absolute;
+  top: 50%;
+  right: .75rem;
+  transform: translateY(-50%);
+}
+
+.docs-article .xy-guide-prompt > ul {
+  margin: 1rem 1.125rem;
+  padding-inline-start: 1.25rem;
+}
+
+@media (hover: hover) {
+  .docs-article .xy-guide-card:hover,
+  .xy-guide-prompt-tools > a:hover {
+    background: var(--muted);
+    color: var(--foreground);
+    border-color: var(--border-strong);
+  }
+  .docs-article .xy-guide-cards a:hover { text-decoration-color: currentColor; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .xy-guide-question summary > svg { transition: transform .15s ease; }
+  .xy-guide-card { transition: background-color .15s ease, border-color .15s ease; }
+}
+
+/* Keep code and live charts inside the available step width at narrow sizes. */
+.docs-article .xy-example-steps {
+  grid-template-columns: minmax(0, 1fr);
+}
+.docs-article .xy-example-steps > li {
+  min-width: 0;
+}
+@media (max-width: 639px) {
+  .docs-article .xy-example-steps > li {
+    padding-left: 0;
+  }
+  .docs-article .xy-example-steps > li > p:first-child {
+    padding-left: 2.5rem;
+    min-height: 1.875rem;
+  }
+  .xy-example-steps > li::after { display: none; }
+}

@@ -3,22 +3,17 @@
 import inspect
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
 import reflex as rx
-from reflex_site_shared.components.docs_api import (
-    callable_api_group,
-    callable_api_reference,
-    docs_api_cell,
-    docs_api_row,
-    docs_api_table,
-)
+from reflex_site_shared.docs.markdown import render_inline_markdown
 
 import reflex_xy
 import xy
 from xy.components import _POLAR_INERT_AXIS_KEYWORDS
+from xy_docs.constants import PUBLIC_DOCS_URL
 
 COMPONENT_API_METADATA_KEY = "components"
 API_REFERENCE_HEADING = "API Reference"
@@ -26,7 +21,7 @@ _COMPONENT_API_NAMESPACES = {
     "reflex_xy": reflex_xy,
     "xy": xy,
 }
-_COMPONENT_API_COLUMN_WIDTHS = ("w-[20%]", "w-[25%]", "w-[55%]")
+_SHARED_CHART_PROPS = "Shared chart props"
 _NON_ID_CHARACTER = re.compile(r"[^a-z0-9]+")
 
 CHART_FACTORY_GROUPS = (
@@ -78,6 +73,7 @@ CHART_FACTORY_GROUPS = (
     ("Annotations and Layers", (xy.chart,)),
     ("Facets", (xy.facet_chart,)),
 )
+_POLAR_FACTORIES = frozenset(dict(CHART_FACTORY_GROUPS)["Polar"])
 _CHART_FACTORY_COMPONENTS = frozenset(
     factory for _group_name, factories in CHART_FACTORY_GROUPS for factory in factories
 )
@@ -158,6 +154,31 @@ class ComponentApiParameter:
     name: str
     type_name: str
     description: str
+    default: str | None = None
+    required: bool = False
+    forwarded: bool = False
+    href: str | None = None
+    fixed: bool = False
+
+    @property
+    def display_description(self) -> str:
+        """Scope the inherited constructor default when the factory pins its own value."""
+        if not self.fixed:
+            return self.description
+        inherited = self.description.replace("(default)", "(Chart constructor default)")
+        return f"Fixed by this factory. {inherited}"
+
+    @property
+    def is_event(self) -> bool:
+        """Separate event callbacks from other callable inputs such as reducers."""
+        return self.name.startswith("on_") and "Callable[" in self.type_name
+
+    @property
+    def default_label(self) -> str:
+        """Keep the Python literal None distinct from a missing default."""
+        if self.default is not None:
+            return self.default
+        return "Required" if self.required else "—"
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +189,20 @@ class ComponentApiReference:
     summary: str
     parameters: tuple[ComponentApiParameter, ...]
     component: Callable[..., Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _ParameterTable:
+    """One set of parameters displayed together on both surfaces."""
+
+    title: str
+    parameters: tuple[ComponentApiParameter, ...]
+
+    @property
+    def headers(self) -> tuple[str, ...]:
+        """Use the same column labels for HTML and Markdown."""
+        first = "Event" if self.title == "Events" else "Prop"
+        return (first, "Type", "Default", "Description")
 
 
 def _format_annotation(annotation: Any) -> str:
@@ -186,7 +221,7 @@ def _format_default(default: Any) -> str | None:
     value = repr(default)
     if " object at 0x" in value:
         return None
-    return value if len(value) <= 80 else f"{value[:77]}..."
+    return value
 
 
 def _parameter_descriptions(docstring: str) -> dict[str, str]:
@@ -243,63 +278,76 @@ def _parameter_description(
     return f"Defaults to {default}."
 
 
-def _documented_parameters(
+def _heading_id(name: str) -> str:
+    """Convert a display name to the Reflex API table's fragment identifier."""
+    return _NON_ID_CHARACTER.sub("-", name.lower()).strip("-")
+
+
+def _inspect_reference(
     component: Callable[..., Any],
-    descriptions: Mapping[str, str],
-) -> tuple[tuple[inspect.Parameter, Mapping[str, str]], ...]:
-    """Expand forwarded chart and polar-axis keyword arguments."""
-    parameters = tuple(inspect.signature(component).parameters.values())
-    if forwarded_axis := _FORWARDED_AXIS_COMPONENTS.get(component):
-        forwarded_descriptions = _parameter_descriptions(inspect.getdoc(forwarded_axis) or "")
-        merged_descriptions = {**forwarded_descriptions, **descriptions}
-        existing_names = {
-            parameter.name
-            for parameter in parameters
-            if parameter.kind is not inspect.Parameter.VAR_KEYWORD
-        }
-        forwarded_parameters = tuple(
-            parameter
-            for parameter in inspect.signature(forwarded_axis).parameters.values()
-            if parameter.name not in existing_names
-            and parameter.name not in _REFUSED_POLAR_AXIS_PARAMETERS[component]
-            and parameter.kind is not inspect.Parameter.VAR_KEYWORD
+    display_name: str,
+    *,
+    expand: bool = True,
+) -> ComponentApiReference:
+    """Inspect one signature, optionally expanding its forwarded keyword options."""
+    docstring = inspect.getdoc(component) or ""
+    descriptions = _parameter_descriptions(docstring)
+    own = dict(inspect.signature(component).parameters)
+    if component is xy.Chart.__init__:
+        del own["self"], own["kind"]
+
+    source = _FORWARDED_AXIS_COMPONENTS.get(component)
+    if component in _CHART_FACTORY_COMPONENTS:
+        source = xy.Chart.__init__
+    parameters = list(own.values())
+    if source and expand:
+        descriptions = {**_parameter_descriptions(inspect.getdoc(source) or ""), **descriptions}
+        excluded = _REFUSED_POLAR_AXIS_PARAMETERS.get(component, {"self", "kind", "children"})
+        parameters = [p for p in parameters if p.kind is not inspect.Parameter.VAR_KEYWORD]
+        parameters.extend(
+            param
+            for name, param in inspect.signature(source).parameters.items()
+            if name not in own
+            and name not in excluded
+            and param.kind is not inspect.Parameter.VAR_KEYWORD
         )
-        documented: list[tuple[inspect.Parameter, Mapping[str, str]]] = []
-        for parameter in parameters:
-            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-                documented.extend(
-                    (forwarded_parameter, merged_descriptions)
-                    for forwarded_parameter in forwarded_parameters
-                )
-                continue
-            documented.append((parameter, merged_descriptions))
-        return tuple(documented)
 
-    if component not in _CHART_FACTORY_COMPONENTS:
-        return tuple((parameter, descriptions) for parameter in parameters)
-
-    shared_descriptions = _parameter_descriptions(inspect.getdoc(xy.Chart.__init__) or "")
-    merged_descriptions = {**shared_descriptions, **descriptions}
-    existing_names = {
-        parameter.name
-        for parameter in parameters
-        if parameter.kind is not inspect.Parameter.VAR_KEYWORD
-    }
-    shared_parameters = tuple(
-        parameter
-        for parameter in inspect.signature(xy.Chart).parameters.values()
-        if parameter.name not in {"kind", "children", *existing_names}
-    )
-
-    documented: list[tuple[inspect.Parameter, Mapping[str, str]]] = []
+    # Animation's sentinel means inherit the enclosing policy. Read the
+    # effective standalone defaults from the public factory itself.
+    animation = xy.animation() if component is xy.animation else None
+    entries = []
     for parameter in parameters:
-        if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            documented.extend(
-                (shared_parameter, merged_descriptions) for shared_parameter in shared_parameters
+        name = parameter.name
+        prefix = {inspect.Parameter.VAR_KEYWORD: "**", inspect.Parameter.VAR_POSITIONAL: "*"}.get(
+            parameter.kind, ""
+        )
+        value = parameter.default
+        fixed_coords = name == "coords" and component in _POLAR_FACTORIES
+        if animation is not None:
+            value = getattr(animation, name)
+        elif fixed_coords:
+            value = "polar"
+        elif component is xy.wind_rose and name == "zoom":
+            value = True
+        # FacetChart rejects the by=None sentinel before it builds any panels.
+        no_default = value is inspect.Parameter.empty or (
+            component is xy.facet_chart and name == "by"
+        )
+        entries.append(
+            ComponentApiParameter(
+                name=f"{prefix}{name}",
+                type_name=_format_annotation(parameter.annotation),
+                description=_parameter_description(parameter, descriptions),
+                default=None if no_default else _format_default(value),
+                required=no_default and not prefix,
+                fixed=fixed_coords,
+                forwarded=name not in own,
+                href=f"#{_heading_id(_SHARED_CHART_PROPS)}"
+                if prefix == "**" and component in _CHART_FACTORY_COMPONENTS
+                else None,
             )
-            continue
-        documented.append((parameter, merged_descriptions))
-    return tuple(documented)
+        )
+    return ComponentApiReference(display_name, _summary(docstring), tuple(entries), component)
 
 
 def component_api_paths(metadata: Mapping[str, Any]) -> tuple[str, ...]:
@@ -362,38 +410,7 @@ def _component_api_references(
             msg = f"Unknown documentation component: {component_path!r}"
             raise ValueError(msg)
 
-        docstring = inspect.getdoc(component) or ""
-        descriptions = _parameter_descriptions(docstring)
-        parameters: list[ComponentApiParameter] = []
-        for parameter, parameter_descriptions in _documented_parameters(
-            component,
-            descriptions,
-        ):
-            prefix = (
-                "**"
-                if parameter.kind is inspect.Parameter.VAR_KEYWORD
-                else "*"
-                if parameter.kind is inspect.Parameter.VAR_POSITIONAL
-                else ""
-            )
-            parameters.append(
-                ComponentApiParameter(
-                    name=f"{prefix}{parameter.name}",
-                    type_name=_format_annotation(parameter.annotation),
-                    description=_parameter_description(
-                        parameter,
-                        parameter_descriptions,
-                    ),
-                )
-            )
-        references.append(
-            ComponentApiReference(
-                display_name=component_path,
-                summary=_summary(docstring) if docstring else "",
-                parameters=tuple(parameters),
-                component=component,
-            )
-        )
+        references.append(_inspect_reference(component, component_path))
     return tuple(references)
 
 
@@ -421,82 +438,124 @@ def component_api_callables(
     return tuple(reference.component for reference in component_api_references(component_paths))
 
 
-def _heading_id(name: str) -> str:
-    """Convert a display name to the Reflex API table's fragment identifier."""
-    return _NON_ID_CHARACTER.sub("-", name.lower()).strip("-")
+def _page_references(
+    references: Sequence[ComponentApiReference],
+) -> Sequence[ComponentApiReference]:
+    """Show forwarded Chart options once when factories share them unchanged."""
+    factories = [r for r in references if r.component in _CHART_FACTORY_COMPONENTS]
+    if len(factories) < 2:
+        return references
+    groups = {tuple(p for p in r.parameters if p.forwarded) for r in factories}
+    if len(groups) != 1:
+        return references
+    shared = groups.pop()
+    if not shared:
+        return references
+    return (
+        *(
+            replace(r, parameters=tuple(p for p in r.parameters if not p.forwarded))
+            if r in factories
+            else r
+            for r in references
+        ),
+        ComponentApiReference(_SHARED_CHART_PROPS, "", shared, xy.Chart),
+    )
+
+
+def _tables(reference: ComponentApiReference) -> tuple[_ParameterTable, ...]:
+    """Keep callbacks and inherited fields apart from the callable's own props."""
+    axis = reference.component in _FORWARDED_AXIS_COMPONENTS
+    shared = "Shared axis props" if axis else _SHARED_CHART_PROPS
+    groups: dict[str, list[ComponentApiParameter]] = {"Props": [], shared: [], "Events": []}
+    for entry in reference.parameters:
+        if reference.component is xy.Chart.__init__ and entry.name == "children":
+            # A factory passes its positional children itself. This is a
+            # constructor argument, never a keyword for the caller's **props.
+            groups["Constructor input supplied by the factory"] = [entry]
+        elif entry.is_event:
+            groups["Events"].append(entry)
+        elif entry.forwarded and reference.display_name != _SHARED_CHART_PROPS:
+            groups[shared].append(entry)
+        else:
+            groups["Props"].append(entry)
+    return tuple(_ParameterTable(name, tuple(rows)) for name, rows in groups.items() if rows)
+
+
+def _type_cell(entry: ComponentApiParameter) -> rx.Component:
+    """Use a native disclosure for long annotations, including on touch screens."""
+    label = entry.type_name
+    if len(label) <= 19:
+        return rx.el.code(label, class_name="xy-api-type")
+    family = label.partition("[")[0]
+    return rx.el.details(
+        rx.el.summary(
+            rx.el.code(f"{family}[…]" if "[" in label else "Full type"),
+            aria_label=f"Full type for {entry.name}",
+        ),
+        rx.el.code(label, class_name="xy-api-full-type"),
+        class_name="xy-api-disclosure",
+    )
+
+
+def _inline(text: str) -> rx.Component | str:
+    """Render inline code and links in the original docstring."""
+    if "`" in text or "](" in text:
+        return render_inline_markdown(text)
+    return text
+
+
+def _table_row(entry: ComponentApiParameter) -> rx.Component:
+    """Keep every field in its own cell with a row heading."""
+    name = rx.el.code(entry.name)
+    return rx.el.tr(
+        rx.el.th(rx.el.a(name, href=entry.href) if entry.href else name, scope="row"),
+        rx.el.td(_type_cell(entry)),
+        rx.el.td(
+            rx.el.code(entry.default) if entry.default is not None else entry.default_label,
+            class_name="xy-api-default",
+        ),
+        rx.el.td(_inline(entry.display_description), class_name="xy-api-description"),
+    )
+
+
+def _table(reference: ComponentApiReference, table: _ParameterTable) -> rx.Component:
+    """Attach accessible row and column names to the four-column reference."""
+    return rx.el.div(
+        rx.el.h4(table.title, class_name="xy-api-label"),
+        rx.el.div(
+            rx.el.table(
+                rx.el.thead(rx.el.tr(*(rx.el.th(title, scope="col") for title in table.headers))),
+                rx.el.tbody(*(_table_row(entry) for entry in table.parameters)),
+                aria_label=f"{reference.display_name} {table.title}",
+            ),
+            class_name="xy-api-frame",
+        ),
+    )
 
 
 def _component_api_reference(reference: ComponentApiReference) -> rx.Component:
-    """Render one shared metadata entry with Reflex's standard API styling."""
-    rows = tuple(
-        docs_api_row(
-            docs_api_cell(
-                rx.code(
-                    parameter.name,
-                    class_name="code-style text-nowrap leading-normal",
-                ),
-                _COMPONENT_API_COLUMN_WIDTHS[0],
-            ),
-            docs_api_cell(
-                rx.code(
-                    parameter.type_name,
-                    color_scheme="gray",
-                    variant="soft",
-                    class_name=("code-style leading-normal whitespace-normal break-words"),
-                ),
-                _COMPONENT_API_COLUMN_WIDTHS[1],
-            ),
-            docs_api_cell(
-                rx.text(
-                    parameter.description,
-                    class_name=(
-                        "font-small text-muted-foreground whitespace-normal leading-snug break-words"
-                    ),
-                ),
-                _COMPONENT_API_COLUMN_WIDTHS[2],
-            ),
-        )
-        for parameter in reference.parameters
-    )
-    return rx.box(
-        rx.heading(
+    """Render one callable with its stable public fragment identifier."""
+    return rx.el.section(
+        rx.el.h3(
             reference.display_name,
-            as_="h3",
             id=_heading_id(reference.display_name),
-            class_name="docs-heading font-large text-foreground mt-8 mb-2",
+            class_name="docs-heading xy-api-name",
         ),
-        (
-            rx.text(
-                reference.summary,
-                class_name="docs-prose font-normal text-muted-foreground mb-4 leading-7",
-            )
-            if reference.summary
-            else rx.fragment()
-        ),
-        rx.heading(
-            "Props",
-            as_="h4",
-            class_name="font-base text-foreground mt-4 mb-2",
-        ),
-        docs_api_table(*rows),
-        class_name="w-full",
+        rx.el.div(_inline(reference.summary), class_name="xy-api-summary")
+        if reference.summary
+        else rx.fragment(),
+        *(_table(reference, table) for table in _tables(reference)),
+        class_name="xy-api",
     )
 
 
 def component_page_api(
     references: Sequence[ComponentApiReference],
 ) -> rx.Component:
-    """Render non-interactive API tables for one component guide.
-
-    Args:
-        references: Shared callable metadata declared by the guide.
-
-    Returns:
-        Generated callable documentation in declaration order.
-    """
-    return rx.box(
-        *(_component_api_reference(reference) for reference in references),
-        class_name="flex w-full flex-col",
+    """Render generated reference tables for one component guide."""
+    return rx.el.div(
+        *(_component_api_reference(reference) for reference in _page_references(references)),
+        class_name="xy-api-list",
     )
 
 
@@ -505,33 +564,47 @@ def _markdown_cell(value: str) -> str:
     return " ".join(value.split()).replace("|", r"\|")
 
 
+def _markdown_row(entry: ComponentApiParameter) -> str:
+    """Include full annotations and preserve Python defaults in Markdown."""
+    name = f"`{entry.name}`"
+    if entry.href:
+        # Unlike the standalone HTML page, the combined Markdown has many
+        # headings named Shared chart props. Always link to the owning page.
+        name = f"[{name}]({PUBLIC_DOCS_URL}/api-reference/chart-factories/{entry.href})"
+    default = f"`{entry.default}`" if entry.default is not None else entry.default_label
+    cells = (name, f"`{entry.type_name}`", default, entry.display_description)
+    return "| " + " | ".join(map(_markdown_cell, cells)) + " |"
+
+
+def _reference_markdown(references: Sequence[ComponentApiReference], level: int = 3) -> str:
+    """Serialize the exact same table groups used by the HTML reference."""
+    lines = []
+    heading = "#" * level
+    for reference in _page_references(references):
+        lines.extend((f"{heading} {reference.display_name}", ""))
+        if reference.summary:
+            lines.extend((reference.summary, ""))
+        for table in _tables(reference):
+            lines.extend(
+                (
+                    f"{heading}# {table.title}",
+                    "",
+                    "| " + " | ".join(table.headers) + " |",
+                    "| --- | --- | --- | --- |",
+                )
+            )
+            lines.extend(_markdown_row(entry) for entry in table.parameters)
+            lines.append("")
+    return "\n".join(lines)
+
+
 def component_api_markdown(
     references: Sequence[ComponentApiReference],
 ) -> str:
     """Serialize the same API metadata used by the Reflex component tables."""
     if not references:
         return ""
-    lines = [f"## {API_REFERENCE_HEADING}", ""]
-    for reference in references:
-        lines.extend((f"### {reference.display_name}", ""))
-        if reference.summary:
-            lines.extend((reference.summary, ""))
-        lines.extend(
-            (
-                "#### Props",
-                "",
-                "| Prop | Type | Description |",
-                "| --- | --- | --- |",
-            )
-        )
-        lines.extend(
-            f"| {_markdown_cell(f'`{parameter.name}`')} "
-            f"| {_markdown_cell(f'`{parameter.type_name}`')} "
-            f"| {_markdown_cell(parameter.description)} |"
-            for parameter in reference.parameters
-        )
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+    return f"## {API_REFERENCE_HEADING}\n\n{_reference_markdown(references)}"
 
 
 _FAQ_HEADING = re.compile(r"^## FAQ\s*$", re.MULTILINE)
@@ -569,74 +642,75 @@ def append_component_api_markdown(
     return f"{body.rstrip()}\n\n{section.rstrip()}\n\n{faq.strip()}\n"
 
 
-def chart_factories_api() -> rx.Component:
-    """Render chart factories grouped like the Chart Gallery.
-
-    Returns:
-        Generated chart-factory reference.
-    """
-    return rx.box(
-        *(
-            rx.box(
-                rx.heading(
-                    group_name,
-                    as_="h3",
-                    size="5",
-                    class_name="mb-2 mt-8 scroll-mt-24",
-                ),
-                callable_api_group(*factories, namespace="xy"),
-                class_name="w-full",
-            )
-            for group_name, factories in CHART_FACTORY_GROUPS
-        ),
-        class_name="flex w-full flex-col",
+@cache
+def _inventory(name: str) -> tuple[tuple[str, tuple[ComponentApiReference, ...]], ...]:
+    """Resolve only the five callable inventories embedded in the API guides."""
+    if name == "chart_containers_api":
+        return (("", (_inspect_reference(xy.Chart.__init__, _SHARED_CHART_PROPS),)),)
+    if name == "chart_factories_api":
+        groups = CHART_FACTORY_GROUPS
+    else:
+        components = {
+            "marks_api": MARKS,
+            "axes_and_annotations_api": AXES_AND_ANNOTATIONS,
+            "chrome_and_behavior_api": CHROME_AND_BEHAVIOR,
+        }[name]
+        groups = (("", components),)
+    # The chart inventory links **props to the constructor table later
+    # on the same page instead of repeating every option for each factory.
+    return tuple(
+        (
+            title,
+            tuple(_inspect_reference(fn, f"xy.{fn.__name__}", expand=False) for fn in functions),
+        )
+        for title, functions in groups
     )
+
+
+def generated_api_markdown(name: str) -> str:
+    """Expand an API inventory fence using its HTML renderer's source data."""
+    return "\n".join(
+        (f"### {title}\n\n" if title else "") + _reference_markdown(entries, 4 if title else 3)
+        for title, entries in _inventory(name)
+    )
+
+
+def _inventory_html(name: str) -> rx.Component:
+    """Render the same grouped inventory as the agent-readable export."""
+    return rx.el.div(
+        *(
+            rx.el.section(
+                rx.el.h3(title, class_name="docs-heading") if title else rx.fragment(),
+                component_page_api(entries),
+            )
+            for title, entries in _inventory(name)
+        )
+    )
+
+
+def chart_factories_api() -> rx.Component:
+    """Render chart factories grouped like the Chart Gallery."""
+    return _inventory_html("chart_factories_api")
 
 
 def chart_containers_api() -> rx.Component:
-    """Render chart-container API tables.
-
-    Returns:
-        Generated chart-container reference.
-    """
-    return rx.box(
-        callable_api_reference(
-            xy.Chart.__init__,
-            display_name="Shared chart props",
-            exclude_parameters=("self", "kind"),
-            parameter_descriptions={
-                "children": "Marks, axes, annotations, and chart chrome.",
-            },
-        ),
-        class_name="flex w-full flex-col",
-    )
+    """Render chart-container API tables."""
+    return _inventory_html("chart_containers_api")
 
 
 def marks_api() -> rx.Component:
-    """Render mark API tables.
-
-    Returns:
-        Generated mark reference.
-    """
-    return callable_api_group(*MARKS, namespace="xy")
+    """Render mark API tables."""
+    return _inventory_html("marks_api")
 
 
 def axes_and_annotations_api() -> rx.Component:
-    """Render axis and annotation API tables.
-
-    Returns:
-        Generated axis and annotation reference.
-    """
-    return callable_api_group(*AXES_AND_ANNOTATIONS, namespace="xy")
+    """Render axis and annotation API tables."""
+    return _inventory_html("axes_and_annotations_api")
 
 
 def chrome_and_behavior_api() -> rx.Component:
-    """Render chart chrome and behavior API tables.
-
-    Returns:
-        Generated chrome and behavior reference.
-    """
-    return callable_api_group(*CHROME_AND_BEHAVIOR, namespace="xy")
+    """Render chart chrome and behavior API tables."""
+    return _inventory_html("chrome_and_behavior_api")
 
 
 __all__ = [
@@ -658,5 +732,6 @@ __all__ = [
     "component_api_paths",
     "component_api_references",
     "component_page_api",
+    "generated_api_markdown",
     "marks_api",
 ]
