@@ -37,7 +37,7 @@ def _footer_column(heading: str, *links: rx.Component) -> rx.Component:
             class_name=("text-xs font-book leading-5 text-muted-foreground"),
         ),
         *links,
-        class_name="flex min-w-[9rem] flex-col gap-4",
+        class_name="flex min-w-0 flex-col gap-2",
     )
 
 
@@ -49,8 +49,8 @@ def _page_action(text: str, href: str) -> rx.Component:
         target="_blank",
         rel="noreferrer",
         class_name=(
-            "docs-footer-action border border-border bg-background px-3 py-1.5 "
-            "font-small text-subtle-foreground no-underline shadow-small "
+            "docs-footer-action rounded-lg px-2 py-1.5 "
+            "font-small text-muted-foreground no-underline "
             "transition-colors hover:bg-accent hover:!text-muted-foreground"
         ),
     )
@@ -78,15 +78,12 @@ def xy_docs_footer(page: DocsPage) -> rx.Component:
             ),
         ),
         docs_feedback_button(),
-        class_name=(
-            "flex w-full flex-col items-center gap-3 rounded-lg bg-accent "
-            "p-4 lg:w-auto lg:flex-row lg:gap-4 lg:bg-transparent lg:p-0"
-        ),
+        class_name=("flex w-full flex-wrap items-center justify-center gap-3 lg:w-auto"),
     )
     actions = rx.box(
         _page_action("Raise an issue", issue_href),
         _page_action("Edit this page", edit_href),
-        class_name="hidden flex-row items-center gap-2 lg:flex",
+        class_name="flex flex-wrap items-center justify-center gap-1",
     )
     link_columns = rx.box(
         _footer_column(

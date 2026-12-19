@@ -71,7 +71,7 @@ def code_copy_feedback_script() -> str:
       if (copyAttempts.get(button) !== attempt) {
         return;
       }
-      renderCopyStatus(button, "idle", "Copy code", "");
+      renderCopyStatus(button, "idle", button.dataset.xyCodeCopyLabel || "Copy code", "");
       resetTimers.delete(button);
     }, 1500);
     resetTimers.set(button, resetTimer);
@@ -94,7 +94,7 @@ def code_copy_feedback_script() -> str:
       window.clearTimeout(previousTimer);
       resetTimers.delete(button);
     }
-    renderCopyStatus(button, "idle", "Copy code", "");
+    renderCopyStatus(button, "idle", button.dataset.xyCodeCopyLabel || "Copy code", "");
 
     let write;
     try {
@@ -118,7 +118,7 @@ def code_copy_feedback_script() -> str:
 """.strip()
 
 
-def _copy_button(code: str) -> rx.Component:
+def copy_button(code: str, *, label: str = "Copy code") -> rx.Component:
     """Render a named native button with client-only copied feedback."""
     return rx.el.span(
         rx.el.button(
@@ -136,13 +136,14 @@ def _copy_button(code: str) -> rx.Component:
                 custom_attrs={"data-xy-code-copy-icon": "copied"},
             ),
             type="button",
-            title="Copy code",
-            aria_label="Copy code",
+            title=label,
+            aria_label=label,
             custom_attrs={
                 "data-xy-code-copy": "true",
                 "data-xy-code-copy-implementation": "delegated",
                 "data-xy-code-copy-state": "idle",
                 "data-xy-code-copy-text": code,
+                "data-xy-code-copy-label": label,
             },
             style={
                 '&[data-xy-code-copy-state="copied"] [data-xy-code-copy-icon="copy"]': {
@@ -182,7 +183,7 @@ def _plain_code_block(code: str, language: str) -> rx.Component:
             theme=DOCS_CODE_THEME,
             class_name="code-block",
             can_copy=True,
-            copy_button=_copy_button(code),
+            copy_button=copy_button(code),
         ),
         class_name="relative mb-4",
     )
@@ -246,4 +247,4 @@ def doccode(
     return code_block(code, language)
 
 
-__all__ = ["code_block", "code_copy_feedback_script", "doccode"]
+__all__ = ["code_block", "code_copy_feedback_script", "copy_button", "doccode"]
