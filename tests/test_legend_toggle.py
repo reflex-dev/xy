@@ -923,3 +923,78 @@ def test_legend_vis_cache_bytes_is_counted_in_resident_total() -> None:
         + report["bin_color_bytes"]
         + report["legend_vis_cache_bytes"]
     )
+
+
+_BEST_HOLD_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    if (!view) throw new Error("no probe view captured");
+    view._drawNow();
+    for (let i = 0; i < 200 && !view.gpuTraces[0]._cpu; i++) await sleep(25);
+    await sleep(400);
+    const lg = view.root.querySelector('[data-xy-slot="legend"]');
+    const rows = [...view.root.querySelectorAll('[data-xy-slot="legend_item"]')];
+    const alpha = rows.find((r) => r.textContent === "Alpha");
+    const where = () => [lg.dataset.xyLegendLoc, Math.round(lg.getBoundingClientRect().top)];
+    const click = (detail) => alpha.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    const start = where();
+    // Hide Alpha and let the scorer settle: the upper corners are free now.
+    click(1); await sleep(900); const hidden = where();
+    // A real double-click: first press shows Alpha again under the legend,
+    // second press arrives 350 ms later (inside any OS double-click window).
+    click(1); await sleep(350); const betweenPresses = where();
+    click(2); alpha.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    const afterSecondPress = where();
+    // Past the hold, scoring resumes against the isolated state.
+    await sleep(1000); const settled = where();
+    document.body.setAttribute("data-xy-legend-best-hold", JSON.stringify({
+      start, hidden, betweenPresses, afterSecondPress, settled,
+      off: rows.map((r) => [r.textContent, r.hasAttribute("data-xy-legend-off")]),
+    }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-legend-best-hold-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_best_legend_holds_still_through_a_double_click() -> None:
+    """`loc="best"` re-scores after every toggle. The first press of a
+    double-click on a hidden row shows it; when it lands under the legend the
+    box moved before the second press (upper right -> lower right, 290 px, in
+    350 ms), the press missed the row and the gesture degraded to a toggle.
+    The box is now held for 700 ms after a legend click and re-scored once
+    the burst is over."""
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the legend hold probe")
+    rng = np.random.default_rng(0)
+    chart = xy.scatter_chart(
+        # Alpha blankets the upper 70 %; Beta dusts the bottom. With both on,
+        # the least-covered corner is a lower one; with Alpha off, an upper one.
+        xy.scatter(rng.uniform(0.0, 1.0, 4000), rng.uniform(0.3, 1.0, 4000), name="Alpha", size=8),
+        xy.scatter(rng.uniform(0.0, 1.0, 300), rng.uniform(0.0, 0.35, 300), name="Beta", size=4),
+        xy.legend(loc="best"),
+        width=640,
+        height=400,
+    )
+    document = probe_document(chart, _BEST_HOLD_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        payload = run_browser_probe(
+            chromium,
+            document,
+            Path(td) / "hold.html",
+            "data-xy-legend-best-hold",
+            label="best hold",
+        )
+    assert payload["start"][0].startswith("lower"), payload
+    assert payload["hidden"][0].startswith("upper"), payload  # the scenario is live
+    assert payload["betweenPresses"] == payload["hidden"], payload
+    assert payload["afterSecondPress"] == payload["hidden"], payload
+    # The gesture completed as an isolate, and relocation resumed afterwards.
+    assert payload["off"] == [["Alpha", False], ["Beta", True]], payload
+    assert payload["settled"][0].startswith("lower"), payload

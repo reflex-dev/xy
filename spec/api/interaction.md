@@ -492,6 +492,14 @@ the whole batch. One `xy:legendisolate {name, isolated, traces, category?}`
 then names the gesture; it does not fire when nothing changed. The second
 press of a double-click is `preventDefault`ed on `mousedown` so the label
 text is not selected; single presses keep native focus and selection rules.
+An automatic legend (`loc="best"`) is held in place for 700 ms after any
+legend click (`_holdBestLegends`): the first press's toggle can hand a newly
+shown series the legend's corner, and a box re-scored between the presses
+slid out from under the second one, which missed the row, so `dblclick`
+never fired and the row stayed toggled instead of isolated. Scoring stays
+dirty through the hold and runs once when it lapses, so a single click's
+relocation is delayed by the same 700 ms, never lost
+(`tests/test_legend_toggle.py::test_browser_best_legend_holds_still_through_a_double_click`).
 
 **State sync.** Every toggle sends `legend_toggle {trace, category?,
 hidden}` — fire-and-forget, no reply. The kernel records `Trace.hidden` /

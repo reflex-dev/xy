@@ -19,6 +19,10 @@ export interface ChartView {
   [key: string]: any;
 }
 
+// Longest OS double-click interval worth honouring; an automatic legend is
+// held still this long after a legend click so the burst's second press
+// lands on the same row (§10). A single click's relocation waits as long.
+const LEGEND_BEST_CLICK_HOLD_MS = 700;
 const MARGIN = { l: 62, r: 14, t: 10, b: 42 };
 // Subdivisions across one polar bar's angular span. Mirrored by
 // POLAR_BAR_SEGMENTS in python/xy/config.py so the raster exporter flattens the
@@ -1944,6 +1948,8 @@ export class ChartView {
       clearTimeout(this._wheelZoomEndTimer);
       this._wheelZoomEndTimer = null;
       this._wheelGesture = null;
+      clearTimeout(this._legendBestHoldTimer);
+      this._legendBestHoldTimer = null;
       if (this._dataAnimRaf) cancelAnimationFrame(this._dataAnimRaf);
       this._dataAnimRaf = null;
       if (this._dataAnim) {
@@ -3092,6 +3098,12 @@ export class ChartView {
       }
       if (toggle) {
         row.addEventListener("click", (e) => {
+          // An automatic (`loc="best"`) box must not move between the two
+          // presses of a double-click: the first press's toggle can hand a
+          // newly shown series the legend's corner, and a re-scored box
+          // slides out from under the second press, which then misses the
+          // row and `dblclick` never fires (§10).
+          if (isolate) this._holdBestLegends(LEGEND_BEST_CLICK_HOLD_MS);
           // The second click of a double-click belongs to the isolate gesture
           // (§10): the first click already committed its toggle, and the
           // dblclick handler decides against the pre-gesture state.
@@ -3702,6 +3714,18 @@ export class ChartView {
     }
   }
 
+  // Keep every automatic legend where it is for `ms`: scoring stays dirty
+  // and resumes with one draw once the hold lapses (a click burst, §10).
+  _holdBestLegends(ms) {
+    if (!(this._legends || []).some((lg) => lg.dataset.xyLegendAutoLoc === "best")) return;
+    this._legendBestHoldUntil = performance.now() + ms;
+    clearTimeout(this._legendBestHoldTimer);
+    this._legendBestHoldTimer = setTimeout(() => {
+      this._legendBestHoldTimer = null;
+      if (!this._destroyed && this._legendBestDirty) this.draw();
+    }, ms + 16);
+  }
+
   _markBestLegendsDirty() {
     const automatic = (this._legends || []).some(
       (lg) => lg.dataset.xyLegendAutoLoc === "best" && !lg.dataset.xyLegendAnchor,
@@ -4085,6 +4109,7 @@ export class ChartView {
       return;
     }
     if (!this._legendBestDirty || this._legendBestInteractionActive) return;
+    if (this._legendBestHoldUntil && performance.now() < this._legendBestHoldUntil) return;
     // Visibility measurement reads layout/computed style, so keep it behind
     // both settled-state gates. Clean hover frames and animation/gesture frames
     // must not pay for geometry that cannot produce a new placement anyway.

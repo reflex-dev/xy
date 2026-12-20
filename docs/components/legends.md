@@ -215,7 +215,7 @@ interactive_legend_chart = xy.line_chart(
     xy.line([0, 1, 2, 3, 4], [2, 4, 7, 8, 10], name="Beta", color="#2563eb"),
     xy.line([0, 1, 2, 3, 4], [1, 3, 2, 5, 7], name="Gamma", color="#16a34a"),
     xy.line([0, 1, 2, 3, 4], [4, 2, 6, 3, 8], name="Delta", color="#d97706"),
-    xy.legend(loc="upper left", title="Click to toggle, double-click to isolate"),
+    xy.legend(loc="upper right", title="Click to toggle, double-click to isolate"),
     xy.x_axis(label="sprint"),
     xy.y_axis(label="features shipped"),
     title="Interactive legend",
@@ -227,7 +227,10 @@ def interactive_legend_demo():
 ~~~
 
 In the browser the chart root dispatches `xy:legendtoggle` for every row whose
-visibility changed and `xy:legendisolate` once per double-click gesture.
+visibility changed, plus the transient toggle of the double-clicked row from
+the gesture's first click (single clicks commit immediately, so that row
+usually reports a hidden/shown pair), and `xy:legendisolate` once per
+double-click gesture.
 
 ## FAQ
 
