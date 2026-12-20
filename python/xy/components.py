@@ -7100,6 +7100,10 @@ def _plugin_applier(kind: str) -> Optional[Callable[[Figure, Mark, Any], None]]:
                     f"mark plugin {kind!r} build returned mark kind {child.kind!r}, "
                     f"which is not a built-in; plugins compose built-in marks only"
                 )
+            # The same bare-mark guarantee the compile loop gives top-level
+            # marks: a plugin may hand back `xy.Mark(kind=...)` built by hand,
+            # and the applier reads completed props either way.
+            child = _with_factory_defaults(child)
             child_applier(fig, child, child.data if child.data is not None else data)
 
     return apply
