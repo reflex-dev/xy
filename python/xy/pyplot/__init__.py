@@ -607,20 +607,26 @@ def set_cmap(cmap: str | Cmap | ListedColormap | LinearSegmentedColormap) -> Non
 
 def viridis() -> Cmap:
     """Set the default colormap to viridis and return it."""
+    from ._colors import Cmap
+
     set_cmap("viridis")
-    return get_cmap("viridis")
+    return Cmap("viridis")  # an engine colormap, so the precise type holds
 
 
 def plasma() -> Cmap:
     """Set the default colormap to plasma and return it."""
+    from ._colors import Cmap
+
     set_cmap("plasma")
-    return get_cmap("plasma")
+    return Cmap("plasma")  # an engine colormap, so the precise type holds
 
 
 def gray() -> Cmap:
     """Set the default colormap to gray and return it."""
+    from ._colors import Cmap
+
     set_cmap("gray")
-    return get_cmap("gray")
+    return Cmap("gray")  # an engine colormap, so the precise type holds
 
 
 def imsave(fname: Any, arr: ArrayLike, **kwargs: Any) -> None:
