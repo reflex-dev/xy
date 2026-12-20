@@ -131,6 +131,28 @@ exported document. Standalone HTML uses inline scripts and styles by design;
 read [Serving, CSP, and offline use](/docs/xy/guides/serving-csp-and-offline-use/)
 before placing it inside a stricter application policy.
 
+## Printing a Page
+
+Printing a page that contains charts (the browser's Print, or Save as PDF)
+prints each chart as shown: marks, grid lines, title, and annotations. While
+the page prints, each chart redraws with up to four device pixels per CSS
+pixel (4×) so the marks stay sharp on paper. Very large charts step down to 2×
+or 1× to stay within the browser's canvas limits, and a chart too large even
+for 1× prints at its on-screen resolution. On a dashboard with more charts
+than XY's context budget (12 live charts by default; see
+[Many Charts and the Context Budget](/docs/xy/guides/dashboards-and-linked-views/)),
+a chart that has been released prints its on-screen stand-in image instead of
+redrawing. Afterwards it returns
+to normal. The
+toolbar, tooltip, and crosshair are hidden in print, and a chart is kept on
+one page where possible. This works the same in notebooks, standalone HTML,
+and Reflex apps.
+
+Charts print at the size they have on screen. To fit a wide chart on the
+page, give it a width that fits, or set the page's print scale. For a
+file you control fully (fixed size, no browser involved), use
+`to_image("pdf")` instead.
+
 ## Compatibility Conveniences
 
 `to_png()`, `to_svg()`, and `to_html()` remain supported with their existing

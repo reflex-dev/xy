@@ -383,3 +383,102 @@ def test_callback_exceptions_propagate():
 
     with pytest.raises(RuntimeError, match="user callback bug"):
         handle(fig, {"type": "pick", "trace": 0, "index": 1}, on_hover=boom)
+
+
+def test_coordinate_pick_uses_canonical_grid_and_axis_scale():
+    fig = Figure().line([1, 10, 100], [9, 2, 5])
+    fig.axis_options["x"] = {"type": "log"}
+    row = handle(fig, {"type": "pick", "trace": 0, "index": 999, "along": "x", "value": 40})[0][
+        "row"
+    ]
+    assert (row["index"], row["x"], row["y"]) == (2, 100, 5)
+    row = handle(fig, {"type": "pick", "trace": 0, "index": 999, "along": "y", "value": 3.5})[0][
+        "row"
+    ]
+    assert (row["index"], row["x"], row["y"]) == (1, 10, 2)
+
+
+def test_coordinate_pick_skips_gaps_and_rejects_invalid_queries():
+    fig = Figure().line([0, 1, 2, 3], [10, np.nan, 12, 13])
+    query = {"type": "pick", "trace": 0, "index": 0, "along": "x", "value": 1}
+    assert handle(fig, query)[0]["row"]["index"] == 0
+    # 10**400 is an int no float holds: None, not an OverflowError escaping.
+    for value in [None, True, "1", float("nan"), float("inf"), 10**400]:
+        assert handle(fig, {**query, "value": value})[0]["row"] is None
+    assert handle(fig, {**query, "along": "z"})[0]["row"] is None
+    fig.traces[0].hidden = True
+    assert handle(fig, query)[0]["row"] is None
+    duplicates = Figure().line([0, 0, 2], [10, 11, 12])
+    assert handle(duplicates, query)[0]["row"]["index"] == 0
+    scatter = Figure().scatter([0, 1], [10, 11])
+    assert handle(scatter, query)[0]["row"] is None
+
+
+def test_coordinate_pick_rejects_overflow_without_raising():
+    fig = Figure().line([0, 1], [10, 11])
+    assert (
+        handle(fig, {"type": "pick", "trace": 0, "index": 0, "along": "x", "value": 10**1000})[0][
+            "row"
+        ]
+        is None
+    )
+
+
+def test_coordinate_pick_crosses_million_row_nan_gap():
+    n = 1_000_000
+    y = np.full(n, np.nan)
+    y[0], y[-1] = 10, 20
+    fig = Figure().line(np.arange(n, dtype=float), y)
+    for value, expected in [(400_000, 0), (600_000, n - 1)]:
+        row = handle(fig, {"type": "pick", "trace": 0, "index": 1, "along": "x", "value": value})[
+            0
+        ]["row"]
+        assert row["index"] == expected
+
+
+def test_coordinate_pick_crosses_long_gaps_like_a_row_by_row_walk():
+    """The neighbour search scans in bounded vectorized blocks; it must land on
+    exactly the rows a one-row-at-a-time walk would, across long NaN runs, the
+    column ends and runs of equal x."""
+    rng = np.random.default_rng(7)
+    n = 5_000
+    x = np.sort(rng.integers(0, 2_000, n).astype(float))
+    y = rng.normal(size=n)
+    y[100:3_100] = np.nan  # a 3,000-row gap inside a vectorized block
+    y[:5] = np.nan
+    y[-5:] = np.nan
+    fig = Figure().line(x, y)
+
+    def walked(value):
+        valid = np.isfinite(x) & np.isfinite(y)
+        right = int(np.searchsorted(x, value))
+        left = right - 1
+        while left >= 0 and not valid[left]:
+            left -= 1
+        while right < n and not valid[right]:
+            right += 1
+        cands = [i for i in (left, right) if 0 <= i < n]
+        idx = min(cands, key=lambda i: (abs(x[i] - value), i))
+        first = int(np.searchsorted(x, x[idx]))
+        while first < idx and not valid[first]:
+            first += 1
+        return first
+
+    for value in [-5.0, 0.0, 30.5, 400.0, 900.25, 1_250.0, 1_999.0, 2_500.0]:
+        row = handle(fig, {"type": "pick", "trace": 0, "index": 0, "along": "x", "value": value})
+        assert row[0]["row"]["index"] == walked(value), value
+
+
+def test_silent_band_pick_answers_without_firing_on_hover():
+    """A band picks every row it lists; only its primary pick reaches
+    `on_hover`, so a three-line chart does not fire it three times per x."""
+    fig = Figure().line([0.0, 1.0, 2.0], [3.0, 4.0, 5.0])
+    fired = []
+    loud = handle(fig, {"type": "pick", "seq": 7, "trace": 0, "index": 1}, on_hover=fired.append)
+    quiet = handle(
+        fig,
+        {"type": "pick", "seq": 8, "trace": 0, "index": 2, "silent": True},
+        on_hover=fired.append,
+    )
+    assert loud[0]["row"]["y"] == 4.0 and quiet[0]["row"]["y"] == 5.0
+    assert [row["index"] for row in fired] == [1]

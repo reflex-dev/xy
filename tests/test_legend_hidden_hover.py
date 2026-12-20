@@ -201,7 +201,8 @@ def test_hidden_category_points_do_not_hover(tmp_path: Path) -> None:
 # Scope tripwires for the two paths the CPU hover fallback deliberately does
 # NOT guard. Both hold because a categorical color channel is unreachable
 # there; if either fact changes, the hover fallback needs the guard and these
-# fail pointing at it (js/src/50_chartview.ts `_cpuScanLimit` / `_barHover`,
+# fail pointing at it (js/src/50_chartview.ts `_nearestCpuIndexAlong` /
+# `_barHover`,
 # interaction spec §10).
 # --------------------------------------------------------------------------
 
@@ -242,12 +243,12 @@ def test_bar_marks_cannot_carry_a_categorical_color_channel() -> None:
 
 
 def test_append_rejects_categorical_color_so_a_live_filter_cannot_go_stale() -> None:
-    """So `_visInv` can never be outrun by rows appended under a live filter.
+    """So `_visMap` can never be outrun by rows appended under a live filter.
 
-    `_filterScatterRows` (and the `_visInv` the hover scan is bounded by) runs
+    `_filterScatterRows` (and the `_visMap` the hover scan walks) runs
     only on a categorical color channel; `append_data` rejects exactly those.
     A trace is appendable or category-filterable, never both. Lifting that
-    restriction means re-filtering on append — see `_cpuScanLimit`.
+    restriction means re-filtering on append — see `_nearestCpuIndexAlong`.
     """
     from xy._figure import Figure
 

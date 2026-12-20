@@ -75,6 +75,7 @@ DOCS_SECTIONS = (
             ("Uncertainty", "/charts/uncertainty/"),
             ("Stem", "/charts/stem-plot/"),
             ("Segments", "/charts/segments/"),
+            ("Links & Timelines", "/charts/links/"),
             ("Sankey", "/charts/sankey/"),
             ("Funnel", "/charts/funnel-chart/"),
         ),
@@ -125,6 +126,10 @@ DOCS_SECTIONS = (
             (
                 "Dashboards and Linked Views",
                 "/guides/dashboards-and-linked-views/",
+            ),
+            (
+                "Clickable Dashboard Charts",
+                "/guides/clickable-dashboard-charts/",
             ),
             (
                 "Serving, CSP, and Offline Use",

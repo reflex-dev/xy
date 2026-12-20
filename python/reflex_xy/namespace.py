@@ -15,7 +15,9 @@ no base64 (§29) — and no custom length-prefix framing needed, because the
 socket.io protocol already delimits attachments.
 
 Events, client -> server:
-    sub     {fig, px?, mid?} subscribe; joins the figure room, replies `payload`
+    sub     {fig, px?, mid?, token?}  subscribe; joins the figure room, replies
+                         `payload`; `token` replaces the connection's client
+                         token (session-backed Reflex issues it late)
     unsub   {fig}         leave the figure room
     msg     {fig, v?, mid?, m}  one channel.handle_message dispatch, reply `msg`
 
@@ -202,18 +204,23 @@ class XYNamespace(AsyncNamespace):
 
     # -- connection lifecycle ------------------------------------------------
 
-    async def on_connect(self, sid: str, environ: dict) -> None:
+    async def on_connect(self, sid: str, environ: dict, auth: Any = None) -> None:
         """Record the Reflex client token presented by this connection.
 
-        The engine.io connection is shared with Reflex's `/_event` namespace,
-        so the same `?token=` query string reaches us. Reflex treats this as a
-        bearer session identifier (its TokenManager links rather than
-        authenticates it); engine-level origin/auth policy is inherited from
-        the shared connection.
+        The wrapper sends the tab's current token in this namespace's CONNECT
+        auth payload. The `?token=` query string of the shared engine.io
+        connection is only a fallback, for a wrapper that predates the auth
+        payload: it is fixed when the transport opens, and session-backed
+        Reflex replaces a tab's token after that (`new_token`), so it can be
+        blank or stale. Reflex treats the token as a bearer session
+        identifier; engine-level origin/auth policy is inherited from the
+        shared connection.
         """
-        query = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
-        token_list = query.get("token", [])
-        await self.save_session(sid, {"client_token": token_list[0] if token_list else None})
+        token = auth.get("token") if isinstance(auth, dict) else None
+        if not isinstance(token, str):
+            token_list = urllib.parse.parse_qs(environ.get("QUERY_STRING", "")).get("token")
+            token = token_list[0] if token_list else None
+        await self.save_session(sid, {"client_token": token})
 
     async def on_disconnect(self, sid: str) -> None:
         """Rooms are cleaned up by socket.io; figures outlive the socket.
@@ -230,6 +237,12 @@ class XYNamespace(AsyncNamespace):
         requested_token = self._token_of(data)
         if requested_token is None:
             return
+        # Session-backed Reflex issues a fresh tab's client token (`new_token`)
+        # after this namespace may have connected with an older one, so the
+        # wrapper sends the tab's current token with each subscription.
+        client_token = data.get("token")
+        if isinstance(client_token, str):
+            await self.save_session(sid, {"client_token": client_token})
         key = (sid, requested_token)
         lock = self._retain_subscription_lock(key)
         try:

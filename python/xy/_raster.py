@@ -62,10 +62,12 @@ from ._svg import (
     _solid_paint,
     _step_arrays,
     _tick_label_anchor,
+    _tick_label_slot_px,
     _title_entries,
     _title_metrics,
     affine_fast_path,
     annotation_label_placement,
+    annotation_scales,
     apply_export_background,
     axis_ticks,
     hexbin_ring,
@@ -1004,13 +1006,15 @@ def render_raster(
         )
 
     xt, xlab, xstep = axis_ticks(xa, plot["w"], True)
-    yt, ylab, ystep = axis_ticks(ya, plot["h"], False)
+    tick_slot_px = _tick_label_slot_px(spec)
+    yt, ylab, ystep = axis_ticks(ya, plot["h"], False, slot_font_px=tick_slot_px)
     xmt, ymt = minor_axis_ticks(xa), minor_axis_ticks(ya)
     extra_x_ticks = {
         axis_id: axis_ticks(axis, plot["w"], True) for axis_id, axis, _axis_scale in extra_x_axes
     }
     extra_y_ticks = {
-        axis_id: axis_ticks(axis, plot["h"], False) for axis_id, axis, _axis_scale in extra_y_axes
+        axis_id: axis_ticks(axis, plot["h"], False, slot_font_px=tick_slot_px)
+        for axis_id, axis, _axis_scale in extra_y_axes
     }
     xstyle, ystyle = xa.get("style") or {}, ya.get("style") or {}
     xmstyle, ymstyle = xa.get("minor_style") or {}, ya.get("minor_style") or {}
@@ -1094,6 +1098,8 @@ def render_raster(
             _emit_scatter(cmd, t, blob, cols, trace_sx, trace_sy, style, color, polar)
         elif kind == "hexbin":
             _emit_hexbin(cmd, t, blob, cols, trace_sx, trace_sy, style, color)
+        elif kind == "links":
+            _emit_links(cmd, t, blob, cols, trace_sx, trace_sy, style, color)
         elif kind in {"errorbar", "stem", "box_whisker", "box_median", "contour", "segments"}:
             _emit_segments(cmd, t, blob, cols, trace_sx, trace_sy, style, color, polar)
         elif kind in ("bar", "column") and t.get("bar"):
@@ -1150,6 +1156,7 @@ def render_raster(
         phase="text",
         default_text=_css(dom_style.get("--chart-annotation-text"), "") or default_text,
         polar=polar,
+        scales=(x_scales, y_scales),
     )
     # "none" silences the whole axis chrome (sparklines); "off" hides only the
     # label text and keeps baselines and the axis title (mpl shared axes).
@@ -1375,7 +1382,9 @@ def render_raster(
         explicit_anchor = _tick_label_anchor(axis, axis_style, "")
         for side in _axis_tick_label_sides(axis, is_x=is_x):
             side_axis = {**axis, "side": side}
-            side_items = _axis_tick_label_layout(side_axis, values, step, axis_scale, is_x)
+            side_items = _axis_tick_label_layout(
+                side_axis, values, step, axis_scale, is_x, font_size
+            )
             # Unstyled defaults reproduce the pre-`tick_label_pad` placement exactly.
             # The bottom gap is 15 here against the SVG exporter's 16: that 1 px has
             # always separated the two and is not this seam's to change.
@@ -1523,7 +1532,7 @@ def render_raster(
         if not axis.get("label") or _axis_tick_label_strategy(axis) == "none":
             return
         axis_style = axis.get("style") or {}
-        geometry = _axis_label_geometry(axis, plot, is_x=is_x)
+        geometry = _axis_label_geometry(axis, plot, is_x=is_x, slot_font_px=tick_slot_px)
         anchor = {"start": 0, "middle": 1, "end": 2}[geometry["anchor"]]
         axis_title_slot = slots.get("axis_title") or {}
         italic, bold = _native_font_emphasis(
@@ -1709,6 +1718,7 @@ def _emit_annotations(
     phase: str = "marks",
     polar: "Optional[_PolarProjection]" = None,
     default_text: str = _TEXT,
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]" = None,
 ) -> None:
     px0, py0 = plot["x"], plot["y"]
     text_phase = phase == "text"
@@ -1816,8 +1826,9 @@ def _emit_annotations(
             if polar is not None:
                 cmd.polar_clip(polar)
         if text_phase and ann.get("text"):
+            ax_x, ax_y = annotation_scales(ann, sx, sy, scales)
             x, y, label_anchor, vertical_align = annotation_label_placement(
-                ann, style, sx, sy, plot, width, height, polar
+                ann, style, ax_x, ax_y, plot, width, height, polar
             )
             if not (np.isfinite(x) and np.isfinite(y)):
                 continue
@@ -2335,6 +2346,69 @@ def _emit_scatter(
                 float(widths[index]),
                 tuple(int(value) for value in strokes[index]),
             )
+
+
+def _emit_links(
+    cmd: _Cmd,
+    t: dict[str, Any],
+    blob: bytes,
+    cols: list[dict[str, Any]],
+    sx: _Scale,
+    sy: _Scale,
+    style: dict[str, Any],
+    color: str,
+) -> None:
+    """One stroked polyline per link (link geometry contract).
+
+    The display list has no curve opcode, so each row's cubic is flattened —
+    from its *mapped* endpoints, the same order the SVG exporter uses — at
+    `RASTER_REFINE` times the payload's `link.steps` (no wire cost here). A
+    polyline per row (not loose segments) gives the stroke real joins."""
+    from ._linkgeom import RASTER_REFINE, link_points
+    from ._svg import _link_endpoints
+
+    x0, y0, x1, y1, first, steps = _link_endpoints(t, blob, cols)
+    n_segments = len(_column(blob, cols[t["x0"]]))
+
+    def read(index: int) -> np.ndarray:
+        return _column(blob, cols[index])
+
+    intrinsic = _trace_paint_rgba(t, "color", n_segments, color, read)
+    colors = np.rint(
+        _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)[first]
+        * 255.0
+    ).astype(np.uint8)
+    widths = _paint.style_values(t, "width", n_segments, read, float(style.get("width", 1.5)))[
+        first
+    ]
+    link = t.get("link") or {}
+    curve = str(link.get("curve", "vertical"))
+    xs, ys = link_points(
+        sx(x0),
+        sy(y0),
+        sx(x1),
+        sy(y1),
+        curve=curve,
+        bend=float(link.get("bend", 0.5)),
+        steps=steps if curve == "straight" else steps * RASTER_REFINE,
+    )
+    dash = style.get("dash")
+    dash_pattern = (
+        None
+        if not dash
+        else [float(value) for value in dash.split(",")]
+        if isinstance(dash, str)
+        else list(dash)
+    )
+    for i in range(len(x0)):
+        if not (np.all(np.isfinite(xs[i])) and np.all(np.isfinite(ys[i]))):
+            continue
+        cmd.stroke(
+            np.column_stack([xs[i], ys[i]]),
+            float(widths[i]),
+            tuple(int(v) for v in colors[i]),
+            dash=dash_pattern,
+        )
 
 
 def _emit_segments(
@@ -3169,7 +3243,7 @@ def _emit_grid(
 
 # Trace kinds whose legend entry is a short line sample (with dash) rather
 # than a marker glyph or a filled patch.
-_LEGEND_LINE_KINDS = frozenset({"line", "segments", "step", "stairs", "errorbar"})
+_LEGEND_LINE_KINDS = frozenset({"line", "segments", "links", "step", "stairs", "errorbar"})
 
 
 def _emit_legend(

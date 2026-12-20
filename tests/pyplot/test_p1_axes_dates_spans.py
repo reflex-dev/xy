@@ -489,7 +489,9 @@ def test_fill_between_datetime_where_and_interpolate():
     y = np.asarray([0.0, 2.0, -1.0, 3.0])
     ax.fill_between(x, y, 0.0, where=y > 0, interpolate=True)
     entries = [entry for entry in ax._entries if entry["kind"] == "area"]
-    assert entries and all(np.issubdtype(np.asarray(e["x"]).dtype, np.datetime64) for e in entries)
+    # Every polygon the mask split off still knows its x was datetime, so
+    # the axis stays a date axis however the fill is cut.
+    assert entries and all(e.get("_datetime_x") is True for e in entries)
     assert ax._axis_holds_datetimes("x")
     _export_all(fig)
 

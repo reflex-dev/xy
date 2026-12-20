@@ -80,9 +80,11 @@ def test_keyboard_navigation_reuses_hover_and_tooltip_pipeline() -> None:
 
 def test_legend_visibility_preserves_point_access_but_filters_funnel_stages() -> None:
     """Visual toggles must not shrink the historic point-series a11y universe;
-    funnel stage navigation is the deliberate geometry-visible exception."""
+    funnel stages and bars (geometry, interaction spec §11) are the deliberate
+    geometry-visible exceptions."""
     required = (
-        "(!mark.stageNav || !g._legendHidden)",
+        "(!(mark.stageNav || bar) || !g._legendHidden)",
+        "(mark.pointPick || mark.stageNav || bar)",
         "markOf(g.trace.kind).stageNav && g._visMap",
         "return Math.min(g._cpu.x.length, g._cpu.y.length)",
     )
@@ -94,8 +96,12 @@ def test_legend_visibility_preserves_point_access_but_filters_funnel_stages() ->
 def test_keyboard_activation_uses_the_click_contract() -> None:
     required = (
         'const activate = e.key === "Enter" || e.key === " ";',
-        'if (!this._interactionFlag("click") || !this._hoverTarget) return;',
+        # A focused mark activates when the click switch is on, or when it
+        # carries an `href` (interaction spec §11) — a link needs no switch.
+        'const clickOn = this._interactionFlag("click");',
+        "if (!clickOn && !this._markHref(hit)) return;",
         'const msg: any = { type: "click", trace: hit.trace, index: hit.index, screen, modifiers };',
+        "this._followHref(hit, e);",
     )
     for label, text in CLIENTS:
         for snippet in required:

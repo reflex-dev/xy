@@ -51,6 +51,9 @@ configured name with no entry). With no `export` spec the menu falls back to
 There is no Reflex-side export API. `python/reflex_xy/` renders without a kernel in
 the browser; export runs on the composed chart object in Python.
 
+All path writers, including HTML/SVG and facet exports, use the atomic-write
+and permission contract in [§8](#8-batch-export).
+
 ## 2. Formats and backends
 
 `IMAGE_FORMATS = ("png", "jpeg", "webp", "svg", "pdf")`, with `jpg` aliased to
@@ -243,9 +246,20 @@ Two properties are the point of the API:
   browser at all.
 
 Writes are atomic per file (same-directory temp file, fsync, `os.replace`), so a
-reader never observes a partial image. Failure mid-batch is not transactional:
-files already written stay on disk. The return value is the list of written
-byte strings, in input order.
+reader never observes a partial image. The temp file stays owner-only while it
+is written; just before the replace it takes the mode a plain `open(path, "w")`
+would leave (an existing file's permission bits, or for a new file `0o666`
+filtered by the umask or the directory's default ACL), so exports are not left
+owner-only. POSIX replacements preserve the existing group before enabling its
+permission bits; on Linux they also retain the existing access ACL instead of
+gaining the directory's inherited named-user/group entries. Missing ACLs and
+unsupported ACL operations (`ENODATA`, `ENOTSUP`/`EOPNOTSUPP`) count as no ACL;
+these filesystems still receive their ordinary permission bits. If determining or
+applying the group, ACL, or mode fails, the export is still published with its
+private temporary-file permissions. Special setuid/setgid/sticky bits are not
+restored. Windows retains the previous atomic-write behavior without applying
+POSIX modes. Failure mid-batch is not transactional: files already written stay
+on disk. The return value is the list of written byte strings, in input order.
 ## 9. What styling survives which export path
 
 XY has five styling mechanisms (`spec/api/styling.md` § The five ways to style)
@@ -263,8 +277,8 @@ vector** (`_svg.to_svg`, and `_pdf.svg_to_pdf` on top of it).
 | `style={...}` on a mark | yes | yes | yes | validated CSS subset, `styles.compile_mark_style` |
 | `style={...}` on an axis | yes | yes | yes | validated vocabulary, `styles.compile_axis_style` |
 | `style={...}` on the chart (token bag) | yes | yes | yes | `spec["dom"]["style"]`, read at `_svg.py:767,1481` and `_raster.py:662` |
-| `styles={slot: {...}}` (per-slot inline) | yes, all 48 slots | text subset, 9 slots | text subset, 9 slots | `_svg.STATIC_STYLED_SLOTS`; the rest is live-only chrome |
-| `class_names={slot: "..."}` | yes, all 48 slots | **dropped** | **dropped** | silent — the SVG writer emits no `class` at all |
+| `styles={slot: {...}}` (per-slot inline) | yes, all 50 slots | text subset, 9 slots | text subset, 9 slots | `_svg.STATIC_STYLED_SLOTS`; the rest is live-only chrome |
+| `class_names={slot: "..."}` | yes, all 50 slots | **dropped** | **dropped** | silent — the SVG writer emits no `class` at all |
 | `custom_css="..."` | yes (HTML + Chromium capture) | **raises** | **raises** | `_resolve_image_engine`, `export.py:812` |
 | `xy.legend(style=...)` | yes | 6 keys | 6 keys | merged with the slot and the theme token before the writers see it |
 | `xy.colorbar(style=...)` | yes | **dropped** | **dropped** | no native channel; use `styles={"colorbar_title"/"colorbar_tick": ...}` |
@@ -350,3 +364,44 @@ writer sees it (`_svg.legend_options_with_slot`), so spellings that agree in the
 browser agree in a PNG. An explicit `background` paints **opaque**, matching the
 browser's `background:var(--chart-legend-bg, …)`; `--xy-legend-frame-alpha`
 remains the separate knob for the default grey frame.
+
+## 10. Printing a page
+
+Dashboards often make their PDF by printing the browser page rather than by
+calling an exporter, so the live client owns print fidelity
+(`js/src/58_print.ts`). The contract: every connected chart prints with its
+marks, grid, title and annotations present and aligned with its DOM axes, at
+the largest power-of-two scale (4×, 2× or 1×) its canvases fit under the
+pixel budget and the GL viewport limit — sharper than the screen unless the
+chart is very large.
+
+**Mechanism.** Every `ChartView` registers with a per-window print registry on
+construction (and leaves it on `destroy`). On `beforeprint` — and on the
+`print` media query turning true, for engines that only flip the media; both
+paths are idempotent — each live view re-lays out its canvases at a print
+resolution and draws one frame synchronously. `afterprint` (or the media query
+turning false) restores the screen `devicePixelRatio` and redraws.
+
+| Rule | Why |
+| --- | --- |
+| Print resolution is the largest of **4×, 2×, 1×** whose full-size chrome canvas stays under 12 M pixels and whose width and height each fit `MAX_VIEWPORT_DIMS`; when none fits, the chart prints at its screen DPR without a re-layout. | Powers of two only: Chrome prints a canvas repainted after its last presented frame with a quantized scale unless its backing store is a power-of-two multiple of its CSS box — 3× put the plot ~1.6 % narrower than its axes on paper. 4× is ~384 dpi. |
+| While printing, `draw()` paints synchronously instead of scheduling an animation frame. | The print media flips `prefers-color-scheme`; the resulting `refreshTheme()` re-lays out every canvas, and no animation frame runs before the print snapshot. Before this every chart printed blank. |
+| `_applyLayout` writes a canvas backing-store size only when it changes. | A same-size write clears the canvas; a re-layout that keeps every size must not blank the last frame. |
+| While printing, a 2D layer is emptied by stepping its width away and back (`freshSurface2d`), never by a whole-canvas `clearRect`, and the shared-host present composites `source-over` instead of `copy`. | Chrome prints such a canvas from its vector recording, where a whole-canvas clear (full `clearRect`, a same-size reset, or `copy`) becomes a clear-mask over everything painted *beneath* the element — the full-size annotation layer erased the grid and the plot. |
+| A native (non-shared-host) WebGL canvas is additionally frozen into a 2D stand-in that refreshes after each synchronous print redraw. | Printing must not depend on drawing-buffer preservation. |
+| A view whose context the governor released prints its existing 2D stand-in (screen resolution). | There is no context to redraw; it still prints its last frame rather than blank. |
+| Only the printing window's charts change resolution; the registry is filtered by each view's `ownerDocument.defaultView`. | One bundle can serve charts in several windows; printing one must not re-lay out the others. |
+| A redraw requested while a print frame is drawing (a density normalization step) is queued and run after it, at most four frames. | Nesting it inside the active GL pass would drop the chart's marks. |
+| Width rows of a streamed (appended) trace whose CPU mirror is short are read back from the GPU and rescaled for the print. | Otherwise its outlines print at screen width. |
+
+Print CSS (`@media print` in `XY_CHROME_CSS`) hides the modebar, tooltip,
+tooltip cursor and crosshair, and asks the chart root not to split across
+pages (`break-inside: avoid`). Charts print at their laid-out CSS size; a
+fluid chart prints at the width it had on screen.
+
+The Reflex adapter links the same ESM bundle (`xy/static/index.js`) and mounts
+through `renderStandalone`, so it inherits the behavior with no adapter code.
+`tests/test_print_browser.py` prints the shared-host, native-WebGL and
+Reflex-client mount paths through CDP `Page.printToPDF` (which dispatches
+`beforeprint`/`afterprint`) and reads the PDF back: the plot layer is embedded
+at 4×, carries the series' pixels, and no inverted-alpha clear mask is present.

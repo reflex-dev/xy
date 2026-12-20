@@ -202,12 +202,16 @@ class AnnotationsMixin(_Host):
         class_name: Optional[str] = None,
         style: Optional[dict[str, Any]] = None,
         owner: Optional[dict[str, int]] = None,
+        axes: Optional[tuple[str, str]] = None,
     ) -> "Figure":
         """Add a text annotation anchored at a data coordinate.
 
         `owner` is an internal tag for labels a mark draws about its own
         geometry (`{"trace": id, "category": code}`) so a legend toggle can
         hide them together; author-written annotations leave it None.
+        `axes` is the internal `(x_axis, y_axis)` pair a mark-owned label
+        projects through, so a bar on `y2` labels itself on `y2`; None keeps
+        the primary axes.
         """
         text = self._required_text(text, "text annotation text")
         dx = self._finite_scalar(dx, "text annotation dx")
@@ -229,6 +233,7 @@ class AnnotationsMixin(_Host):
                 },
                 "class_name": self._optional_text(class_name, "text annotation class_name"),
                 "owner": owner,
+                "axes": axes,
             }
         )
         return self
@@ -567,6 +572,15 @@ class AnnotationsMixin(_Host):
         owner = annotation.get("owner")
         if owner is not None:
             out["owner"] = {"trace": int(owner["trace"]), "category": int(owner["category"])}
+        # Non-primary axis bindings ride the spec only when they differ from
+        # x/y, so every existing annotation stays byte-identical.
+        axes = annotation.get("axes")
+        if axes is not None:
+            x_axis, y_axis = str(axes[0]), str(axes[1])
+            if x_axis != "x":
+                out["x_axis"] = x_axis
+            if y_axis != "y":
+                out["y_axis"] = y_axis
         return out
 
     @staticmethod

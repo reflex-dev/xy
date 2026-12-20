@@ -879,6 +879,10 @@ tech. Ship from Phase 1, not as a retrofit:
   `aria-live` region for hover readouts.
 - **Keyboard navigation**: arrow keys walk points (direct tiers) or bins (aggregated
   tiers), reusing the exact hover pipeline of §17 — one code path, two input devices.
+  Bars (compact and full-rectangle payloads alike) and funnel stages are walked
+  too; Enter/Space activates the focused mark like
+  a click, and a mark's authored `aria_label` replaces the tooltip text in the live
+  region (interaction spec §11).
 - **"View as table"** escape hatch: the column store already has the data; render the
   visible window as an HTML table on demand.
 - High-contrast + `prefers-reduced-motion` respected in the theme system; colormaps
@@ -1086,6 +1090,45 @@ Contract-wide invariants: every tier transition is hysteresis-guarded and logged
 hover UI; every derived artifact is reproducible from (canonical, viewport, params) —
 which is what makes both the §21 determinism tests and the §27 eviction rules valid.
 
+**Shared-axis tooltips on M4 lines/areas** (interaction §7.3): with a kernel,
+resolve each decimated series at the band coordinate on its canonical grid,
+not by equality of independently retained M4 samples. A `pick` with `along`
+and `value` returns the nearest finite canonical point in axis-scale space
+(binary neighbours on sorted x, vectorized blocks of at most 4096 rows
+across invalid gaps, a scan on y; ties choose the earlier row).
+Its sampled vertex index is never a canonical row; exact replies update both
+readout and active dot. Without a kernel, only the shipped M4 samples are
+available, so standalone bands retain sampled-coordinate joining and local
+values. This explicitly handles FarhanAliRaza's observation that decimation,
+not missing canonical data, caused random-walk series to disappear from bands.
+Pinned by `test_browser_decimated_band_resolves_canonical_rows`.
+
+**Scatter dodge resolves against a nominal plot size** (chart-kind contract,
+"The scatter dodge contract"). The layout is computed once per payload build in
+pixels and ships as data-unit offsets. The plot size is the figure's width and
+height (the exporters' 900 × 420 fallback for a fluid dimension) minus the
+authored `padding` when given, else the exporters' default gutters (compact
+ones below 520 px), and minus the title band, with a floor of 40 px on each
+axis. The stack order is deterministic: members stack in run-coordinate order
+(ties keep input order), so the member with the smallest run value sits on top
+for `dodge="y"` and at the left for `dodge="x"`. Measured axis rooms, colorbars, outside
+legends and a mount drawn at a different CSS size are not reflected, so touching
+spacing is approximate there — recorded here rather than silent. Dodge pins the
+direct tier; there is no aggregated dodge.
+
+**Per-mark text is direct-tier only** (interaction §11.6). Links (`href`),
+accessible names (`aria_label`) and tooltip text columns (`row_text`) ship one
+string per drawn mark, so a density grid — which has no marks — cannot carry
+them. With `density` unset, a scatter that declares any of them therefore
+keeps direct draw up to `DIRECT_SOFT_CEILING`, the same ceiling per-point style channels get; past it
+the density surface carries none, and each drilled point window ships its own
+subset's values (the kernel-side `key`/`event_fields` ride every exact pick,
+drilled points included). An explicit `density=True` or `density=False`
+overrides that ceiling like any other tier override. Line-like marks do not take per-row tooltip text at
+all: sorting and M4 decimation would detach the text from the drawn rows. Bar value labels with
+`label_position="outside"` widen an unconfigured value axis's margin to 0.12 so
+the labels are not clipped; an authored margin or domain wins.
+
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"
 means uniform in the axis's scale coordinates, not in raw data. Concretely:
@@ -1228,7 +1271,8 @@ complexity lives almost entirely here, not in rendering. Miss any piece and the 
 hits a source build requiring a Rust toolchain — an instant adoption cliff.
 
 1. **The native core as prebuilt wheels.** Built as a Rust **`cdylib` with a
-   plain C ABI** and a focused PNG-encoding dependency, compiled by the Hatchling build hook and loaded
+   plain C ABI** and two focused dependencies (PNG encoding, and `argminmax` for M4's SIMD
+   argmin/argmax), compiled by the Hatchling build hook and loaded
    from Python with `ctypes`. There is no CPython extension ABI at all, so one
    `py3-none-<platform>` wheel covers every supported Python version on that platform
    without PyO3 or `abi3`. Wheel matrix in CI, release-blocking: manylinux
@@ -1277,7 +1321,7 @@ hits a source build requiring a Rust toolchain — an instant adoption cliff.
   where published wheels already exist — the source build is a deliberate
   trade-off that keeps hosted examples on the launched ref at the cost of
   compiling the core and render client inside repo2docker. The repository's
-  `.binder/environment.yml` provisions only the build toolchain (`rust=1.88.*`,
+  `.binder/environment.yml` provisions only the build toolchain (`rust=1.99.*`,
   `nodejs=22.*` — loose pins, because exact conda build strings are
   arch-specific and retired by conda-forge rebuilds). The interpreter carries a
   loose version-only pin (`python=3.13.*`): repo2docker's default kernel env
@@ -1424,7 +1468,7 @@ changes presentation text without changing source-field lookup, formatting keys,
 title placeholders, or event payloads; without an explicit `fields=` list it
 renames the matching default x/y/color/size rows. User-provided chrome text is
 assigned through `textContent` / text nodes, never parsed as HTML.
-The canonical 48-slot tuple also reaches Cartesian axis spines/ticks/gesture
+The canonical 49-slot tuple also reaches Cartesian axis spines/ticks/gesture
 bands, colorbar extensions/contour lines/minor ticks, the whole annotation
 canvas, and every visible modebar subpart (including its draggable grip and
 popover contents). Visual defaults live in the zero-specificity base layer so
@@ -1505,9 +1549,13 @@ author expects.
 - **Live re-resolution.** The client watches `matchMedia('(prefers-color-scheme: dark)')`
   and a `MutationObserver` on the container's `class`/`data-theme`/`style`, re-resolving
   tokens on any change. Because of the retained scene graph (§7), **a theme change is
-  uniform + LUT updates, never a data re-upload** — theme/dark-mode switching stays at
-  60 fps even on a 100M-point figure, and a dashboard theme flip repaints every linked
-  view in one frame.
+  uniform + LUT updates, never a data re-upload** for paint-only changes —
+  theme/dark-mode switching stays at 60 fps even on a 100M-point figure, and a
+  dashboard theme flip repaints every linked view in one frame. Axis paints that
+  become visible or hidden also remeasure the gutters and positioned chrome;
+  only a change to plot width or height requests the usual size-dependent LOD
+  refinement. `refreshTheme()` uses the same rule as automatic theme changes.
+During context loss, theme refreshes defer paint-dependent layout updates; the retained frame remains unchanged. The first drawable frame applies the pending theme and layout before rendering (§18).
 - **Programmatic parity.** Everything a token sets is also settable from Python
   (`fig.theme(...)`) so notebook users who never touch CSS get the same control; the
   CSS bridge is the web-author's path to the same renderer state, not a separate system.

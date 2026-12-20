@@ -226,13 +226,99 @@ def pick(
         if shipped_sel is None:
             return None
     else:
-        shipped_sel = _point_shipped_sel(t)
+        shipped_sel = _point_shipped_sel(fig, t)
     if shipped_sel is not None:
         if idx < 0 or idx >= len(shipped_sel):
             return None
         idx = int(shipped_sel[idx])
     if idx < 0 or idx >= _pick_row_count(t):
         return None
+    return row_dict(fig, t, idx)
+
+
+def pick_along(fig: "Figure", trace_id: int, dim: str, value: float) -> Optional[dict[str, Any]]:
+    """Resolve a decimated line's band coordinate on canonical data (§7.3/§28).
+
+    M4 vertex indices are view-dependent and never address canonical rows.
+    Sorted x needs only two neighbouring valid rows; y requires a scan. Distances
+    use the bound axis's scale, and ties keep the earlier canonical row.
+    """
+    t = _trace(fig, trace_id)
+    if dim not in {"x", "y"} or t.kind not in {"line", "area"} or t.hidden:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(value):
+        return None
+    axis_id = t.x_axis if dim == "x" else t.y_axis
+    target = float(fig._axis_coord(axis_id, value))
+    if not math.isfinite(target):
+        return None
+    column = t.x.values if dim == "x" else t.y.values
+
+    def valid_indices(start: int, stop: int) -> np.ndarray:
+        x, y = t.x.values[start:stop], t.y.values[start:stop]
+        mask = np.isfinite(x) & np.isfinite(y)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values[start:stop])
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= x > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= y > 0
+        return np.flatnonzero(mask) + start
+
+    def neighbour(start: int, stop: int, backwards: bool = False) -> Optional[int]:
+        # Vectorize gaps in bounded blocks: ordinary hover inspects at most
+        # one block per side, and million-row gaps never run a Python loop
+        # per row or allocate an N-row index cache (§27/§28).
+        while start < stop:
+            lo = max(start, stop - 4096) if backwards else start
+            hi = stop if backwards else min(stop, start + 4096)
+            indices = valid_indices(lo, hi)
+            if len(indices):
+                return int(indices[-1] if backwards else indices[0])
+            if backwards:
+                stop = lo
+            else:
+                start = hi
+        return None
+
+    if dim == "x":
+        right = int(np.searchsorted(column, value))
+        candidates = [
+            i
+            for i in (
+                neighbour(0, right, True),
+                neighbour(right, len(column)),
+            )
+            if i is not None
+        ]
+        if not candidates:
+            return None
+        idx = min(
+            candidates, key=lambda i: (abs(float(fig._axis_coord(axis_id, column[i])) - target), i)
+        )
+        # Keep the earliest valid row among duplicates of the selected x.
+        first = neighbour(int(np.searchsorted(column, column[idx])), idx + 1)
+        assert first is not None
+        idx = first
+    else:
+        coords = fig._axis_coord(axis_id, column)
+        distances = np.abs(coords - target)
+        mask = np.isfinite(t.x.values) & np.isfinite(t.y.values) & np.isfinite(distances)
+        if t.base is not None:
+            mask &= np.isfinite(t.base.values)
+        if fig._axis_scale(t.x_axis) == "log":
+            mask &= t.x.values > 0
+        if fig._axis_scale(t.y_axis) == "log":
+            mask &= t.y.values > 0
+        if not mask.any():
+            return None
+        idx = int(np.argmin(np.where(mask, distances, np.inf)))
     return row_dict(fig, t, idx)
 
 
@@ -264,7 +350,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
             val = float(t.grid.values[idx])
             if np.isfinite(val):
                 out["color_value"] = val
-        return out
+        return _with_row_identity(t, idx, out)
     if t.tooltip_rows is not None and idx < len(t.tooltip_rows):
         # Semantic rows replace the coordinate projection outright: for these
         # marks the x/y slots hold internal placement coordinates (a ribbon's
@@ -274,7 +360,7 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
         for key, value in t.tooltip_rows[idx].items():
             if key not in out:
                 out[key] = _json_scalar(value)
-        return out
+        return _with_row_identity(t, idx, out)
     out = {
         "trace": t.id,
         "index": idx,
@@ -293,6 +379,44 @@ def row_dict(fig: "Figure", t: "Trace", idx: int) -> dict[str, Any]:
     sc = t.size_ch
     if sc and sc.mode == "continuous" and sc.values is not None:
         out["size_value"] = _json_scalar(float(sc.values[idx]))
+    return _with_row_identity(t, idx, out)
+
+
+def _pad_row_metadata(t: "Trace", rows: int) -> None:
+    """Keep per-row identity/text aligned with appended rows (§11).
+
+    `append` carries no links, names, keys or text for its new rows, so they
+    get none: `None` per row, which every consumer already reads as "unset".
+    Without the padding a rebuilt payload indexed past the metadata lists.
+    """
+    # Every list is owned by its trace (`_mark_rows` builds one per trace), so
+    # extending in place costs O(appended rows), not a copy of the history.
+    pad: list[Any] = [None] * rows
+    for values in (t.row_keys, t.hrefs, t.aria_labels):
+        if values is not None:
+            values.extend(pad)
+    for table in (t.row_text, t.event_fields):
+        for values in (table or {}).values():
+            values.extend(pad)
+
+
+def _with_row_identity(t: "Trace", idx: int, out: dict[str, Any]) -> dict[str, Any]:
+    """Attach the mark's identity to an exact row (interaction spec §11).
+
+    `series` names the trace (a stacked segment's series), `key` is the
+    author's `key=` value for this row, and `fields` holds the columns named
+    by `event_fields=`. All three are JSON-safe and absent when unset, so a
+    mark without them keeps its established pick shape.
+    """
+    if t.name is not None and "series" not in out:
+        out["series"] = t.name
+    if t.row_keys is not None and idx < len(t.row_keys) and "key" not in out:
+        out["key"] = t.row_keys[idx]
+    if t.event_fields:
+        out["fields"] = {
+            name: values[idx] if idx < len(values) else None
+            for name, values in t.event_fields.items()
+        }
     return out
 
 
@@ -405,7 +529,7 @@ def to_shipped_indices(fig: "Figure", trace_id: int, canonical: np.ndarray) -> n
     """Translate canonical row indices to *shipped* vertex positions for a
     trace — the coordinate space the client's per-vertex selection mask uses.
     Identity when nothing was dropped at ship time."""
-    sel = _point_shipped_sel(_trace(fig, trace_id))
+    sel = _point_shipped_sel(fig, _trace(fig, trace_id))
     if sel is None:
         return np.asarray(canonical, dtype=np.uint32)
     # `sel` is sorted ascending (flatnonzero/m4 output); membership maps each
@@ -443,16 +567,30 @@ def _expand_zone_chunks(col: Any, chunks: np.ndarray) -> np.ndarray:
     return rows
 
 
-def _point_shipped_sel(t: Any) -> Optional[np.ndarray]:
+def link_rows(x0: np.ndarray, x1: np.ndarray, y0: np.ndarray, y1: np.ndarray) -> np.ndarray:
+    """Canonical rows whose four transformed endpoints can be drawn."""
+    return np.flatnonzero(np.isfinite(x0) & np.isfinite(x1) & np.isfinite(y0) & np.isfinite(y1))
+
+
+def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
     """Shipped point vertices → canonical rows, even before first payload build.
 
     `build_payload` records this on the Trace for the widget path. Direct public
     calls to pick()/to_shipped_indices() still deserve the same coordinate-space
-    contract, so derive the direct-scatter mapping lazily when it has not been
+    contract, so derive the row mapping lazily when it has not been
     established yet. Density full-view has no point vertices until drill-in.
     """
-    if t.shipped_sel is not None:
+    if t.shipped_sel is not None or t.row_mapping_ready:
         return t.shipped_sel
+    if t.kind == "links":
+        return link_rows(
+            fig._axis_coord(t.x_axis, t.x0.values),
+            fig._axis_coord(t.x_axis, t.x1.values),
+            fig._axis_coord(t.y_axis, t.y0.values),
+            fig._axis_coord(t.y_axis, t.y1.values),
+        )
+    if t.kind in {"bar", "column"}:
+        return fig._rect_finite_sel(t, t.x0.values, t.x1.values, t.y0.values, t.y1.values)
     if t.kind != "scatter":
         return None
     if t.use_density() and not t.drill_mode:
@@ -1272,6 +1410,9 @@ def _drill_points(
         trace_update["channels"] = channels.ship_style_channels(
             t.style_channels, sel, writer.add_f32, writer.add_u8
         )
+    # Links, accessible names and tooltip text follow the drilled subset
+    # (interaction spec §11.6): the points ARE marks again.
+    fig._ship_row_text(trace_update, t, sel)
     return ({"traces": [trace_update]}, buffers)
 
 
@@ -1320,6 +1461,10 @@ def append_data(
     t = _trace(fig, trace_id)
     if t.kind not in {"scatter", "line"}:
         raise ValueError(f"append supports scatter/line traces, not {t.kind!r}")
+    if t.dodge is not None:
+        # A tail upload would ship undodged rows next to a layout resolved
+        # over the old rows; refuse rather than draw a half-dodged lane.
+        raise ValueError("append does not support dodged scatter traces; rebuild the chart")
 
     ax, x_kind, _ = columns._canonicalize(x)
     ay, y_kind, _ = columns._canonicalize(y)
@@ -1470,6 +1615,7 @@ def append_data(
         if tail is not None:
             channel = t.style_channels[name]
             channel.values = np.concatenate((channel.values, tail), axis=0)
+    _pad_row_metadata(t, len(ax))
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:

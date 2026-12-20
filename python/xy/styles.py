@@ -29,7 +29,7 @@ _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _PX_RE = re.compile(rf"^\s*({_NUMBER})(?:px)?\s*$", re.IGNORECASE)
 
 _LINE_KINDS = frozenset({"line", "step", "stairs", "ecdf"})
-_SIMPLE_STROKE_KINDS = frozenset({"segments", "errorbar", "contour", "stem"})
+_SIMPLE_STROKE_KINDS = frozenset({"segments", "links", "errorbar", "contour", "stem"})
 _AREA_KINDS = frozenset({"area", "error_band"})
 _POINT_KINDS = frozenset({"scatter"})
 _RECT_KINDS = frozenset({"histogram", "hist", "bar", "column"})

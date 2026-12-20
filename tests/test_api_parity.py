@@ -29,13 +29,32 @@ from xy.components import _MARK_APPLIERS
 # Props the composition layer owns that intentionally never reach the engine:
 # `data`/`key` are resolved into arrays before or after the engine call, and
 # class/axis/animation hooks configure declarative trace metadata rather than
-# changing the shared mark geometry implementation.
-COMPOSITION_ONLY = {"data", "class_name", "key", "animation", "x_axis", "y_axis"}
+# changing the shared mark geometry implementation. The per-row identity and
+# value-label props (interaction spec §11) are resolved against `data=` and
+# the emitted traces by `Chart.figure()`, after the engine call.
+COMPOSITION_ONLY = {
+    "data",
+    "class_name",
+    "key",
+    "animation",
+    "x_axis",
+    "y_axis",
+    "labels",
+    "label_position",
+    "label_min_share",
+    "label_color",
+    "label_size",
+    "href",
+    "href_target",
+    "aria_label",
+    "event_fields",
+}
 
 # factory name -> Figure method name (same-named today; the pairing is
 # explicit so a future rename must update the guard deliberately).
 MARK_PAIRS = [
     ("scatter", "scatter"),
+    ("links", "links"),
     ("ribbon", "ribbon"),
     ("sankey", "sankey"),
     ("funnel", "funnel"),
@@ -83,6 +102,7 @@ SAMPLE_MARKS = {
     "stairs": lambda: xy.stairs(values=[1.0, 2.0], edges=[0.0, 1.0, 2.0]),
     "stem": lambda: xy.stem(x=[1.0, 2.0], y=[3.0, 4.0]),
     "segments": lambda: xy.segments(x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[1.0, 0.0]),
+    "links": lambda: xy.links(x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[1.0, 0.0]),
     "triangle_mesh": lambda: xy.triangle_mesh(
         x0=[0.0], y0=[0.0], x1=[1.0], y1=[0.0], x2=[0.5], y2=[1.0]
     ),

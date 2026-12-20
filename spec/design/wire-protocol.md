@@ -51,7 +51,7 @@ Every request is a dict with a `type`. Coordinate fields are JSON numbers in
 | --- | --- | --- |
 | `view` | `x0`, `x1`, `px?`, `seq?` | `tier_update`, or nothing |
 | `density_view` | `trace`, `x0`, `x1`, `y0`, `y1`, `w?`, `h?`, `seq?` | `density_update`, or nothing |
-| `pick` | `trace`, `index`, `drill_seq?`, `seq?` | `pick_result` |
+| `pick` | `trace`, `index`, `drill_seq?`, `along?`, `value?`, `seq?`, `silent?` | `pick_result` |
 | `click` | `trace`, `index`, `drill_seq?` | none (`on_click`) |
 | `view_change` | `ranges`, `source?`, `axes?`, `phase?`, `interaction_id?` (legacy `x0`/`x1`/`y0`/`y1` accepted) | none (`on_view_change`) |
 | `select` | `x0`, `x1`, `y0`, `y1` | `selection` |
@@ -116,6 +116,18 @@ endpoints each). An index past the bound resolves to `row: null` rather than
 an exception; should a lookup still raise `IndexError`, the dispatcher
 answers with the same `row: null` reply (carrying `seq`) so the client clears
 its hover row, while `TypeError`/`ValueError` coercion failures stay silent.
+
+For a decimated line/area band (`spec/api/interaction.md` §7.3), optional `along: "x"|"y"` and
+finite numeric `value` select the nearest canonical point along the bound
+axis in axis-scale space. `index` remains the local sampled hit identity and
+is not dereferenced; `row.index` is canonical and may differ. This avoids
+view-dependent M4 indices and lets independently sampled series join. Other
+marks reject this coordinate query with `row: null`; malformed inputs never
+raise. The default index-based request remains unchanged.
+
+`silent: true` (exactly `true`) answers the pick but skips `on_hover`: a band
+picks every row it shows and lets only its primary row (the first, as in
+`xy:hover`) reach the callback, so `on_hover` fires once per band.
 
 **`click`** — same fields and same `fig.pick` resolution as `pick`, minus
 `seq`; it fires `on_click` and returns nothing.
@@ -424,6 +436,16 @@ negative `byte_offset`/`len`, a column extending past the payload, and a
 misaligned start. Aligned spans stay zero-copy; only a legacy view whose
 `byteOffset` is not a multiple of 4 pays one view-sized copy.
 
+Direct-tier scatter, bar, column and rectangle trace entries may also carry
+per-mark text (interaction spec §11): `href` and `aria_label` (arrays of
+string-or-null, one per shipped mark), `href_target` (`"_blank"`/`"_self"`),
+and `row_text` (`{column: [string|null, …]}` for tooltip-named columns no
+channel carries). They are short author strings indexed like the geometry
+(NaN rows dropped), so they ride the JSON spec; no number is ever written
+there. The top-level `tooltip` object may carry `footer`, a `{field}`
+template. The exact `pick_result` row may carry `key`, `series` and `fields`
+(§11.2) — kernel-resolved, never shipped at first paint.
+
 Stable animation identity is the second intentional u32 use beside selection
 indices. A keyed direct trace carries `keys: {lo, hi}` referring to two u32
 columns that form one stable 64-bit identity per shipped mark. Aggregate and
@@ -464,6 +486,34 @@ Payload builders omit the field for an explicit concrete `loc`, any legend
 with `anchor`, and polar coordinates. Those are authored placements, not live
 scoring requests. Receivers must likewise ignore `auto_loc` outside an
 unanchored Cartesian plot.
+
+### 5.1a Outside-top legend band
+
+`legend.loc` may also be the canonical string `"outside top"` (every accepted
+spelling is normalized to it before the wire). It never carries `auto_loc`:
+the receiver reserves a band between the title and the plot, chooses the
+column count from the shared glyph-advance table, and lays the legend out there
+(`spec/api/styling.md`, *`loc="outside top"`*). A receiver that predates it
+would token-match `top` and draw an in-plot `upper center` legend over the
+marks — a silent misrender under §7's rule — so this value is what bumps the
+protocol to v14.
+
+A composition-API `loc="best"` legend also carries `"auto_outside": "top"`.
+It is the payload builder's input, not a receiver instruction: it permits
+`_legendfit.resolve_for_figure` to resolve `best` to `"outside top"` when every
+in-plot candidate scores above zero (no empty position) and the band would hold
+at least one legend row above a 40 px plot (`_band_holds_a_row`). A card too
+short for that keeps its least-bad in-plot corner. In that case the
+payload ships `loc: "outside top"` **without** `auto_loc`, preserving the rule
+above that `auto_loc` accompanies only an in-plot concrete `loc`; otherwise it
+ships the in-plot decision with `auto_loc: "best"` as before. Static export at
+a different size re-resolves under the same rule. The pyplot shim never sets
+`auto_outside`, so its `best` keeps Matplotlib's in-plot-only semantics.
+Receivers ignore the field, which alone needs no bump (it accompanies a
+concrete `loc`, like `auto_loc`); the `"outside top"` value it can produce is
+the v14 change above. A static export at another size re-resolves a legend
+that carries `auto_outside`, even after it resolved to the band, so a larger
+export can bring it back inside an empty corner.
 
 ### 5.2 Full-payload data transition
 
@@ -506,9 +556,9 @@ The reassembled bytes are identical to the source blob, which is what keeps
 
 Two independent version constants:
 
-- **Renderer/spec protocol.** `PROTOCOL_VERSION = 13` (`python/xy/config.py`)
+- **Renderer/spec protocol.** `PROTOCOL_VERSION = 15` (`python/xy/config.py`)
   rides every first-paint spec as `spec["protocol"]`; the client's
-  `PROTOCOL = 13` (`js/src/00_header.ts`) is checked in the `ChartView`
+  `PROTOCOL = 15` (`js/src/00_header.ts`) is checked in the `ChartView`
   constructor. A mismatch replaces the chart element with "update the xy
   package and restart the kernel" and throws. Requests and replies carry no
   version of their own — the handshake happens once, at first paint, before
@@ -561,18 +611,36 @@ Two independent version constants:
   `tooltip_rows` — the funnel geometry contract in
   `spec/api/chart-kind-contract.md`). `markOf()` falls back to scatter for
   unknown kinds, so a cached v12 client would silently draw every funnel as a
-  point cloud of trailing cross edges.
-  The optional `legend.auto_loc` field described in §5.1 deliberately does
+  point cloud of trailing cross edges. v14 adds `legend.loc = "outside top"`
+  (§5.1a), a legend band the plot shrinks to make room for. A cached v13 client
+  token-matches `top` and draws an in-plot `upper center` legend over the very
+  marks the band exists to keep clear, at the unshrunk plot size, so the v14
+  handshake rejects it. v15 adds coordinate-based `pick` requests (`along`
+  and `value`) for decimated shared-axis tooltips, and `silent` for secondary
+  band picks so only the primary row invokes `on_hover`. Mixed cached client/kernel
+  pairs are possible (notebook bundle caches and long-lived Reflex sessions).
+  An older kernel would ignore these fields and interpret the sampled M4
+  index as canonical, silently returning a wrong row. Both constants therefore
+  advance to 15: the existing first-paint handshake rejects either mixed pair
+  before hover requests can be sent. There is no index-only fallback for M4
+  band picks. Static HTML has no kernel and retains local sample readouts.
+  The optional `legend.auto_loc` field described in §5.1 deliberately did
   **not** increment v13: it accompanies an already concrete `legend.loc`, so a
   cached client that does not recognize the hint renders the same correct
   first placement and merely forgoes later adaptive re-scoring. Ignoring it
-  cannot produce a structurally wrong first-paint scene.
+  cannot produce a structurally wrong first-paint scene. The per-mark text
+  fields of §5 (`href`, `href_target`, `aria_label`, `row_text`), the
+  `tooltip.footer` template and the pick-row identity (`key`, `series`,
+  `fields`) did **not** increment v15 for the same reason: they are additive,
+  bar value labels are ordinary text annotations every v15 client already
+  draws, and a cached client that ignores the new fields renders the same
+  scene, merely without links, accessible names or the extra tooltip lines.
 - **Transport frame.** `FRAME_MAGIC` `"XYBF"` with `FRAME_VERSION = 1`
   versions the binary envelope separately, so the transport and the renderer
   can evolve without coupling.
 
 Compatibility is structural rather than negotiated: the client is a committed
-artifact (`python/xy/static/index.js`) shipped inside the same distribution as
+generated artifact (`python/xy/static/index.js`) shipped inside the same distribution as
 the Python that produces payloads, and `reflex_xy` deliberately does not
 package its own copy — `assets.register()` symlinks the client out of the
 installed `xy` distribution, repairing a stale link if the install moved. The

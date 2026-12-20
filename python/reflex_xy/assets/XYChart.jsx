@@ -9,13 +9,14 @@
 // Live — this component does NOT open its own connection.
 // socket.io multiplexing reuses the app's engine.io websocket when the
 // manager options match, so `xySocket()` below constructs its `/_xy`
-// namespace socket with exactly the options Reflex's own `connect()` uses
-// (`$/utils/state`). Whichever side runs first creates the shared manager;
-// the other rides it. One TCP connection carries app state and chart data —
-// same lifecycle, same auth surface, same proxy config.
+// namespace socket with the options Reflex's own `connect()` uses
+// (`$/utils/state`). Whichever side runs first creates the shared manager,
+// but on Reflex 0.10+ only Reflex opens it; the chart namespace joins once it
+// is open. One TCP connection carries app state and chart data — same
+// lifecycle, same auth surface, same proxy config.
 //
 // Live data protocol (namespace.py):
-//   out:  sub {fig, px, mid} | unsub {fig, mid} | msg {fig, v?, mid, m}
+//   out:  sub {fig, px, mid, token} | unsub {fig, mid} | msg {fig, v?, mid, m}
 //   in:   payload {fig, version, spec, buffers, mid?} — direct replies carry mid
 //         msg {fig, version?, mid?, message, buffers} — replies carry our mid
 //         err {fig, error, resync?}
@@ -78,20 +79,50 @@ function xySocket() {
     transports: [env.TRANSPORT],
     protocols: [reflexEnvironment.version],
     autoUnref: false,
+    // When a chart mounts first, this call creates the shared manager, and a
+    // manager's autoConnect makes every later namespace on it connect as soon
+    // as it is constructed. Reflex's socket would then send its CONNECT before
+    // Reflex attaches the auth payload carrying its token and hydrate event.
+    // Reflex 0.9 attaches none and never calls connect() on its socket: it
+    // relies on autoConnect.
+    autoConnect: reflexEnvironment.version.startsWith("0.9."),
+    withCredentials: true,
+    // Reflex 0.11 and earlier read the app token from the query, which only
+    // the manager's creator sets. Later Reflex reads it from auth only.
     query: { token: getToken() },
+    // The query is fixed when the transport opens, and session-backed Reflex
+    // replaces a tab's token after that (`new_token`). Send the current token
+    // on every (re)connect of this namespace instead.
+    auth: (callback) => callback({ token: getToken() }),
     reconnection: false, // the app plane owns manager reconnects
   });
   sharedSocket.on("connect", () => dbg("xy namespace connected"));
   sharedSocket.on("connect_error", (e) => dbg("xy connect_error", String(e)));
-  // Reflex 0.10 pre-creates the shared manager with autoConnect: false.
-  // Activate this namespace explicitly; io() inherits the manager's setting
-  // even when the app plane has already opened its transport. An active
-  // legacy socket may already have its CONNECT packet in flight.
-  if (!sharedSocket.active) sharedSocket.connect();
+  // The app plane opens the shared transport after its session handshake;
+  // connecting here first would open it early. Join once it is open: after
+  // that, the namespace reconnects with every reopen of the manager.
+  // The app plane can also close the manager inside an `open` dispatch:
+  // Reflex disconnects while it encodes an oversized hydrate. Then wait again.
+  const manager = sharedSocket.io;
+  const join = () => {
+    if (manager._readyState !== "open") manager.once("open", join);
+    else if (!sharedSocket.active) sharedSocket.connect();
+  };
+  join();
   return sharedSocket;
 }
 
 let nextMountId = 1;
+
+// Drop a mount's `window.__xy_views` entry on unmount. The key is the one the
+// mount captured when its effect ran (never a re-read of the DOM ref, which
+// React has already cleared by cleanup time), and the entry is removed only
+// while it still holds this mount's view, so a later mount reusing the same
+// id is never evicted by an earlier mount's cleanup.
+function releaseViewKey(key, view) {
+  const views = window.__xy_views;
+  if (views && view && views.get(key) === view) views.delete(key);
+}
 
 // Reflex owns the mount's CSS dimensions. Payload dimensions are useful for
 // standalone exports, but inside a component they must follow that mount or a
@@ -268,14 +299,20 @@ const changedFromHome = (state, home) => {
   });
 };
 
+// Mirrors python/reflex_xy/events.py field for field. `key`, `series` and
+// `fields` are the mark's identity (interaction spec §11): the author's
+// `key=` value for the row, the series name, and the `event_fields=` columns.
 const pointEnvelope = (type, token, row, extra = {}) => {
-  const { trace, index, x, y, ...datum } = row;
+  const { trace, index, x, y, key, series, fields, ...datum } = row;
   return {
     version: 1,
     type,
     token,
     trace,
     canonical_row_id: index,
+    key: key === undefined ? null : key,
+    series: series === undefined ? null : series,
+    fields: fields && typeof fields === "object" ? fields : {},
     data: { x, y },
     datum,
     ...extra,
@@ -331,11 +368,11 @@ export function XYChart(props) {
     onAnimationStart, onAnimationEnd,
   };
 
-  // The structured on_hover prop needs the client's hover event surface; the
-  // chart's spec may not have asked for it, so flip the switch locally
-  // (spec objects are per-mount copies — see fitSpecToElement).
+  // The hover props (on_hover, on_point_hover) need the client's hover event
+  // surface; the chart's spec may not have asked for it, so flip the switch
+  // locally (spec objects are per-mount copies — see fitSpecToElement).
   const withHoverFlag = (spec) =>
-    cbRef.current.onHover
+    cbRef.current.onHover || cbRef.current.onPointHover
       ? { ...spec, interaction: { ...spec.interaction, hover: true } }
       : spec;
 
@@ -396,6 +433,8 @@ export function XYChart(props) {
   useEffect(() => {
     const el = elRef.current;
     if (!src || !el) return undefined;
+    // Registry key captured once per mount: React clears DOM refs before
+    // passive effect cleanup, so cleanup must not re-read outerRef.
     const key = outerRef.current?.id || `src:${src}`;
     let view = null;
     let cancelled = false;
@@ -427,8 +466,8 @@ export function XYChart(props) {
       controller.abort();
       reclaimTooltipSlot();
       if (view) view.destroy();
+      releaseViewKey(key, view);
       view = null;
-      window.__xy_views?.delete(key);
       el.removeEventListener("xy:view_change", handleViewChange);
       el.replaceChildren();
     };
@@ -441,6 +480,10 @@ export function XYChart(props) {
     if (!liveToken || src || !el) return undefined;
     const socket = xySocket();
     const mid = `m${nextMountId++}`;
+    // Debug/e2e registry key, captured once for this live mount. React nulls
+    // DOM refs before passive effect cleanup, so re-reading outerRef there
+    // would fall back to `mid` and leak the id-keyed entry (issue #548).
+    const viewKey = outerRef.current?.id || mid;
     let view = null;
     let destroyed = false;
     let clickSeq = 0;
@@ -489,7 +532,10 @@ export function XYChart(props) {
       // A reconnect can land on a fresh worker whose rebuilt figure starts at
       // version 1. Versions are monotonic only within this subscription epoch.
       resetEpoch();
-      socket.emit("sub", { fig: liveToken, px: el.clientWidth || null, mid });
+      // Session-backed Reflex sends a fresh tab its client token (`new_token`)
+      // after this namespace may have connected with an older one: carry the
+      // current token so the backend checks the figure against it.
+      socket.emit("sub", { fig: liveToken, px: el.clientWidth || null, mid, token: getToken() });
     };
 
     const emitMessage = (m) => {
@@ -617,9 +663,14 @@ export function XYChart(props) {
           // with a tagged seq the reply routing below consumes.
           clickSeq += 1;
           const seq = `click:${clickSeq}`;
-          clickInputs.set(seq, pendingClickInput || {
-            screen: m.screen || { x: null, y: null },
-            modifiers: m.modifiers || { shift: false, alt: false, ctrl: false, meta: false },
+          // The click message carries its own screen point and modifiers
+          // (pointer and keyboard alike); the captured DOM click is only a
+          // fallback, since a keyboard activation never produces one and a
+          // stale capture would pair this mark with another input's state.
+          clickInputs.set(seq, {
+            screen: m.screen || pendingClickInput?.screen || { x: null, y: null },
+            modifiers: m.modifiers || pendingClickInput?.modifiers
+              || { shift: false, alt: false, ctrl: false, meta: false },
           });
           pendingClickInput = null;
           emitMessage({
@@ -821,7 +872,7 @@ export function XYChart(props) {
       restoreSelectionMask(selectionMaskRequest);
       // Debug/e2e handle (same spirit as the standalone example's
       // window.xyLiveDrilldown): headless probes assert on live views.
-      (window.__xy_views ||= new Map()).set(outerRef.current?.id || mid, view);
+      (window.__xy_views ||= new Map()).set(viewKey, view);
       replayPendingStatePushes(nextPayloadVersion);
     };
 
@@ -880,9 +931,6 @@ export function XYChart(props) {
           );
         }
         return; // synthetic pick — not for the view
-      }
-      if (message.type === "pick_result" && message.row) {
-        if (cbRef.current.onPointHover) dispatchHover(message.row);
       }
       if (message.type === "selection") {
         const selectionWasInvalidated = invalidatedSelectionSeqs.delete(message.seq);
@@ -983,10 +1031,22 @@ export function XYChart(props) {
     };
     const tracksClickInput = Boolean(cbRef.current.onPointClick);
     if (tracksClickInput) el.addEventListener("click", rememberClick, true);
+    // on_point_hover is the view's own resolved hover, not a wire reply: the
+    // view re-dispatches `xy:hover` with `exact` once the kernel's row has
+    // replaced the local one, and under a shared-axis band (interaction spec
+    // 7.3) does so once, for the band's primary row. A `pick_result` cannot
+    // stand in for that — a band has one per series, and only the view knows
+    // which replies are still current.
+    const exactHover = (event) => {
+      const d = event.detail;
+      if (d && d.exact === true && d.row && cbRef.current.onPointHover) dispatchHover(d.row);
+    };
+    el.addEventListener("xy:hover", exactHover);
 
     return () => {
       destroyed = true;
       if (tracksClickInput) el.removeEventListener("click", rememberClick, true);
+      el.removeEventListener("xy:hover", exactHover);
       resetEpoch();
       socket.off("payload", onPayload);
       socket.off("msg", onMsg);
@@ -1002,8 +1062,8 @@ export function XYChart(props) {
       }
       reclaimTooltipSlot();
       if (view) view.destroy();
+      releaseViewKey(viewKey, view);
       view = null;
-      window.__xy_views?.delete(outerRef.current?.id || mid);
       el.replaceChildren();
     };
   }, [liveToken, src]);

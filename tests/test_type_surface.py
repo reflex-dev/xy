@@ -38,6 +38,7 @@ MARK_FACTORIES = (
     "stairs",
     "stem",
     "segments",
+    "links",
     "triangle_mesh",
 )
 ANNOTATION_FACTORIES = (
@@ -84,6 +85,7 @@ CHART_FACTORIES = (
     "stairs_chart",
     "stem_chart",
     "segments_chart",
+    "links_chart",
     "triangle_mesh_chart",
     "funnel_chart",
 )
@@ -113,6 +115,7 @@ CHART_READOUTS = (
 )
 FIGURE_BUILDERS = (
     "line",
+    "links",
     "scatter",
     "area",
     "histogram",
@@ -216,6 +219,8 @@ def test_chart_dom_slots_are_public_styling_contract() -> None:
         "tooltip_row",
         "tooltip_label",
         "tooltip_value",
+        "tooltip_footer",
+        "tooltip_cursor",
         "modebar",
         "modebar_drag_handle",
         "modebar_control_group",

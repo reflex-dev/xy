@@ -148,6 +148,86 @@ function xyTextAdvance(text, fontSize) {
   return Number(fontSize) * units / XY_FONT_BASE_PX;
 }
 
+// Spacing, in tick-label font sizes, that one category label needs along a
+// vertical axis: one text line plus a gap, instead of the numeric one-tick-per-
+// 45-px density. Mirrored by `_CATEGORY_LABEL_PITCH` in python/xy/_svg.py.
+const CATEGORY_LABEL_PITCH = 1.6;
+
+// Gap between an outside-top legend band and the top of the plot (or the
+// top-axis tick labels). Mirrored by `_OUTSIDE_LEGEND_GAP` in python/xy/_svg.py.
+const OUTSIDE_LEGEND_GAP = 8;
+// The canonical spelling `xy._validate.legend_loc` returns for every
+// outside-top form, so the client never token-matches it as an in-plot `upper`.
+const OUTSIDE_TOP_LEGEND = "outside top";
+// Tallest an outside-top legend box may be, as a fraction of the chart height;
+// rows past it scroll. One row always shows. Mirrored by
+// `_OUTSIDE_LEGEND_MAX_FRACTION` in python/xy/_svg.py.
+const OUTSIDE_LEGEND_MAX_FRACTION = 0.3;
+// The plot rect's height floor (`Math.max(40, ...)` in `_layout`); an
+// outside-top band's budget leaves it intact. `_PLOT_MIN_PX` in _svg.py.
+const PLOT_MIN_PX = 40;
+// Legend style keys the exporters canonicalize (`_LEGEND_SLOT_ALIASES` in
+// python/xy/_svg.py), so both renderers read padding/row gap from one spelling.
+const XY_LEGEND_STYLE_ALIASES = {
+  "background-color": "background",
+  "box-shadow": "boxShadow",
+  "border-radius": "borderRadius",
+  "row-gap": "rowGap",
+  "font-size": "fontSize",
+  "font_size": "fontSize",
+};
+
+// The legend style the band's column count is computed from: the
+// `styles={"legend": ...}` slot, then `xy.legend(style=...)` on top. Mirrors
+// `legend_options_with_slot` in python/xy/_svg.py — without the slot, a slot
+// padding the exporters honored chose one column more here than in a file.
+function xyLegendBandStyle(slotStyle, ownStyle) {
+  const out = {};
+  for (const [key, value] of Object.entries(slotStyle || {})) {
+    const kebab = key.startsWith("--") ? key : key.replace(/_/g, "-");
+    out[XY_LEGEND_STYLE_ALIASES[kebab] || kebab] = value;
+  }
+  for (const [key, value] of Object.entries(ownStyle || {})) {
+    out[XY_LEGEND_STYLE_ALIASES[key] || key] = value;
+  }
+  return out;
+}
+
+function xyLegendEm(style, key, fallback) {
+  const raw = String((style && style[key]) ?? "").trim();
+  if (!raw.endsWith("em")) return fallback;
+  const value = Number.parseFloat(raw);
+  return Number.isFinite(value) ? Math.max(0, value) : fallback;
+}
+
+// Most columns an outside-top legend can use without ellipsizing a label.
+// Entries fill row-major, as in the in-plot grid, so a column is as wide as its
+// widest label. Same metrics and glyph advances as `_legend_band_columns` in
+// python/xy/_svg.py, so the browser and every export wrap the same entries
+// into the same rows; only the measured row HEIGHT is the browser's own.
+function xyLegendBandColumns(names, options, bandW, fontSize = 11) {
+  const count = names.length;
+  if (count <= 1) return 1;
+  const style = (options && options.style) || {};
+  const pad = 2 * xyLegendEm(style, "padding", 0.4) * fontSize;
+  const handle = Math.max(0, Number(options?.handlelength ?? 2)) * fontSize;
+  const gap = Math.max(0, Number(options?.handletextpad ?? 0.8)) * fontSize;
+  const columnGap = 2 * fontSize;
+  const widths = names.map((name) => xyTextAdvance(String(name ?? ""), fontSize));
+  for (let ncols = count; ncols > 1; ncols--) {
+    let total = pad + (ncols - 1) * columnGap;
+    for (let column = 0; column < ncols; column++) {
+      let widest = 0;
+      for (let index = column; index < count; index += ncols) {
+        widest = Math.max(widest, widths[index]);
+      }
+      total += handle + gap + widest;
+    }
+    if (total <= bandW + 1e-9) return ncols;
+  }
+  return 1;
+}
+
 const COLORBAR_THICKNESS = 18;
 const COLORBAR_GAP = 24;
 const COMPACT_COLORBAR_GAP = 8;
@@ -583,6 +663,15 @@ function xyInitiallyVisible(el) {
   );
 }
 
+// Empty a 2D canvas by stepping its width away and back: two real resizes,
+// so the canvas starts a fresh recording rather than recording a whole-canvas
+// clear (see ChartView._clearSurface2d for why printing needs that).
+function freshSurface2d(surface) {
+  const w = surface.width;
+  surface.width = w + 1;
+  surface.width = w;
+}
+
 export class ChartView {
   constructor(el, spec, buffer, comm) {
     if (spec.protocol !== PROTOCOL) {
@@ -648,8 +737,6 @@ export class ChartView {
       w: Math.max(this.fluid ? 120 : 48, cw),
       h: Math.max(this.fluidH ? 120 : 48, ch),
     };
-    this._layout();
-
     this._buildDom(el);
     // getComputedStyle yields nothing on a detached element, so a chart
     // constructed before its output node lands in the document (notebook
@@ -728,6 +815,8 @@ export class ChartView {
     }
     this._armVisibilityResizeWatch();
     this._armDprWatch();
+    // Browser printing re-renders at print resolution (58_print.ts).
+    this._registerPrint?.();
 
     this._initLinkedCharts();
 
@@ -754,6 +843,9 @@ export class ChartView {
   }
 
   _layout() {
+    // Relative slot font sizes (`em`, `vw`, `rem`) follow their context, which
+    // a resize or theme change can move; measure them again for this layout.
+    this._cssFontPxCache = null;
     // Plot rect from the current size — margins fixed, data area flexes.
     const compact = this.size.w < 520;
     // Explicit padding (spec.padding = [top,right,bottom,left]) overrides the
@@ -788,8 +880,9 @@ export class ChartView {
     const baseBottom = pad ? pad[2] : compact ? 36 : MARGIN.b;
     const bottomAxes = Object.values<any>(this.axes || {}).filter((axis: any) =>
       axis && String(axis.id || "").startsWith("x") &&
-      (this._axisTickLabelSides(axis).includes("bottom") || axis.side !== "top") &&
-      this._axisTickLabelStrategy(axis) !== "none");
+      (this._axisTickLabelSides(axis).includes("bottom") || axis.side !== "top"
+        || this._axisOutwardTickRoom(axis, "bottom") > 0) &&
+      this._axisGutterVisible(axis, "bottom"));
     const hasBottomAxis = bottomAxes.length > 0;
     // A named x axis can own the top edge even when the primary x axis stays
     // on the bottom. Reserve one shared gutter for every top-side x axis;
@@ -797,8 +890,9 @@ export class ChartView {
     // become part of the public API (the same rule used by secondary y axes).
     const topAxes = Object.values<any>(this.axes || {}).filter((axis: any) =>
       axis && String(axis.id || "").startsWith("x") &&
-      (this._axisTickLabelSides(axis).includes("top") || axis.side === "top") &&
-      this._axisTickLabelStrategy(axis) !== "none");
+      (this._axisTickLabelSides(axis).includes("top") || axis.side === "top"
+        || this._axisOutwardTickRoom(axis, "top") > 0) &&
+      this._axisGutterVisible(axis, "top"));
     const hasTopAxis = topAxes.length > 0;
     const authoredLeft = pad
       ? (responsivePad ? Math.min(pad[3], 46) : pad[3])
@@ -830,11 +924,29 @@ export class ChartView {
       return Math.max(room, candidate);
     }, 0);
     this._titleRoom = titleRoom;
+    // An outside-top legend is a band between the title and the plot, sized at
+    // the title's wrap width for the same reason the title is (the final plot
+    // width depends on the plot height, which depends on this band). Mirrors
+    // `_outside_top_legend_band` in python/xy/_svg.py.
+    // Its height is budgeted against what the title, the axes, and the 40 px
+    // plot floor leave (`_outside_legend_budget`), so on a short card the box
+    // shrinks and scrolls rather than pushing the plot off the canvas.
     const provisionalTopAxisRoom = hasTopAxis ? (compact ? 26 : 32) : 0;
     const provisionalBottomAxisRoom = hasBottomAxis ? (compact ? 36 : MARGIN.b) : 0;
-    const provisionalTop = marginTop + titleRoom + provisionalTopAxisRoom;
     const provisionalBottom =
       Math.max(baseBottom, provisionalBottomAxisRoom) + colorbarBottomRoom;
+    const bandBudget = Math.max(
+      0,
+      this.size.h - marginTop - titleRoom - provisionalTopAxisRoom - provisionalBottom
+        - PLOT_MIN_PX - OUTSIDE_LEGEND_GAP,
+    );
+    const band = this._outsideLegendBand(this._titleWrapWidth, bandBudget);
+    // A band cut to nothing (its box hidden) reserves no gap either.
+    const bandRoom = band && band.h > 0 ? band.h + OUTSIDE_LEGEND_GAP : 0;
+    this._legendBand = band
+      ? { x: authoredLeft, y: marginTop + titleRoom, w: this._titleWrapWidth, h: band.h }
+      : null;
+    const provisionalTop = marginTop + titleRoom + bandRoom + provisionalTopAxisRoom;
     const plotHeight = Math.max(40, this.size.h - provisionalTop - provisionalBottom);
     // Explicit padding is a floor, not permission to clip. Long numeric or
     // categorical ticks and an outside y title reserve the room their actual
@@ -842,8 +954,9 @@ export class ChartView {
     const measuredLeft = Math.max(authoredLeft, this._yAxisLeftRoom(plotHeight));
     const rightAxes = Object.values<any>(this.axes || {}).filter((axis: any) =>
       axis && String(axis.id || "").startsWith("y") &&
-      (this._axisTickLabelSides(axis).includes("right") || axis.side === "right") &&
-      this._axisTickLabelStrategy(axis) !== "none");
+      (this._axisTickLabelSides(axis).includes("right") || axis.side === "right"
+        || this._axisOutwardTickRoom(axis, "right") > 0) &&
+      this._axisGutterVisible(axis, "right"));
     // The vertical colorbar shifts right by this room (see _positionColorbar);
     // the Python SVG/raster exporters apply the identical 42/54 rule.
     this._rightAxisRoom = rightAxes.length ? (compact ? 42 : 54) : 0;
@@ -860,15 +973,34 @@ export class ChartView {
     const topAxisRoom = hasTopAxis
       ? Math.max(provisionalTopAxisRoom, measuredTopAxisRoom)
       : 0;
-    this._topAxisRoom = topAxisRoom;
+    // The band counts toward the room `_positionTitles` lifts the title over,
+    // as `_recutPolarPlot` does with its angular-label room, so the title sits
+    // above the legend rather than on it.
+    this._topAxisRoom = topAxisRoom + bandRoom;
     const bottomAxisRoom = hasBottomAxis
       ? Math.max(provisionalBottomAxisRoom, measuredBottomAxisRoom)
       : 0;
     this._bottomAxisRoom = bottomAxisRoom;
-    const top = marginTop + titleRoom + topAxisRoom;
+    let top = marginTop + titleRoom + bandRoom + topAxisRoom;
     const marginBottom =
       (measuredBottomAxisRoom ? Math.max(baseBottom, measuredBottomAxisRoom) : baseBottom)
       + colorbarBottomRoom;
+    // The band was budgeted against the provisional axis rooms; the measured
+    // ones can be larger (a narrower plot rotates or staggers its x labels).
+    // Shrink the band by what the 40 px plot floor now lacks, so the plot and
+    // its bottom axis stay on the canvas. Mirrors `layout` in _svg.py.
+    if (band) {
+      const excess = top + marginBottom + PLOT_MIN_PX - this.size.h;
+      if (excess > 1e-6) {
+        const shrunk = this._outsideLegendBand(this._titleWrapWidth, Math.max(0, band.h - excess));
+        if (shrunk) {
+          const room = shrunk.h > 0 ? shrunk.h + OUTSIDE_LEGEND_GAP : 0;
+          top -= bandRoom - room;
+          this._topAxisRoom = topAxisRoom + room;
+          this._legendBand.h = shrunk.h;
+        }
+      }
+    }
     this.plot = {
       x: marginLeft,
       y: top,
@@ -881,6 +1013,88 @@ export class ChartView {
     // that object and an alias would freeze the pre-recut geometry.
     this._legendRect = null;
     this._recutPolarPlot(compact);
+  }
+
+  // Height an outside-top legend claims above the plot at band width `bandW`,
+  // or null when there is none. The column count comes from the shared glyph
+  // metrics (so it matches every export); the HEIGHT is measured from the live
+  // box, because the legend slot is author-stylable (padding, gaps, font) and a
+  // formula would under-reserve a restyled legend and let it cover the plot.
+  // A box that cannot be measured yet (the first layout runs before the DOM
+  // exists; a detached chart has no geometry) falls back to the exporters'
+  // formula, and `_buildDom` re-lays out once the box exists.
+  _outsideLegendBand(bandW, budget = Infinity) {
+    const lg = this._outsideLegend;
+    if (!lg) return null;
+    const names = lg._xyLegendNames || [];
+    if (!names.length) return null;
+    const own = lg._xyLegendOptions || {};
+    const style = xyLegendBandStyle(this.spec?.dom?.styles?.legend, own.style);
+    const options = { ...own, style };
+    const computedSize = lg.isConnected
+      ? Number.parseFloat(getComputedStyle(lg).fontSize)
+      : NaN;
+    const fontSize = Number.isFinite(computedSize) && computedSize > 0 ? computedSize : 11;
+    const ncols = xyLegendBandColumns(names, options, bandW, fontSize);
+    lg.style.gridTemplateColumns = `repeat(${ncols},minmax(0,max-content))`;
+    if (lg._xyLegendTitle) lg._xyLegendTitle.style.gridColumn = `1 / span ${ncols}`;
+    // The band, not the plot, bounds this box. Border-box so the height cap
+    // below includes the box's own padding.
+    lg.style.boxSizing = "border-box";
+    lg.style.setProperty("--xy-legend-max-width", `${Math.max(40, bandW)}px`);
+    lg.style.setProperty("--xy-legend-max-height", "none");
+    // Measure from the root's left edge. An absolutely positioned box shrinks
+    // to fit the room right of its `left`, so measuring it where it last sat
+    // (centred, or at an in-plot corner) squeezed the grid and wrapped labels
+    // under their swatches. `_positionLegend` moves it into place afterwards.
+    lg.style.setProperty("--xy-legend-left", "0px");
+    lg.style.setProperty("--xy-legend-right", "auto");
+    lg.style.setProperty("--xy-legend-transform", "none");
+    lg.dataset.xyLegendColumns = String(ncols);
+    const cap = OUTSIDE_LEGEND_MAX_FRACTION * this.size.h;
+    // The 30 % cap is soft (one full row always shows); the budget is hard.
+    const limit = Math.max(0, budget);
+    const measured = lg.isConnected ? lg.offsetHeight : 0;
+    if (measured > 0) {
+      let h = measured;
+      const cs = getComputedStyle(lg);
+      const padV = (Number.parseFloat(cs.paddingTop) || 0) + (Number.parseFloat(cs.paddingBottom) || 0);
+      if (measured > cap) {
+        // Too tall: cap it (the box scrolls, as in-plot legends do), but never
+        // below the title and one full row.
+        const titleH = lg._xyLegendTitle ? lg._xyLegendTitle.offsetHeight + (Number.parseFloat(cs.rowGap) || 0) : 0;
+        const firstRow = (lg._xyItemRows && lg._xyItemRows[0] && lg._xyItemRows[0].row.offsetHeight) || 0;
+        h = Math.min(measured, Math.max(cap, padV + titleH + firstRow));
+      }
+      h = Math.min(h, limit);
+      // A border-box never renders below its own padding and borders, so a
+      // budget smaller than that would leave the box painted over the plot.
+      // Hide it instead (it stays measurable, so a later layout with room
+      // shows it again) and reserve nothing.
+      const frameV = padV + (Number.parseFloat(cs.borderTopWidth) || 0)
+        + (Number.parseFloat(cs.borderBottomWidth) || 0);
+      if (h < frameV) {
+        // Remember the author's own value so showing it again restores that,
+        // not the default (an authored `visibility: hidden` must stay hidden).
+        if (!lg._xyBandHidden) lg._xyBandHidden = { visibility: lg.style.visibility };
+        lg.style.visibility = "hidden";
+        return { h: 0, ncols };
+      }
+      if (lg._xyBandHidden) {
+        lg.style.visibility = lg._xyBandHidden.visibility;
+        lg._xyBandHidden = null;
+      }
+      if (h < measured) lg.style.setProperty("--xy-legend-max-height", `${h}px`);
+      return { h, ncols };
+    }
+    const rows = Math.ceil(names.length / ncols) + (options.title ? 1 : 0);
+    const rowGap = xyLegendEm(style, "rowGap", 0.5) * fontSize;
+    const pad = 2 * xyLegendEm(style, "padding", 0.4) * fontSize;
+    const oneRow = (options.title ? 2 : 1) * fontSize * 1.03 + (options.title ? rowGap : 0) + pad;
+    const estimate = rows * fontSize * 1.03 + Math.max(0, rows - 1) * rowGap + pad;
+    const h = Math.min(estimate, Math.max(cap, oneRow), limit);
+    lg.style.setProperty("--xy-legend-max-height", `${h}px`);
+    return { h, ncols };
   }
 
   // Side and px a polar legend gutter claims, or null when nothing is reserved:
@@ -946,7 +1160,9 @@ export class ChartView {
     // `_layout` clears `_legendRect` just before this call, legend sizing and
     // positioning then fell back to `this.plot` and drew the legend on top of
     // the marks. Track it and skip only the inset.
-    const labelsHidden = this._axisTickLabelStrategy(xAxisSpec) === "none";
+    // The same question every cartesian gutter asks: `"off"` draws no angular
+    // label any more than `"none"` does, and neither does a transparent paint.
+    const labelsHidden = !this._axisTickLabelsVisible(xAxisSpec);
     // A legend gutter comes off the canvas edge FIRST, before the disc is fitted
     // to what remains, so the disc never occupies the gutter and the legend
     // never occupies the disc. Mirrors the same block in `_recut_polar_plot`.
@@ -995,7 +1211,7 @@ export class ChartView {
     // natural home — and it is placed outward past the tick-label room, so a
     // titled radial axis keeps its gutter whole rather than part-reclaimed.
     const yAxis = this._axis("y") || {};
-    const titled = !!yAxis.label;
+    const titled = this._axisTitleVisible(yAxis);
     // `canvasX0` is a left legend gutter; the label room still applies inside
     // it. With no gutter it is 0 and `side >= room`, so this is the old value.
     const left = Math.max(titled ? Math.max(side, p.x) : side, canvasX0 + room);
@@ -1006,7 +1222,8 @@ export class ChartView {
     const xAxis = this._axis("x") || {};
     // A horizontal colorbar hangs off the plot's bottom edge; extending the
     // rect downward would walk it off the canvas.
-    const keepsBottom = !!xAxis.label || this.spec?.colorbar?.orientation === "horizontal";
+    const keepsBottom = this._axisTitleVisible(xAxis)
+      || this.spec?.colorbar?.orientation === "horizontal";
     const bottomReserve = keepsBottom ? reservedBottom : Math.min(reservedBottom, reservedTop);
     const bottom = canvasH - Math.max(room, bottomReserve);
     const top = reservedTop + room;
@@ -1066,7 +1283,26 @@ export class ChartView {
       // still positions by the element's REAL height, so an agreed line count
       // means the reserved band and the painted block are the same box.
       title.style.maxWidth = `${Math.max(40, Number(this._titleWrapWidth) || 40)}px`;
+      // Size to the text, not to the room right of `left`. An absolutely
+      // positioned box with only `left` set shrink-wraps to the containing
+      // block's remaining width, and a centred or right title's `left` is the
+      // plot's midpoint or right edge: on a 320 px card the title wrapped into
+      // lines the band never reserved and its first line left the canvas.
+      title.style.width = "max-content";
       title.style.transform = `translate(${shiftX}, calc(-100% - ${Number(entry.pad ?? 8)}px))`;
+      // A wide measured left gutter moves the plot's centre right of the
+      // canvas centre, and the title (sized at the authored gutters' wrap
+      // width) can then cross the right edge. Keep the box on the canvas: it
+      // is never wider than the canvas, so this only shifts it.
+      // `offsetWidth` rounds to whole px; a 237.08 px title clamped as 237
+      // ended 0.08 px past the edge. One px up covers any rounding.
+      const boxW = title.isConnected ? title.offsetWidth + 1 : 0;
+      if (boxW > 0) {
+        const shift = loc === "left" ? 0 : loc === "right" ? 1 : 0.5;
+        const leftEdge = Math.min(Math.max(x - shift * boxW, 0), Math.max(0, this.size.w - boxW));
+        title.style.left = `${leftEdge}px`;
+        title.style.transform = `translate(0, calc(-100% - ${Number(entry.pad ?? 8)}px))`;
+      }
     }
   }
 
@@ -1074,10 +1310,17 @@ export class ChartView {
     let room = 0;
     for (const axis of Object.values<any>(this.axes || {})) {
       if (!axis || !String(axis.id || "").startsWith("y")) continue;
-      const labelsOnLeft = this._axisTickLabelSides(axis).includes("left");
-      const titleOnLeft = axis.side !== "right";
-      if (!labelsOnLeft && !titleOnLeft) continue;
-      if (this._axisTickLabelStrategy(axis) === "none") continue;
+      const labelsOnLeft = this._axisTickLabelSides(axis).includes("left")
+        && this._axisTickLabelsVisible(axis);
+      // The title is reserved separately from the tick labels, so it answers to
+      // its own paint: `show=False, grid=True` keeps the grid and neither text.
+      const titleOnLeft = axis.side !== "right" && this._axisTitleVisible(axis);
+      // Marks drawn into the left gutter need it as much as text does, and
+      // this room is MEASURED rather than a flat band, so `_axisGutterVisible`
+      // ruling the axis in is not enough — without their length here the ticks
+      // are painted left of `plot.x` and clipped at zero padding.
+      const leftTickRoom = this._axisOutwardTickRoom(axis, "left");
+      if (!labelsOnLeft && !titleOnLeft && leftTickRoom <= 0) continue;
       const size = Math.max(
         8,
         this._axisStyleNumber(
@@ -1090,7 +1333,7 @@ export class ChartView {
       const ticks = labelsOnLeft
         ? this._axisTicks(
           axis.id,
-          this._axisTickTarget(axis.id, Math.max(3, plotHeight / 45)),
+          this._yTickTarget(axis.id, plotHeight),
         )
         : { ticks: [], labels: [] };
       let tickRoom = 0;
@@ -1109,9 +1352,7 @@ export class ChartView {
         ? outward + Math.max(0, this._axisStyleNumber(axis, "tick_padding", 4))
         : 0;
       let needed = labelsOnLeft ? 4 + tickOffset + tickRoom : 0;
-      const rawPosition = axis.label_position;
-      const position = typeof rawPosition === "string" ? rawPosition.replace(/-/g, "_") : "";
-      if (titleOnLeft && axis.label && !position.startsWith("inside_")) {
+      if (titleOnLeft) {
         const labelSize = Math.max(8, this._axisStyleNumber(axis, "label_size", 12));
         const gap = Number.isFinite(Number(axis.label_offset))
           ? Number(axis.label_offset)
@@ -1129,16 +1370,60 @@ export class ChartView {
           + gap
           + labelExtent;
       }
-      room = Math.max(room, needed);
+      room = Math.max(room, needed, leftTickRoom ? 4 + leftTickRoom : 0);
     }
     return room;
   }
 
   _slotFontSize(slot, fallback) {
     const styles = this.spec.dom && this.spec.dom.styles;
-    const value = styles && styles[slot] && styles[slot]["font-size"];
-    const parsed = parseFloat(String(value ?? ""));
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    const decls = styles && styles[slot];
+    // Slot styles keep the caller's spelling (`chrome_styles`), so read each.
+    const value = decls && (decls["font-size"] ?? decls.font_size ?? decls.fontSize);
+    // Tick labels paint inside the `labels` layer (its own stylable slot), so
+    // a relative size there resolves against that layer, not the root.
+    const host = slot === "tick_label" && this.labels ? this.labels : this.root;
+    const px = this._cssFontPx(value, host);
+    return Number.isFinite(px) && px > 0 ? px : fallback;
+  }
+
+  // A CSS font-size in px, as the browser paints it. `parseFloat("2rem")` is
+  // 2, not 32, so any unit but px resolves through a probe element styled
+  // the same way inside the chart root (em/% then resolve as they do there).
+  // Cached per value between layouts (draws call it every frame); `_layout`
+  // clears the cache because a relative size can change with its context.
+  _cssFontPx(value, host = this.root) {
+    if (value === null || value === undefined || value === "") return NaN;
+    if (typeof value === "number") return value;
+    const text = String(value).trim();
+    if (/^-?[\d.]+(px)?$/i.test(text)) return parseFloat(text);
+    if (!host || !host.isConnected) return NaN;
+    // Keyed by host as well: the same `1.5em` differs between root and labels.
+    const cache = this._cssFontPxCache || (this._cssFontPxCache = new Map());
+    const key = `${host === this.root ? "root" : "labels"}|${text}`;
+    if (cache.has(key)) return cache.get(key);
+    const probe = document.createElement("span");
+    probe.style.position = "absolute";
+    probe.style.visibility = "hidden";
+    probe.style.fontSize = text;
+    host.appendChild(probe);
+    const px = parseFloat(getComputedStyle(probe).fontSize);
+    probe.remove();
+    cache.set(key, px);
+    return px;
+  }
+
+  // The size a Cartesian vertical category axis paints its labels at, or
+  // null for every other axis: the larger of the axis's own size and the
+  // `tick_label` slot's, because the renderers resolve the two in opposite
+  // orders. The one-line target and the collision check both use it.
+  _verticalCategoryLabelFont(axis) {
+    if (!axis || axis.kind !== "category" || axis.theta_unit || this.spec?.coords === "polar") return null;
+    return Math.max(
+      8,
+      this._axisStyleNumber(axis, "tick_label_size", this._axisStyleNumber(axis, "tick_size", 11)),
+      this._slotFontSize("tick_label", 0),
+    );
   }
 
   _xAxisRoom(side, plotWidth) {
@@ -1146,10 +1431,26 @@ export class ChartView {
     for (const axis of Object.values<any>(this.axes || {})) {
       if (!axis || !String(axis.id || "").startsWith("x")) continue;
       const titleSide = axis.side === "top" ? "top" : "bottom";
-      const labelsOnSide = this._axisTickLabelSides(axis).includes(side);
-      if (!labelsOnSide && titleSide !== side) continue;
+      // Tick labels and the title each answer to their own paint. Measuring
+      // text that is switched off reintroduces the gutter `_axisGutterVisible`
+      // just collapsed: `marginBottom` below takes the MEASURED room, not the
+      // gated `bottomAxisRoom`, so a rotated, wrapped, or collision-stacked
+      // label kept its band after `show=False`.
+      const labelsOnSide = this._axisTickLabelSides(axis).includes(side)
+        && this._axisTickLabelsVisible(axis);
+      const titleOnSide = titleSide === side && this._axisTitleVisible(axis);
+      // Marks drawn into this band need it as much as the text does, and
+      // `tick_sides` can put them on a side the labels and the axis itself do
+      // not use. The flat top/bottom bands are 26-62 px, so a longer authored
+      // `tick_length` overran them.
+      const tickRoomOnSide = this._axisOutwardTickRoom(axis, side);
+      if (!labelsOnSide && !titleOnSide && tickRoomOnSide <= 0) continue;
+      // The tick-label strategy decides tick-label room and nothing else. It
+      // is already folded into `labelsOnSide` through `_axisTickLabelsVisible`,
+      // so re-testing it here only dropped the TITLE's room: `"off"` keeps its
+      // title (unlike `"none"`, which suppresses it), and the exporter's
+      // `_x_tick_label_room` returns `title_room` for exactly that case.
       const strategy = this._axisTickLabelStrategy(axis);
-      if (["none", "off"].includes(strategy)) continue;
       const sideAxis = { ...axis, side };
       const size = Math.max(
         8,
@@ -1177,18 +1478,51 @@ export class ChartView {
       const hasMultilineTicks = items.some(
         (item) => this._estimateTickLabel(item.text, size).lines.length > 1,
       );
-      const position = typeof axis.label_position === "string"
-        ? axis.label_position.replace(/-/g, "_") : "center";
       const labelSize = Math.max(8, this._axisStyleNumber(axis, "label_size", 12));
-      const labelBlock = titleSide === side && axis.label && !position.startsWith("inside_")
+      const labelBlock = titleOnSide
         ? this._estimateTickLabel(axis.label, labelSize) : null;
-      const labelExtra = labelBlock
-        ? Math.max(0, labelBlock.h - labelSize * 1.2) : 0;
+
+      // The band the title itself needs, measured from where it is drawn:
+      // `p.y + p.h + 24` on the bottom, `p.y - 34` on the top (the two
+      // branches in `_drawAxisChrome`), plus the same 4 px canvas-edge pad the
+      // exporter's `_x_axis_title_room` uses. Measuring only the overflow past
+      // one line reserved nothing for an ordinary one-line title, so at a small
+      // authored padding the title was drawn past the canvas edge while the
+      // exporter fitted it.
+      //
+      // Only the BOTTOM takes the block height. Both renderers place an x
+      // title from its line-box top, so a second line grows toward the plot on
+      // the top side and away from it on the bottom — which is why
+      // `_x_axis_title_room` adds `(line_count - 1) * line_step` on one branch
+      // and not the other. Adding it on both (the old overflow term did) put a
+      // three-line top title 41 px further out than the exporter.
+      // Signed, not clamped: `_axisLabelCss` applies the authored value as
+      // given and `_x_axis_title_room` adds it as given, so a negative offset
+      // pulls the title toward the plot and needs less room, not more.
+      const titleOffset = Number.isFinite(Number(axis.label_offset))
+        ? Number(axis.label_offset) : 0;
+      // Rounded UP to a whole pixel: the GL canvas is sized `plot.h * dpr`
+      // into an integer attribute, so a fractional band leaves the canvas up
+      // to a pixel short of the rect it is meant to cover
+      // (`render_smoke_nonumpy.py` asserts the two agree). Only THIS term is
+      // rounded — the tick-label band below has always been fractional, and
+      // rounding it too moved charts this change has no business moving.
+      const titleRoom = labelBlock
+        ? Math.ceil(4 + titleOffset + (side === "top" ? 34 : 24 + labelBlock.h))
+        : 0;
+      // Preserve the long-standing flat band for ordinary horizontal text.
+      // An axis drawing no tick label at all qualifies as much as `auto` does:
+      // there is no label to force a taller band, so it keeps the flat one
+      // rather than measuring a tick offset for rows that do not exist. A
+      // title is measured either way — it is not tick-label geometry, and the
+      // flat band is not always big enough to hold it.
+      const flatTickBand = !labelsOnSide || strategy === "auto";
       if (
         !hasAdaptiveLayout
         && !hasMultilineTicks
-        && !labelExtra
-        && strategy === "auto"
+        && !titleRoom
+        && !tickRoomOnSide
+        && flatTickBand
         && this._axisTickLabelAngle(axis) === null
       ) {
         continue;
@@ -1218,7 +1552,24 @@ export class ChartView {
         offset = outward + this._axisStyleNumber(axis, "tick_padding", 4)
           + (side === "top" ? size * 0.2 : size * 0.8);
       }
-      room = Math.max(room, 4 + offset + rows * (size + 4) + extent + labelExtra);
+      // The title's band and the tick labels' band both start at the plot
+      // edge, so the axis needs the larger, not their sum.
+      //
+      // The tick-label term is gated on the labels actually being drawn on
+      // this side. An axis reaches here with `labelsOnSide` false whenever
+      // `tickRoomOnSide` alone kept it in the loop, and then `items` is empty:
+      // the term collapses to `4 + offset`, which is not zero, because
+      // `offset` is measured from the OUTWARD END of the tick mark. That
+      // reserved a whole label's clearance past marks with no label to hold
+      // -- the exporter's `_x_tick_label_room` takes `4 + tick_room` and
+      // stops -- so the two renderers drifted by the tick padding plus the
+      // font's descent at every tick length.
+      room = Math.max(
+        room,
+        titleRoom,
+        tickRoomOnSide ? 4 + tickRoomOnSide : 0,
+        labelsOnSide ? 4 + offset + rows * (size + 4) + extent : 0,
+      );
     }
     return room;
   }
@@ -1480,6 +1831,23 @@ export class ChartView {
       if (index >= 0 && index < axis.tick_labels.length) return String(axis.tick_labels[index]);
     }
     return fmtAxis(axis, value, step);
+  }
+
+  // Tick target for a vertical axis `h` px long. Category axes label every row
+  // that fits a line of text; every other kind keeps one tick per 45 px. An
+  // authored tick_count still wins (`_axisTickTarget`). Mirrors the vertical
+  // category branch of `axis_ticks` in python/xy/_svg.py.
+  _yTickTarget(axisId, h) {
+    // A polar radial axis keeps the numeric density: its labels ride a spoke.
+    const size = this._verticalCategoryLabelFont(this._axis(axisId));
+    if (size !== null) {
+      // Floor of one: a row too short for three labels shows one. At most
+      // 200, so a tall axis strides its labels across every row rather than
+      // `categoryTicks` cutting the list off after the 200th.
+      const fit = Math.floor(h / (size * CATEGORY_LABEL_PITCH));
+      return this._axisTickTarget(axisId, Math.max(1, Math.min(200, fit)));
+    }
+    return this._axisTickTarget(axisId, Math.max(3, h / 45));
   }
 
   _axisTickTarget(axisId, fallback) {
@@ -2149,50 +2517,9 @@ export class ChartView {
         snap = this._ctxSnapshot = document.createElement("canvas");
         snap.dataset.xyCtxSnapshot = "";
       }
-      snap.width = this.canvas.width;
-      snap.height = this.canvas.height;
       snap.style.cssText = this.canvas.style.cssText;
       snap.style.pointerEvents = "none";
-      // Keep the governed-release snapshot on the direct readPixels path. The
-      // native fallback now requests buffer preservation for settled legend
-      // scoring, but readPixels here is synchronous by contract and also keeps
-      // recovery correct for an older/embedded browser that ignored that
-      // attribute. It prevents a released view from showing only the
-      // independently painted grid/chrome while scrolling a many-chart page.
-      const gl = this.gl;
-      const w = this.canvas.width;
-      const h = this.canvas.height;
-      gl.finish();
-      const pixels = new Uint8Array(w * h * 4);
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      const ctx = snap.getContext("2d");
-      const image = ctx.createImageData(w, h);
-      const data = image.data;
-      // Flip WebGL's bottom-up rows while converting its premultiplied colors
-      // to the straight-alpha channels expected by ImageData. Keeping both
-      // transforms in one pixel pass avoids scanning every snapshot twice.
-      for (let srcY = 0; srcY < h; srcY++) {
-        let src = srcY * w * 4;
-        const srcEnd = src + w * 4;
-        let dst = (h - 1 - srcY) * w * 4;
-        for (; src < srcEnd; src += 4, dst += 4) {
-          const alpha = pixels[src + 3];
-          let red = pixels[src];
-          let green = pixels[src + 1];
-          let blue = pixels[src + 2];
-          if (alpha > 0 && alpha < 255) {
-            const scale = 255 / alpha;
-            red = Math.min(255, Math.round(red * scale));
-            green = Math.min(255, Math.round(green * scale));
-            blue = Math.min(255, Math.round(blue * scale));
-          }
-          data[dst] = red;
-          data[dst + 1] = green;
-          data[dst + 2] = blue;
-          data[dst + 3] = alpha;
-        }
-      }
-      ctx.putImageData(image, 0, 0);
+      if (!this._copyGlFrameTo(snap)) throw new Error("snapshot copy failed");
       this.canvas.before(snap);
       // Chrome composites a lost-context canvas as an opaque broken-image
       // tile, which would sit on top of the stand-in. Events still reach the
@@ -2201,6 +2528,56 @@ export class ChartView {
     } catch (_err) {
       this._dropContextSnapshot(); // released view degrades to blank, as before
     }
+  }
+
+  // Copy the current native WebGL frame into a 2D canvas (resized to match).
+  // Synchronous by contract: call in the same task as the draw, because the
+  // default drawing buffer need not persist between frames. Shared by the
+  // governed-release stand-in and print (58_print.ts).
+  _copyGlFrameTo(snap) {
+    snap.width = this.canvas.width;
+    snap.height = this.canvas.height;
+    // Keep the governed-release snapshot on the direct readPixels path. The
+    // native fallback now requests buffer preservation for settled legend
+    // scoring, but readPixels here is synchronous by contract and also keeps
+    // recovery correct for an older/embedded browser that ignored that
+    // attribute. It prevents a released view from showing only the
+    // independently painted grid/chrome while scrolling a many-chart page.
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    gl.finish();
+    const pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const ctx = snap.getContext("2d");
+    const image = ctx.createImageData(w, h);
+    const data = image.data;
+    // Flip WebGL's bottom-up rows while converting its premultiplied colors
+    // to the straight-alpha channels expected by ImageData. Keeping both
+    // transforms in one pixel pass avoids scanning every snapshot twice.
+    for (let srcY = 0; srcY < h; srcY++) {
+      let src = srcY * w * 4;
+      const srcEnd = src + w * 4;
+      let dst = (h - 1 - srcY) * w * 4;
+      for (; src < srcEnd; src += 4, dst += 4) {
+        const alpha = pixels[src + 3];
+        let red = pixels[src];
+        let green = pixels[src + 1];
+        let blue = pixels[src + 2];
+        if (alpha > 0 && alpha < 255) {
+          const scale = 255 / alpha;
+          red = Math.min(255, Math.round(red * scale));
+          green = Math.min(255, Math.round(green * scale));
+          blue = Math.min(255, Math.round(blue * scale));
+        }
+        data[dst] = red;
+        data[dst + 1] = green;
+        data[dst + 2] = blue;
+        data[dst + 3] = alpha;
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    return true;
   }
 
   _dropContextSnapshot() {
@@ -2463,8 +2840,55 @@ export class ChartView {
       // fallback that case has always relied on.
       const rows = Number(record.n);
       if (!(rows > 0)) return;
-      if (record._cpuStyle && record._cpuStyle.length !== rows * 4) return;
-      if (record._cpuRadius && record._cpuRadius.length !== rows * 2) return;
+      const shortStyle = record._cpuStyle && record._cpuStyle.length !== rows * 4;
+      const shortRadius = record._cpuRadius && record._cpuRadius.length !== rows * 2;
+      // A mirror can also be LONGER than the GPU rows: a category-filtered
+      // scatter keeps its full mirror while the buffer holds visible rows.
+      // Printing, and the restore after it, cannot wait for a rebuild.
+      const viaReadback = this._printState || record._printReadback;
+      if ((shortStyle || shortRadius) && !viaReadback) return;
+      if (shortStyle || shortRadius) {
+        // Read the GPU rows back (every row is still at `previous`), scale
+        // them, and write them in place so the store keeps any append
+        // capacity it has. A shorter mirror is replaced by the complete
+        // readback; a longer (filtered) mirror is scaled in place and kept,
+        // since the rows it holds beyond the visible ones are not on the GPU.
+        const gl = this.gl;
+        const readback = (buf, comps) => {
+          const out = new Float32Array(rows * comps);
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+          return out;
+        };
+        const factor = dpr / previous;
+        if (record.styleBuf && (shortStyle || record._cpuStyle)) {
+          const style = readback(record.styleBuf, 4);
+          for (let i = 2; i < style.length; i += 4) style[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, style);
+          const mirror = record._cpuStyle;
+          if (mirror && mirror.length > style.length) {
+            for (let i = 2; i < mirror.length; i += 4) mirror[i] *= factor;
+          } else {
+            record._cpuStyle = style;
+          }
+        }
+        if (record.radiusBuf && (shortRadius || record._cpuRadius)) {
+          const radius = readback(record.radiusBuf, 2);
+          for (let i = 0; i < radius.length; i++) radius[i] *= factor;
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, radius);
+          const mirror = record._cpuRadius;
+          if (mirror && mirror.length > radius.length) {
+            for (let i = 0; i < mirror.length; i++) mirror[i] *= factor;
+          } else {
+            record._cpuRadius = radius;
+          }
+        }
+        record._styleDpr = dpr;
+        // The restore after printing must take this path too, or the screen
+        // would keep print-scale widths until the next rebuild.
+        record._printReadback = !!this._printState;
+        return;
+      }
       const factor = dpr / previous;
       // Widths ride component 2 of the canonical style row; the other three
       // components (opacity, artist alpha, symbol) are dpr-independent.
@@ -2479,6 +2903,7 @@ export class ChartView {
         this._reuploadBuffer(record.radiusBuf, radius);
       }
       record._styleDpr = dpr;
+      record._printReadback = false;
     };
     for (const g of this.gpuTraces || []) {
       rescale(g);
@@ -2494,6 +2919,10 @@ export class ChartView {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    // bufferData replaces the store at exactly this size; the append fast
+    // path (54_kernel.ts) trusts `_fcCapBytes` for tail writes, so a stale,
+    // larger capacity would write past the new store.
+    buffer._fcCapBytes = data.byteLength;
   }
 
   // Container size changed (fluid mode). Cheap on purpose: data GPU buffers
@@ -2505,14 +2934,30 @@ export class ChartView {
     const w = this.fluid && cssW ? Math.max(120, Math.round(cssW)) : this.size.w;
     const h = this.fluidH && cssH ? Math.max(120, Math.round(cssH)) : this.size.h;
     // Browser zoom changes devicePixelRatio with no container resize (R7);
-    // re-read it so backing stores stay crisp on a pure-DPR change too.
-    const dpr = window.devicePixelRatio || 1;
+    // re-read it so backing stores stay crisp on a pure-DPR change too —
+    // except while printing, which owns the resolution until afterprint.
+    const dpr = this._printState ? this.dpr : window.devicePixelRatio || 1;
     if (w === this.size.w && h === this.size.h && dpr === this.dpr) return;
     this.dpr = dpr;
     this.size.w = w;
     this.size.h = h;
     // Before the layout/paint below, so this frame draws at the new scale.
     this._rescaleDprBakedBuffers();
+    this._applyLayout();
+    // Changing a canvas backing-store dimension clears it immediately. Resize
+    // work is already coalesced into one animation frame, so paint in that same
+    // frame instead of exposing cleared canvases until a second rAF callback.
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = null;
+    this._drawNow();
+    this._scheduleViewRequest();
+  }
+
+  // Lay out the plot rect at the current size and move every positioned layer
+  // to it. Shared by `_resize` and by the first connected frame of a chart that
+  // was built detached (`_healStaleTheme`), whose CSS-dependent axis gutters
+  // and outside-top legend need to be measured once connected.
+  _applyLayout() {
     this._layout();
     const p = this.plot;
     // Legends are bounded by the box they place in, which under polar is the
@@ -2525,16 +2970,23 @@ export class ChartView {
     this.canvas.style.top = p.y + "px";
     this.canvas.style.width = p.w + "px";
     this.canvas.style.height = p.h + "px";
-    this.canvas.width = p.w * this.dpr;
-    this.canvas.height = p.h * this.dpr;
+    // A backing-store write clears the canvas even at an unchanged value, so
+    // write only on a real change: a re-layout that keeps every size (a theme
+    // refresh, the print media's scheme flip) must not blank the last frame
+    // before its repaint lands.
+    const sizeSurface = (surface, w, h) => {
+      w = Math.trunc(w);
+      h = Math.trunc(h);
+      if (surface.width !== w) surface.width = w;
+      if (surface.height !== h) surface.height = h;
+    };
+    sizeSurface(this.canvas, p.w * this.dpr, p.h * this.dpr);
     this.chrome.style.width = this.size.w + "px";
     this.chrome.style.height = this.size.h + "px";
-    this.chrome.width = this.size.w * this.dpr;
-    this.chrome.height = this.size.h * this.dpr;
+    sizeSurface(this.chrome, this.size.w * this.dpr, this.size.h * this.dpr);
     this.overlay.style.width = this.size.w + "px";
     this.overlay.style.height = this.size.h + "px";
-    this.overlay.width = this.size.w * this.dpr;
-    this.overlay.height = this.size.h * this.dpr;
+    sizeSurface(this.overlay, this.size.w * this.dpr, this.size.h * this.dpr);
     for (const lg of this._legends || []) {
       const anchor = lg.dataset.xyLegendAnchor ? JSON.parse(lg.dataset.xyLegendAnchor) : null;
       this._positionLegend(lg, lg.dataset.xyLegendLoc || "upper right", anchor);
@@ -2546,13 +2998,45 @@ export class ChartView {
     this._fitModebar();
     this._layoutAxisBands();
     this._pickDirty = true;
-    // Changing a canvas backing-store dimension clears it immediately. Resize
-    // work is already coalesced into one animation frame, so paint in that same
-    // frame instead of exposing cleared canvases until a second rAF callback.
-    if (this._raf) cancelAnimationFrame(this._raf);
-    this._raf = null;
-    this._drawNow();
+  }
+
+  // Whether the first layout guessed at something only the mounted DOM can
+  // measure: an outside-top legend box, or a chrome slot whose font size is
+  // relative (`300%`, `2em`, `1.5rem`), which `_cssFontPx` can only resolve
+  // once the chart root is connected.
+  _needsMountedLayout() {
+    if (this._outsideLegend) return true;
+    const styles = this.spec?.dom?.styles;
+    for (const slot of ["title", "tick_label"]) {
+      const decls = styles && styles[slot];
+      const value = decls && (decls["font-size"] ?? decls.font_size ?? decls.fontSize);
+      if (typeof value === "string" && !/^-?[\d.]+(px)?$/i.test(value.trim())) return true;
+    }
+    return false;
+  }
+
+  // A data update re-resolves `loc="best"`, and its payload can move the main
+  // legend between an in-plot corner and the outside-top band. The band
+  // changes the plot rect, so the mounted legend chrome is rebuilt and laid
+  // out again; a move between in-plot corners stays on the live best path.
+  // Mirrors what a fresh render of the same spec mounts.
+  // A move deferred while the context was lost (`_applyAppend`); `_drawNow`
+  // applies it on the first frame that can draw.
+  _flushOutsideLegendSync() {
+    const from = this._outsideLegendSyncFrom;
+    if (from == null || this._glLost || !this.gl) return;
+    this._outsideLegendSyncFrom = null;
+    this._syncOutsideLegendPlacement(from);
+  }
+
+  _syncOutsideLegendPlacement(prevSpec) {
+    const outside = (spec) => String(spec?.legend?.loc || "") === OUTSIDE_TOP_LEGEND;
+    if (outside(prevSpec) === outside(this.spec) || !this.root) return false;
+    for (const lg of this._legends || []) lg.remove();
+    this._buildLegend(this.root);
+    this._applyLayout();
     this._scheduleViewRequest();
+    return true;
   }
 
   _buildDom(el) {
@@ -2562,8 +3046,6 @@ export class ChartView {
     root.style.cssText =
       `position:relative;width:${this.fluid ? "100%" : this.size.w + "px"};` +
       `height:${this.fluidH ? "100%" : this.size.h + "px"};` +
-      `--xy-legend-max-width:${Math.max(40, (this._legendRect || this.plot).w - 12)}px;` +
-      `--xy-legend-max-height:${Math.max(40, (this._legendRect || this.plot).h - 12)}px;` +
       (this.fluidH ? "min-height:120px;" : "") + // parent without a height -> visible floor
       "user-select:none;";
     this._applySlot(root, "root");
@@ -2576,6 +3058,10 @@ export class ChartView {
     // Visual chrome defaults live in one zero-specificity stylesheet so user
     // classes/styles win (§36). Only structural/state styles stay inline below.
     ensureChromeStylesheet(root);
+    // Axis paints can use CSS colors and variables from the styled root.
+    this._layout();
+    root.style.setProperty("--xy-legend-max-width", `${Math.max(40, (this._legendRect || this.plot).w - 12)}px`);
+    root.style.setProperty("--xy-legend-max-height", `${Math.max(40, (this._legendRect || this.plot).h - 12)}px`);
 
     // Canvas pixels need a parallel semantic surface (§20). Keep the region
     // separate from the plot-area image role so the real toolbar descendants
@@ -2660,6 +3146,29 @@ export class ChartView {
     root.appendChild(this.tooltip);
 
     this._buildLegend(root);
+    if (this._needsMountedLayout()) {
+      // The first `_layout` ran before this DOM existed: it reserved no band
+      // for an outside-top legend, and a relative slot font size (`300%`,
+      // `2em`) fell back to its default. Lay out again now that both can be
+      // measured, and move what was already placed from the provisional rect.
+      // Backing stores are sized later, from this final rect, by GL init.
+      this._layout();
+      const p = this.plot;
+      this.canvas.style.left = p.x + "px";
+      this.canvas.style.top = p.y + "px";
+      this.canvas.style.width = p.w + "px";
+      this.canvas.style.height = p.h + "px";
+      // Bounded by the box legends place in: a polar chart's gutter beside the
+      // disc, not the plot rect (as in `_applyLayout`).
+      const lb = this._legendRect || p;
+      root.style.setProperty("--xy-legend-max-width", Math.max(40, lb.w - 12) + "px");
+      root.style.setProperty("--xy-legend-max-height", Math.max(40, lb.h - 12) + "px");
+      this._positionTitles();
+      for (const lg of this._legends) {
+        const anchor = lg.dataset.xyLegendAnchor ? JSON.parse(lg.dataset.xyLegendAnchor) : null;
+        this._positionLegend(lg, lg.dataset.xyLegendLoc || "upper right", anchor);
+      }
+    }
     this._buildColorbar(root);
     this._buildReductionBadges(root);
   }
@@ -2783,6 +3292,7 @@ export class ChartView {
     this._legendBestMutationObserver?.disconnect();
     this._legendBestMutationObserver = null;
     this._legends = [];
+    this._outsideLegend = null;
     this._legendBestDirty = false;
     // Toggle state survives chrome/GPU rebuilds: it lives on the view keyed
     // by spec-trace index, and freshly built rows re-adopt it below.
@@ -2797,7 +3307,7 @@ export class ChartView {
             swatch: it.style && it.style.color,
             name: it.name,
             symbol: it.kind === "scatter" ? (it.style?.symbol || "circle") : null,
-            line: ["line", "segments", "step", "stairs", "errorbar"].includes(it.kind),
+            line: ["line", "segments", "links", "step", "stairs", "errorbar"].includes(it.kind),
             style: it.style || {},
           });
         }
@@ -2819,7 +3329,7 @@ export class ChartView {
           // a gradient would claim color == density. A named density trace
           // falls through to the plain marker swatch below, matching the
           // static SVG/raster exporters.
-          const line = ["line", "segments", "step", "stairs", "errorbar"].includes(t.kind);
+          const line = ["line", "segments", "links", "step", "stairs", "errorbar"].includes(t.kind);
           if (t.color && t.color.mode === "categorical") {
             t.color.categories.forEach((cat, i) =>
               items.push({ swatch: t.color.palette[i], name: cat, symbol: t.kind === "scatter" ? (style.symbol || "circle") : null, style, traces: [ti], cat: i }));
@@ -2863,7 +3373,7 @@ export class ChartView {
         swatch: it.style && it.style.color,
         name: it.name,
         symbol: it.kind === "scatter" ? (it.style?.symbol || "circle") : null,
-        line: ["line", "segments", "step", "stairs", "errorbar"].includes(it.kind),
+        line: ["line", "segments", "links", "step", "stairs", "errorbar"].includes(it.kind),
         style: it.style || {},
       }));
       if (mapped.length) this._legendBox(root, mapped, extra, `extra:${extraIndex}`);
@@ -2908,8 +3418,12 @@ export class ChartView {
     // ships the separate intent bit only when the author requested automatic
     // placement. Anchors are authored geometry and polar legends own a gutter,
     // so neither is ever reconsidered here.
+    // A band legend is never handed to the in-plot best pass: Python only
+    // resolves `best` to the band when no in-plot position was empty, and
+    // moving it back inside would shrink and regrow the plot mid-interaction.
     if (
       String(options.auto_loc || "").trim().toLowerCase() === "best" &&
+      loc !== OUTSIDE_TOP_LEGEND &&
       !Array.isArray(options.anchor) &&
       this.spec?.coords !== "polar"
     ) {
@@ -2928,6 +3442,7 @@ export class ChartView {
       title.style.gridColumn = `1 / span ${horizontal ? ncols : 1}`;
       this._applySlot(title, "legend_title");
       lg.appendChild(title);
+      lg._xyLegendTitle = title;
     }
     const rows = [];
     for (const it of items) {
@@ -3088,6 +3603,20 @@ export class ChartView {
       lg.appendChild(row);
     }
     lg._xyItemRows = rows;
+    // Only the main, unanchored legend of a Cartesian chart claims the band
+    // above the plot (`_outsideLegendBand`); an anchor is authored geometry and
+    // a polar legend keeps its gutter. Mirrors `_outside_top_legend_band`.
+    if (
+      source === "main" &&
+      loc === OUTSIDE_TOP_LEGEND &&
+      !Array.isArray(options.anchor) &&
+      this.spec?.coords !== "polar"
+    ) {
+      lg.dataset.xyLegendBand = "top";
+      lg._xyLegendNames = items.map((it) => String(it.name ?? ""));
+      lg._xyLegendOptions = options;
+      this._outsideLegend = lg;
+    }
     root.appendChild(lg);
     this._legends.push(lg); // _resize refreshes each box's responsive anchor
     if (this._legends.some((item) => item.dataset.xyLegendAutoLoc === "best")) {
@@ -3488,9 +4017,82 @@ export class ChartView {
       this._scheduleViewRequest(this.view, { delay: 0 });
     } else if (g._cpuFunnel) {
       this._filterFunnelStages(g, hidden);
+    } else if (g._segmentCpu) {
+      this._filterSegmentRows(g, hidden);
     } else {
       this._filterScatterRows(g, hidden);
     }
+  }
+
+  // Category filtering for the segment family (links, segments): drop the
+  // hidden categories' segments from the instance buffers and the CPU copies
+  // hover reads, exactly as `_filterScatterRows` does for points. Links are
+  // filtered whole (every chord of a row shares its row's code), so each
+  // surviving link keeps its `link.steps` consecutive chords. `_segmentRows`
+  // maps a drawn segment back to its shipped row for hover and readouts.
+  _filterSegmentRows(g, hidden) {
+    const gl = this.gl;
+    const full = g._segmentFull || (g._segmentFull = {
+      ...g._segmentCpu, n: g.n, style: g._cpuStyle ? g._cpuStyle.slice() : null,
+      styleDpr: g._styleDpr,
+    });
+    const codes = full.color;
+    if (!gl || !codes || g.colorMode !== 2) return;
+    const n = full.n;
+    const steps = g._linkSteps || 0;
+    let vis = null;
+    if (hidden && hidden.size) {
+      const idx = new Uint32Array(n);
+      let m = 0;
+      for (let i = 0; i < n; i++) if (!hidden.has(codes[i])) idx[m++] = i;
+      vis = idx.subarray(0, m);
+    }
+    const gather = (src, comps = 1) => {
+      if (!vis) return src;
+      const out = new (src.constructor)(vis.length * comps);
+      for (let j = 0; j < vis.length; j++) {
+        for (let c = 0; c < comps; c++) out[j * comps + c] = src[vis[j] * comps + c];
+      }
+      return out;
+    };
+    const reupload = (buf, data) => {
+      if (!buf || !data) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    };
+    const cpu = {
+      x0: gather(full.x0), x1: gather(full.x1), y0: gather(full.y0), y1: gather(full.y1),
+      color: codes,
+    };
+    reupload(g.x0Buf, cpu.x0);
+    reupload(g.x1Buf, cpu.x1);
+    reupload(g.y0Buf, cpu.y0);
+    reupload(g.y1Buf, cpu.y1);
+    reupload(g.cBuf, gather(codes));
+    if (full.style && g.styleBuf) {
+      // Widths in the full copy were baked at `styleDpr`; bring them to the
+      // current dpr before gathering so a print or zoom rescale is kept.
+      const factor = this.dpr / (full.styleDpr || this.dpr);
+      if (factor !== 1) for (let i = 2; i < full.style.length; i += 4) full.style[i] *= factor;
+      full.styleDpr = this.dpr;
+      // Never alias the full copy: a later dpr rescale scales `_cpuStyle` in
+      // place, and the full copy tracks its own scale in `styleDpr`.
+      g._cpuStyle = vis ? gather(full.style, 4) : full.style.slice();
+      g._styleDpr = this.dpr;
+      reupload(g.styleBuf, g._cpuStyle);
+    }
+    g._segmentCpu = cpu;
+    g.n = vis ? vis.length : n;
+    if (vis) {
+      const rows = new Int32Array(vis.length);
+      for (let j = 0; j < vis.length; j++) rows[j] = steps ? Math.floor(vis[j] / steps) : vis[j];
+      g._segmentRows = rows;
+    } else {
+      delete g._segmentRows;
+    }
+    g._segmentDashOffsets = null;
+    g._segmentDashDirections = null;
+    this._pickDirty = true;
   }
 
   // Hiding a funnel stage removes that segment and nothing else: the stage
@@ -3607,6 +4209,8 @@ export class ChartView {
         // _filterScatterRows is gated on CPU color codes a funnel does not
         // have — routing a rebuilt funnel there silently un-hid its stages.
         this._filterFunnelStages(g, cats);
+      } else if (g._segmentCpu) {
+        this._filterSegmentRows(g, cats);
       } else {
         this._filterScatterRows(g, cats);
       }
@@ -4067,6 +4671,25 @@ export class ChartView {
 
   _positionLegend(lg, loc, anchor = null) {
     if (!lg) return;
+    if (lg === this._outsideLegend && this._legendBand) {
+      // Centered over the plot like the title, kept inside the band: the band
+      // spans the authored gutters, which a measured y-axis gutter may have
+      // pushed the plot's left edge past. Mirrors the band branch of
+      // `_legend_layout` in python/xy/_svg.py.
+      const band = this._legendBand;
+      const boxW = lg.isConnected ? lg.offsetWidth : 0;
+      const centre = this.plot.x + this.plot.w / 2;
+      const centred = boxW > 0;
+      const left = centred
+        ? Math.min(Math.max(centre - boxW / 2, band.x), band.x + Math.max(0, band.w - boxW))
+        : centre;
+      lg.style.setProperty("--xy-legend-left", `${left}px`);
+      lg.style.setProperty("--xy-legend-right", "auto");
+      lg.style.setProperty("--xy-legend-top", `${band.y}px`);
+      lg.style.setProperty("--xy-legend-bottom", "auto");
+      lg.style.setProperty("--xy-legend-transform", centred ? "none" : "translate(-50%,0)");
+      return;
+    }
     // Responsive anchors flow through private custom properties consumed by a
     // zero-specificity rule. Author classes or component styles can still set
     // real left/right/top/bottom/transform declarations and win normally.
@@ -4385,6 +5008,10 @@ export class ChartView {
   }
 
   _initGl(buffer) {
+    // The band-dot scratch VAO belongs to the context being (re)built: a
+    // handle from a lost context binds with INVALID_OPERATION, and the
+    // recovery frame's error check then rejects every restore attempt.
+    this._releaseBandDotResources();
     const dpr = window.devicePixelRatio || 1;
     this.dpr = dpr;
     // A canvas backing-store write clears the canvas even at an unchanged
@@ -5233,14 +5860,32 @@ export class ChartView {
       g.lut = this._lut(t.color.colormap);
     } else if (t.color && t.color.mode === "categorical") {
       g.colorMode = 2;
-      g.cBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
+      const codes = this._columnView(buffer, this.spec.columns[t.color.buf]);
+      g.cBuf = this._upload(codes);
       g.lut = this._paletteLut(t.color.palette);
+      // Retained for legend category filtering (`_filterSegmentRows`).
+      g._segmentCpu.color = codes;
     } else if (t.color && t.color.mode === "direct_rgba") {
       g.colorMode = 3;
       g.rgbaBuf = this._upload(this._columnView(buffer, this.spec.columns[t.color.buf]));
     }
     this._buildInstanceStyleChannels(g, t, buffer, "width");
     g._cpu = { x: x0, y: y1, xMeta: g.x0Meta, yMeta: g.y1Meta };
+    // Links ship each row's cubic flattened into `link.steps` consecutive
+    // segments (link geometry contract). Hover and readouts speak in link
+    // rows, so the row-level CPU copy holds each link's start point — the
+    // kernel's exact readout reports the same (x0, y0).
+    const steps = t.link && t.link.steps > 0 ? Math.floor(t.link.steps) : 0;
+    g._linkSteps = steps;
+    if (steps) {
+      const rows = Math.floor(g.n / steps);
+      const rx = new Float32Array(rows), ry = new Float32Array(rows);
+      for (let r = 0; r < rows; r++) {
+        rx[r] = x0[r * steps];
+        ry[r] = y0[r * steps];
+      }
+      g._cpu = { x: rx, y: ry, xMeta: g.x0Meta, yMeta: g.y0Meta };
+    }
   }
 
   // Flow bands (ribbon geometry contract). The six geometry columns reuse the
@@ -6479,6 +7124,17 @@ export class ChartView {
   draw(keepPick = false) {
     if (this._destroyed || this._glLost || !this.gl) return;
     this._updateZoomMenuLabel?.();
+    if (this._printState) {
+      // The print snapshot is taken before any animation frame runs, so a
+      // repaint requested while printing (the print media flips
+      // prefers-color-scheme, whose refreshTheme re-lays out — and so clears
+      // — every canvas) must land synchronously or the page prints blank.
+      if (this._raf) cancelAnimationFrame(this._raf);
+      this._raf = null;
+      this._rafKeepPick = keepPick;
+      this._printDraw();
+      return;
+    }
     if (this._raf) {
       this._rafKeepPick = this._rafKeepPick && keepPick;
       return;
@@ -6493,7 +7149,6 @@ export class ChartView {
 
 
   _renderGlFrame() {
-    this._healStaleTheme();
     // `_drawPoints` records authored-marker draws here so the Canvas overlay
     // paints the exact direct/sample/drill entries and LOD alpha chosen by
     // this frame.  Reconstructing them from gpuTraces would lose density
@@ -6547,22 +7202,37 @@ export class ChartView {
 
   _drawNow() {
     if (this._destroyed || !this.gl || this._glLost) return;
+    // Heal before the shared host reads the canvas size below: on a chart
+    // built detached, the first connected heal re-lays out CSS-dependent axis
+    // gutters and the outside-top legend band, which can resize the canvas. Healing inside `_renderGlFrame`
+    // drew at the new size but presented at the old one, shifting the marks
+    // against the axes. The later call inside the frame is then a no-op.
+    // A band move deferred while the context was lost resizes it the same way.
+    this._healStaleTheme();
+    this._flushOutsideLegendSync();
     let rendered;
     if (this._glHost) {
+      // Printing: start the presented layer from a fresh recording and
+      // composite source-over — a recorded "copy" would clear the chrome
+      // painted beneath this canvas on paper (see _clearSurface2d).
+      if (this._printState) freshSurface2d(this.canvas);
       rendered = this._glHost.render(
         this,
         this._present2d,
         this.canvas.width,
         this.canvas.height,
         () => this._renderGlFrame(),
+        this._printState ? "source-over" : "copy",
       );
     } else {
       rendered = this._renderGlFrame();
     }
     // Presentation now owns the GL pixels. Do DOM/2D overlay work afterward
     // so the shared default framebuffer is copied immediately after GPU work.
-    // Keep a visible tooltip anchored through pan, zoom, and linked views.
+    // Keep a visible tooltip anchored through pan, zoom, and linked views —
+    // and a band cursor on its snapped coordinate (§7.3).
     this._repositionTooltip();
+    if (this._bandCursor) this._positionTooltipCursor();
     // Hover-only frames leave the pick snapshot valid (see draw()); direct
     // _drawNow() callers never set the flag, so they invalidate as before.
     if (!this._rafKeepPick) this._pickDirty = true;
@@ -6805,6 +7475,48 @@ export class ChartView {
   }
 
   _drawHoverState() {
+    if (this._hoverTargets && this._hoverTargets.length) {
+      // A band's dots come from the retained CPU columns, not the vertex
+      // buffers: a smoothed or stepped line's vertex index is not its data
+      // index (§7.3).
+      for (const hit of this._hoverTargets) {
+        const g = hit.g;
+        if (!g || g.tier === "density" || g._legendHidden || !g._cpu || g.trace.bar) continue;
+        const cpu = g._cpu;
+        const xMeta = cpu.xMeta || g.xMeta;
+        const yMeta = cpu.yMeta || g.yMeta;
+        const [x0, x1] = this._axisRange(g.xAxis);
+        const [y0, y1] = this._axisRange(g.yAxis);
+        // Interpolated like the draw is, and in ENCODED space — the same
+        // arithmetic `_cpuPointValue` does before decoding, so the dot lands
+        // where the band's cursor and title say it is instead of jumping to
+        // the final position for the length of a data transition. Staying
+        // encoded avoids a decode/re-encode round trip through f64.
+        const progress = g._transitionPositionProgress;
+        const lerp = (column, prev, i) => (prev && Number.isFinite(progress)
+          ? prev[i] + (column[i] - prev[i]) * progress
+          : column[i]);
+        this._drawHoverPoint(
+          g,
+          0,
+          this._map(xMeta, x0, x1, g.xAxis),
+          this._map(yMeta, y0, y1, g.yAxis),
+          {
+            x: hit.exactPoint ? (hit.exactPoint.x - xMeta.offset) * (xMeta.scale || 1)
+              : lerp(cpu.x, g._transitionPrevXValues, hit.index),
+            y: hit.exactPoint ? (hit.exactPoint.y - yMeta.offset) * (yMeta.scale || 1)
+              : lerp(cpu.y, g._transitionPrevYValues, hit.index),
+            xMeta,
+            yMeta,
+            color: g.color,
+            // The scratch buffer holds ONE vertex, so `index` is 0; the size
+            // channel still has to be read at the hovered row.
+            index: hit.index,
+          },
+        );
+      }
+      return;
+    }
     const hit = this._hoverTarget;
     if (!hit || !hit.g) return;
     const g = hit.g;
@@ -6822,19 +7534,43 @@ export class ChartView {
     );
   }
 
-  _drawHoverPoint(g, index, xm, ym) {
+  // `encoded` draws one dot from explicit encoded coordinates (and metas)
+  // through a scratch buffer instead of `g`'s vertex buffers at `index`;
+  // its optional `color` (unit RGBA) replaces the hover-state paint.
+  // Drop the band-dot scratch objects: deleted when their context is still
+  // live (destroy, host rebuild), merely forgotten when it died with them.
+  _releaseBandDotResources() {
+    const gl = this.gl;
+    if (gl && this._bandDotVao) {
+      try {
+        if (!gl.isContextLost()) {
+          gl.deleteVertexArray(this._bandDotVao);
+          gl.deleteBuffer(this._bandDotBufX);
+          gl.deleteBuffer(this._bandDotBufY);
+        }
+      } catch (_err) {
+        // A context torn down under us: the handles are already gone.
+      }
+    }
+    this._bandDotVao = null;
+    this._bandDotBufX = null;
+    this._bandDotBufY = null;
+  }
+
+  _drawHoverPoint(g, index, xm, ym, encoded: any = null) {
     const gl = this.gl;
     const prog = this.pointProg;
     gl.useProgram(prog);
     const u = (n) => uniformOf(gl, prog, n);
     gl.uniform2f(u("u_xmap"), xm[0], xm[1]);
     gl.uniform2f(u("u_ymap"), ym[0], ym[1]);
-    this._setAxisUniforms(prog, "u_x", g.xMeta, g.xAxis);
-    this._setAxisUniforms(prog, "u_y", g.yMeta, g.yAxis);
+    this._setAxisUniforms(prog, "u_x", encoded ? encoded.xMeta : g.xMeta, g.xAxis);
+    this._setAxisUniforms(prog, "u_y", encoded ? encoded.yMeta : g.yMeta, g.yAxis);
     this._setPolarUniforms(prog);
     // Size-channel points hover at their encoded size, not the scalar default
     // (sample traces keep no CPU copy of the size column; they fall back).
-    const sVal = g.sizeMode === 1 && g._cpu?.size ? g._cpu.size[index] : null;
+    const sizeIndex = encoded && Number.isInteger(encoded.index) ? encoded.index : index;
+    const sVal = g.sizeMode === 1 && g._cpu?.size ? g._cpu.size[sizeIndex] : null;
     const baseSize = sVal != null && Number.isFinite(sVal)
       ? g.sizeRange[0] + (g.sizeRange[1] - g.sizeRange[0]) * sVal
       : (g.size || 4);
@@ -6842,7 +7578,10 @@ export class ChartView {
     const defaultSize = Math.max(adjustedSize * 1.75, adjustedSize + 5);
     const size = Math.max(0, this._markStateNumber("hover", "size", defaultSize));
     const opacity = Math.max(0, Math.min(1, this._markStateNumber("hover", "opacity", 0.95)));
-    const color = parseColor(
+    const seriesColor = encoded && Array.isArray(encoded.color) && encoded.color.length >= 3
+      ? encoded.color
+      : null;
+    const color = seriesColor || parseColor(
       this.root,
       this._markStatePaint("hover", "color", "rgba(15,23,42,.92)"),
       [0.06, 0.09, 0.16, 0.92]
@@ -6858,16 +7597,60 @@ export class ChartView {
     gl.uniform4f(u("u_color"), color[0], color[1], color[2], 1);
     gl.uniform1i(u("u_selActive"), 0);
     gl.uniform1f(u("u_dblend"), 0);
+    // The full point program reads per-item style/paint through constant
+    // vertex attributes and stroke uniforms that the regular scatter draw sets
+    // for every trace. Constant attributes are global GL state, not program
+    // state, and the dominant scatter path now renders through the simpler
+    // point program that never touches `a_style` — so without setting them
+    // here the hover dot inherited `a_style = (0, 0, 0, 1)`, and its
+    // `.x` per-item opacity factor of 0 made the highlight invisible.
+    gl.uniform1i(u("u_symbol"), 0);
+    gl.uniform1f(u("u_ptStrokeWidth"), 0);
+    gl.uniform1i(u("u_ptStrokeFace"), 0);
+    gl.uniform1i(u("u_strokeMode"), 0);
+    gl.uniform1f(u("u_strokeOpacity"), 1);
+    gl.uniform1i(u("u_transitionActive"), 0);
+    gl.uniform1f(u("u_transitionProgress"), 1);
+    gl.vertexAttrib4f(ATTR_SLOTS.a_rgba, color[0], color[1], color[2], 1);
+    gl.vertexAttrib4f(ATTR_SLOTS.a_style, 1, -1, -1, -1);
+    gl.vertexAttrib4f(ATTR_SLOTS.a_stroke, color[0], color[1], color[2], 1);
 
-    this._bindVao(g, "hover", [g.xBuf._fcId, g.yBuf._fcId], () => {
-      this._vaoAttr(ATTR_SLOTS.ax, g.xBuf, 0, 0);
-      this._vaoAttr(ATTR_SLOTS.ay, g.yBuf, 0, 0);
-    });
+    if (encoded) {
+      // A dedicated VAO: on the default one, attribute arrays other traces
+      // enabled (size, selection) would still be on and override the
+      // per-vertex constants below — the point then draws at size zero.
+      if (!this._bandDotVao) {
+        this._bandDotBufX = gl.createBuffer();
+        this._bandDotBufY = gl.createBuffer();
+        this._bandDotVao = gl.createVertexArray();
+        gl.bindVertexArray(this._bandDotVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._bandDotBufX);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(1), gl.DYNAMIC_DRAW);
+        this._vaoAttr(ATTR_SLOTS.ax, this._bandDotBufX, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._bandDotBufY);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(1), gl.DYNAMIC_DRAW);
+        this._vaoAttr(ATTR_SLOTS.ay, this._bandDotBufY, 0, 0);
+      } else {
+        gl.bindVertexArray(this._bandDotVao);
+      }
+      // bufferSubData keeps the VAO's pointers valid; only the bytes change.
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._bandDotBufX);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([encoded.x]));
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._bandDotBufY);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([encoded.y]));
+      index = 0;
+    } else {
+      this._bindVao(g, "hover", [g.xBuf._fcId, g.yBuf._fcId], () => {
+        this._vaoAttr(ATTR_SLOTS.ax, g.xBuf, 0, 0);
+        this._vaoAttr(ATTR_SLOTS.ay, g.yBuf, 0, 0);
+      });
+    }
     gl.vertexAttrib1f(ATTR_SLOTS.a_cval, 0);
     gl.vertexAttrib1f(ATTR_SLOTS.a_sval, 0.5);
     gl.vertexAttrib1f(ATTR_SLOTS.a_sel, 1);
     gl.vertexAttrib1f(ATTR_SLOTS.a_dval, 0);
     gl.drawArrays(gl.POINTS, index, 1);
+    if (encoded) gl.bindVertexArray(null);
   }
 
   _drawDensity(g, density, opacityScale = 1) {
@@ -7109,6 +7892,21 @@ export class ChartView {
       add(k0[i], i); add(k1[i], i);
     }
     const visited = new Uint8Array(n);
+    // A link is its own stroke (link geometry contract): its dash starts at
+    // its own start, as each row's SVG path and raster stroke do. Walking the
+    // shared-endpoint graph would carry one link's dash phase into the next.
+    const linkSteps = g.trace.kind === "links" ? Number(g.trace.link?.steps) : 0;
+    if (linkSteps > 0) {
+      for (let start = 0; start < n; start += linkSteps) {
+        let accumulated = 0;
+        for (let i = start; i < Math.min(n, start + linkSteps); i++) {
+          offsets[i] = accumulated;
+          directions[i] = 1;
+          visited[i] = 1;
+          accumulated += lengths[i];
+        }
+      }
+    }
     const walk = (start) => {
       let current = start, accumulated = 0;
       while (true) {
@@ -7524,6 +8322,133 @@ export class ChartView {
     return style && Object.prototype.hasOwnProperty.call(style, key) ? style[key] : undefined;
   }
 
+  // Whether an axis text paint can contribute visible ink. The visibility
+  // shorthands compile to TRANSPARENT CSS colors rather than to a flag
+  // (`_axis_visibility_style`, python/xy/components.py), so layout has to ask
+  // the paint whether anything will be seen — otherwise `show=False` reserves
+  // a gutter for text nobody can read and cannot produce the documented
+  // edge-to-edge sparkline. An unknown or browser-only paint stays
+  // conservative and keeps its room.
+  // Mirrors `_axis_text_paint_visible` in python/xy/_svg.py, which is why the
+  // SVG and PNG exporters already collapse this gutter and the browser did not.
+  _axisTextPaintVisible(axis, key, fallbackKey?) {
+    let paint = this._axisStyleValue(axis, key);
+    if (paint === undefined && fallbackKey) paint = this._axisStyleValue(axis, fallbackKey);
+    if (paint === undefined || paint === null) return true;
+    return parseColor(this.root, paint, [0, 0, 0, 1])[3] !== 0;
+  }
+
+  // Whether this axis's tick labels claim gutter room at all: a strategy that
+  // draws none, or a paint that shows none, claims nothing. `none` and `off`
+  // are the two strategies that draw no label, and `_xAxisRoom` and
+  // `_axis_tick_label_room` (python/xy/_svg.py) already skip both.
+  _axisTickLabelsVisible(axis) {
+    return !["none", "off"].includes(this._axisTickLabelStrategy(axis))
+      && this._axisTextPaintVisible(axis, "tick_label_color", "tick_color");
+  }
+
+  // Whether this axis claims a gutter at all. Tick labels and the axis title
+  // are separate paints, so either one being visible reserves the band: with
+  // transparent ticks and an opaque title, gating on the ticks alone drew the
+  // title into a gutter that no longer existed — off the canvas for a top or
+  // bottom axis, over the plot for a right-side one. The left gutter already
+  // measured the two separately (`_yAxisLeftRoom`); this is the same rule for
+  // the sides that reserve a flat or measured band instead.
+  _axisGutterVisible(axis, side = null) {
+    return this._axisTickLabelsVisible(axis)
+      || this._axisTitleVisible(axis)
+      || this._axisOutwardTickRoom(axis, side) > 0;
+  }
+
+  // How far this axis's tick marks reach outside the plot, in px. Tick marks
+  // are chrome of their own: they answer to no *text* paint, so an axis with
+  // its labels switched off can still need the gutter for them, and the
+  // colorbar beside it still has to clear them. They do answer to
+  // `tick_color`, and to `tick_label_strategy: "none"`, which silences the
+  // whole axis chrome and takes both tick loops with it — geometry alone does
+  // not mean ink. The
+  // core default `tick_length` is 0, so an unstyled axis reaches nothing, and
+  // the `ticks=False`/`show=False` shorthand's `tick_length: 0, tick_width: 0`
+  // sentinel reaches nothing either.
+  //
+  // Mirrors `_axis_outward_tick_room` in python/xy/_svg.py.
+  _axisOutwardTickRoom(axis, side = null) {
+    if (this._axisTickLabelStrategy(axis) === "none") return 0;
+    // The requested side names its own dimension: a left/right query is about
+    // a y axis however the spec is shaped, and `_axisTickSides` would
+    // otherwise read it off the `id`.
+    const isX = side === null ? null : ["bottom", "top"].includes(side);
+
+    // The two tiers are drawn by two different loops, and almost nothing
+    // about them is shared, so they are measured apart. The major tier is
+    // drawn for the computed ticks, on every `tick_sides`, in
+    // `style.tick_color`; the minor tier only for the primary axes' own
+    // `minor_tick_values`, on `side` alone, in `minor_style.tick_color`.
+    // Taking the larger length
+    // under the major tier's paint and sides reserves phantom gutters and
+    // clips real marks in the same expression.
+    let room = 0;
+    if (this._axisTextPaintVisible(axis, "tick_color")
+        && (side === null || this._axisTickSides(axis, isX).includes(side))) {
+      room = this._tickTierOutwardRoom(axis);
+    }
+
+    // Only the primary x/y axes have a minor tier: both renderers draw minor
+    // marks from `minorTicks(xAxis, "x")` / `minorTicks(yAxis, "y")` alone,
+    // and the named-axis loops draw the major tier and stop. `_normalizeAxes`
+    // stamps every axis's id from its map key, so the id settles it here; the
+    // exporter has no such step and takes the answer from its caller instead.
+    const hasMinorTier = axis && (axis.id === "x" || axis.id === "y");
+    if (hasMinorTier
+        && Array.isArray(axis.minor_tick_values) && axis.minor_tick_values.length) {
+      const minor = { ...axis, style: axis.minor_style || {} };
+      const minorSide = axis.side || (isX === false ? "left" : "bottom");
+      if (this._axisTextPaintVisible(minor, "tick_color")
+          && (side === null || side === minorSide)) {
+        room = Math.max(room, this._tickTierOutwardRoom(minor));
+      }
+    }
+    return room;
+  }
+
+  // One tier's outward reach, from its own `style`.
+  _tickTierOutwardRoom(axis) {
+    const length = Math.max(0, this._axisStyleNumber(axis, "tick_length", 0));
+    // Zero width draws nothing anywhere (see `tickParts`), and the
+    // `ticks=False`/`show=False` sentinel is `tick_length: 0, tick_width: 0`,
+    // so either half of it reaches nothing on its own.
+    if (length <= 0 || this._axisStyleNumber(axis, "tick_width", 1) <= 0) return 0;
+    const direction = String(this._axisStyleValue(axis, "tick_direction") || "out");
+    if (direction === "in") return 0;
+    return direction === "inout" ? length / 2 : length;
+  }
+
+  // Whether this axis draws a title into the gutter, which is what makes the
+  // title worth reserving room for. Three separate conditions, each matched to
+  // what the renderers actually do:
+  //
+  //  - `tick_label_strategy: "none"` suppresses the title as well as the
+  //    labels, in both renderers (the two title branches in `_drawAxisChrome`
+  //    below, and `_axis_label_geometry` in python/xy/_svg.py). Crediting a
+  //    title there reserves a band nothing is drawn into. `"off"` is the
+  //    narrower switch and keeps the title.
+  //  - The title answers to `label_color` and nothing else: both renderers
+  //    paint it from that key alone (`kind === "label"` below, and
+  //    `_css(axis_style.get("label_color"), ...)`), with no `tick_color`
+  //    fallback. Reading a transparent `tick_color` as a hidden title drops
+  //    the gutter out from under a title that is still drawn.
+  //  - An `inside_*` title is drawn over the plot and needs no gutter at all.
+  //
+  // Mirrors `_axis_title_visible` in python/xy/_svg.py.
+  _axisTitleVisible(axis) {
+    if (!axis || !axis.label) return false;
+    if (this._axisTickLabelStrategy(axis) === "none") return false;
+    const raw = axis.label_position;
+    const position = typeof raw === "string" ? raw.replace(/-/g, "_") : "center";
+    if (position.startsWith("inside_")) return false;
+    return this._axisTextPaintVisible(axis, "label_color");
+  }
+
   _axisGridDash(axis) {
     const value = String(this._axisStyleValue(axis, "grid_dash") || "solid");
     if (value === "dashed") return [6, 4];
@@ -7544,11 +8469,22 @@ export class ChartView {
     return id === "y" ? "left" : "right";
   }
 
-  _axisTickSides(axis) {
-    const isX = String(axis && axis.id || "x").startsWith("x");
+  // `isX` defaults to reading the axis `id`; a caller that already knows the
+  // dimension (because it named the gutter it is asking about) passes it, so
+  // an axis dict carrying no `id` is still asked the right question.
+  _axisTickSides(axis, isX = null) {
+    const inferred = isX === null;
+    if (inferred) isX = String(axis && axis.id || "x").startsWith("x");
     const allowed = isX ? ["bottom", "top"] : ["left", "right"];
     if (!Array.isArray(axis && axis.tick_sides)) {
-      return [axis && axis.side || this._axisDefaultSide(axis)];
+      const authored = axis && axis.side;
+      if (authored) return [authored];
+      // An axis that authors no side falls back to the one its id implies,
+      // whether or not the caller supplied the dimension -- the draw loop
+      // asks without a hint, so answering `allowed[0]` here would have had
+      // layout reserve the left gutter for a `y2` whose marks are drawn on
+      // the right. `allowed[0]` remains for an axis with no id to imply one.
+      return [axis && axis.id !== undefined ? this._axisDefaultSide(axis) : allowed[0]];
     }
     return allowed.filter((side) => axis.tick_sides.includes(side));
   }
@@ -7675,7 +8611,10 @@ export class ChartView {
       const angle = this._axisTickLabelAngle(axis);
       return labels.map((label) => ({ ...label, angle: angle === null ? 0 : angle, row: 0 }));
     }
-    const fontSize = Math.max(
+    // A vertical category axis collides at its painted size, the size its
+    // one-line target used; every other axis keeps the axis size.
+    const categoryFont = dim === "y" ? this._verticalCategoryLabelFont(axis) : null;
+    const fontSize = categoryFont ?? Math.max(
       8,
       this._axisStyleNumber(axis, "tick_label_size", this._axisStyleNumber(axis, "tick_size", 11)),
     );
@@ -7799,12 +8738,30 @@ export class ChartView {
 
 
 
+  // Clear a whole 2D layer before repainting it. While printing, Chrome
+  // prints a canvas repainted since its last presented frame from its vector
+  // recording, and a recorded *whole-canvas* clear (a full clearRect, a
+  // same-size backing-store reset, or a "copy" composite) becomes a clear
+  // over everything painted beneath the canvas element: the full-size
+  // annotation layer erased the grid and the plot from the printout. A
+  // resize to a different size starts a fresh recording with no clear op, so
+  // printing clears by stepping the width away and back (this also resets
+  // context state; callers set their transform afterwards).
+  _clearSurface2d(surface, ctx) {
+    if (this._printState) {
+      freshSurface2d(surface);
+      return;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, surface.width, surface.height);
+  }
+
   _drawChrome() {
     const s = this.spec;
     const dpr = this.dpr;
     const ctx = this.chrome.getContext("2d");
+    this._clearSurface2d(this.chrome, ctx);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, this.size.w, this.size.h);
     const now = this._now();
     // Tick labels are DOM: `this.labels` is emptied and every label, baseline
     // and tick div is recreated. A view animation throttles that to 80 ms
@@ -7843,7 +8800,7 @@ export class ChartView {
       "x",
       this._axisTickTarget("x", Math.max(3, p.w / (xAxis.kind === "time" ? 90 : 80))),
     );
-    const yt = this._axisTicks("y", this._axisTickTarget("y", Math.max(3, p.h / 45)));
+    const yt = this._axisTicks("y", this._yTickTarget("y", p.h));
     const minorTicks = (axis, axisId) => {
       if (!Array.isArray(axis.minor_tick_values)) return [];
       const [lo, hi] = this._axisRange(axisId);
@@ -7924,8 +8881,8 @@ export class ChartView {
     // Annotation shapes go on the overlay canvas, above the marks canvas —
     // exporter parity: SVG/raster emit annotation marks after the data.
     const octx = this.overlay.getContext("2d");
+    this._clearSurface2d(this.overlay, octx);
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    octx.clearRect(0, 0, this.size.w, this.size.h);
 
     // Axis baselines render in the labels overlay — *above* the marks canvas —
     // so a filled mark (bars, area) sits under a crisp, continuous baseline
@@ -7934,8 +8891,16 @@ export class ChartView {
     // between throttled zoom frames since the plot rect doesn't move on zoom.
     const tickParts = (axis) => {
       const length = Math.max(0, this._axisStyleNumber(axis, "tick_length", 0));
-      const width = Math.max(0.5, this._axisStyleNumber(axis, "tick_width", 1));
+      // An authored zero width draws nothing, in every renderer: the SVG
+      // exporter emits `stroke-width="0"` and the raster one skips a
+      // non-positive width. The 0.5 floor is for sub-pixel widths at low dpr,
+      // not a way to resurrect a mark the author switched off — clamping
+      // through zero painted a hairline the static renderers had no gutter
+      // for. `_axisOutwardTickRoom` asks the same question.
+      const authoredWidth = this._axisStyleNumber(axis, "tick_width", 1);
+      const width = authoredWidth > 0 ? Math.max(0.5, authoredWidth) : 0;
       const direction = String(this._axisStyleValue(axis, "tick_direction") || "out");
+      if (width <= 0) return { inward: 0, outward: 0, width: 0 };
       if (direction === "in") return { inward: length, outward: 0, width };
       if (direction === "inout") return { inward: length / 2, outward: length / 2, width };
       return { inward: 0, outward: length, width };
@@ -8135,7 +9100,7 @@ export class ChartView {
         if (this._axisTickLabelStrategy(axis) === "none") continue;
         const ticks = this._axisTicks(
           axis.id,
-          this._axisTickTarget(axis.id, Math.max(3, p.h / 45)),
+          this._yTickTarget(axis.id, p.h),
         );
         const tick = tickParts(axis);
         for (const side of this._axisTickSides(axis)) {
@@ -8479,7 +9444,7 @@ export class ChartView {
       }
     };
     for (const axis of extraYAxes) {
-      const ticks = this._axisTicks(axis.id, this._axisTickTarget(axis.id, Math.max(3, p.h / 45)));
+      const ticks = this._axisTicks(axis.id, this._yTickTarget(axis.id, p.h));
       const labelCandidates = [];
       for (const v of (ticks.labels || ticks.ticks)) {
         const py = this._dataPx(axis.id, v);
@@ -8722,65 +9687,447 @@ export class ChartView {
     ];
   }
 
-  // Whether a legend category toggle removed shipped row `i` from the drawn
-  // set. A hidden series is out of every pipeline (interaction spec §10), and
-  // the CPU hover fallbacks below scan the UNFILTERED retained columns, so
-  // they must ask. `_visInv` is the shipped-row -> drawn-vertex map that
-  // `_filterScatterRows` maintains beside `_visMap` (-1 = hidden); reading it,
-  // rather than re-deriving the hidden set from the category codes, keeps the
-  // fallback in lockstep with what the GPU pick pass can see by construction.
-  _cpuRowHidden(g, i) {
-    const inv = g._visInv;
-    return !!inv && inv[i] < 0;
-  }
-
-  // How many retained rows a CPU hover scan covers. `g.n` is the DRAWN count,
-  // which a category filter shrinks below the retained columns: capping the
-  // scan at it left every visible row shipped after the cut unreachable while
-  // hidden rows before it still answered. A filtered trace is therefore scanned
-  // over exactly the rows `_visInv` carries visibility for (its length is the
-  // pre-filter count `_filterScatterRows` built it from) — deliberately that
-  // array and not a separately stored count, so the scan range and the
-  // hidden-row test can never disagree. An unfiltered trace keeps the `g.n`
-  // cap, which is load-bearing there (a smooth-resampled line's `n` exceeds
-  // its source columns; mismatched x/y lengths undershoot them).
-  //
-  // Growing the retained columns under a live filter would leave both stale,
-  // but cannot happen: `_filterScatterRows` runs only on a categorical color
-  // channel, and `append_data` (python/xy/interaction.py) rejects exactly
-  // those ("append does not support categorical color channels yet"), so a
-  // trace is appendable or category-filterable, never both. Whoever lifts that
-  // restriction must re-filter on append — `tests/test_legend_hidden_hover.py`
-  // fails here when they do.
-  _cpuScanLimit(g, ...lengths) {
-    const n = g._visInv ? g._visInv.length : g.n;
-    return Math.min(...lengths, n || lengths[0]);
-  }
-
   _nearestCpuIndex(g, dataX) {
+    return this._nearestCpuIndexAlong(g, "x", dataX);
+  }
+
+  // Nearest retained row along ONE axis, in that axis's own coordinate space
+  // (so a log axis measures decades, not values). The x form is the point
+  // tooltip's fallback when the GPU pick misses; the y form serves
+  // `xy.tooltip(mode="y")` bands (interaction spec §7.3).
+  _nearestCpuIndexAlong(g, dim, target, prefer = null) {
     const cpu = g && g._cpu;
-    if (!cpu || !cpu.x || !cpu.x.length) return -1;
-    const xMeta = cpu.xMeta || g.xMeta;
-    const axis = this._axis(g.xAxis);
-    const target = this._axisCoord(axis, dataX);
+    const column = cpu && (dim === "x" ? cpu.x : cpu.y);
+    if (!column || !column.length) return -1;
+    const meta = dim === "x" ? cpu.xMeta || g.xMeta : cpu.yMeta || g.yMeta;
+    const axis = this._axis(dim === "x" ? g.xAxis : g.yAxis);
+    const starts = dim === "x" ? g._transitionPrevXValues : g._transitionPrevYValues;
+    const progress = g._transitionPositionProgress;
+    const coord = this._axisCoord(axis, target);
     let best = -1;
     let bestDist = Infinity;
-    const limit = this._cpuScanLimit(g, cpu.x.length);
-    for (let i = 0; i < limit; i++) {
-      if (this._cpuRowHidden(g, i)) continue;
-      const starts = g._transitionPrevXValues;
-      const progress = g._transitionPositionProgress;
-      const xEncoded = starts && Number.isFinite(progress)
-        ? starts[i] + (cpu.x[i] - starts[i]) * progress
-        : cpu.x[i];
-      const x = xEncoded / (xMeta.scale || 1) + xMeta.offset;
-      const d = Math.abs(this._axisCoord(axis, x) - target);
+    // Rows that TIE on the band coordinate are all equally "at" it, and the
+    // scan below keeps the first. When the caller can say which rows are drawn,
+    // a tie prefers one that is: picking the hidden twin of a plotted point
+    // dropped the whole series from the band. Only exact ties qualify -- a
+    // farther row sits at a different coordinate, and the band omits a series
+    // with no point at the coordinate rather than guessing one.
+    let tied = -1;
+    let tiedDist = Infinity;
+    // A category-filtered trace DRAWS A SUBSET (§10): `_visMap` maps each drawn
+    // instance to its shipped row and `g.n` counts the drawn ones, so treating
+    // `g.n` as a prefix of the CPU column both scans rows the legend hid and
+    // drops visible rows past the prefix. Walk the map's own source indices
+    // when it is present; `best` stays a shipped row either way, which is what
+    // readouts and kernel picks address.
+    const visible = g._visMap;
+    const limit = visible ? visible.length : Math.min(column.length, g.n || column.length);
+    for (let k = 0; k < limit; k++) {
+      const i = visible ? visible[k] : k;
+      if (i < 0 || i >= column.length) continue;
+      const encoded = starts && Number.isFinite(progress)
+        ? starts[i] + (column[i] - starts[i]) * progress
+        : column[i];
+      const value = encoded / (meta.scale || 1) + meta.offset;
+      const d = Math.abs(this._axisCoord(axis, value) - coord);
       if (d < bestDist) {
         bestDist = d;
         best = i;
       }
+      if (prefer && d < tiedDist && prefer(i)) {
+        tiedDist = d;
+        tied = i;
+      }
     }
-    return best;
+    return tied >= 0 && tiedDist === bestDist ? tied : best;
+  }
+
+  // The retained row's data-space (x, y), transition-interpolated like the
+  // draw is, so a band computed mid-animation lands where the dot draws.
+  _cpuPointValue(g, idx) {
+    const cpu = g._cpu;
+    const xMeta = cpu.xMeta || g.xMeta;
+    const yMeta = cpu.yMeta || g.yMeta;
+    const progress = g._transitionPositionProgress;
+    const xEncoded = g._transitionPrevXValues && Number.isFinite(progress)
+      ? g._transitionPrevXValues[idx] + (cpu.x[idx] - g._transitionPrevXValues[idx]) * progress
+      : cpu.x[idx];
+    const yEncoded = g._transitionPrevYValues && Number.isFinite(progress)
+      ? g._transitionPrevYValues[idx] + (cpu.y[idx] - g._transitionPrevYValues[idx]) * progress
+      : cpu.y[idx];
+    return [xEncoded / (xMeta.scale || 1) + xMeta.offset, yEncoded / (yMeta.scale || 1) + yMeta.offset];
+  }
+
+  // `xy.tooltip(mode="x"|"y")`, or null for the nearest-point default. Polar
+  // has no band axis to snap along and keeps nearest-point hover.
+  _tooltipBandMode() {
+    const mode = this.spec && this.spec.tooltip && this.spec.tooltip.mode;
+    if (mode !== "x" && mode !== "y") return null;
+    if (this._polarGeometry()) return null;
+    return mode;
+  }
+
+  // Shared-axis hover (interaction spec §7.3): the pointer's coordinate along
+  // the band axis alone picks the data. Every eligible series snaps to its
+  // point nearest along that axis; the one closest to the pointer sets the
+  // band, and every series whose snapped point projects to the same
+  // coordinate joins it — index-aligned series read as one band with
+  // boundaries halfway between adjacent points, while a series with no point
+  // at that coordinate is left out rather than guessed. The perpendicular
+  // coordinate is ignored entirely.
+  // One band candidate for a series: its point nearest `target` along the
+  // band axis, projected, with a bar's footprint along its position axis
+  // (`pos ± width/2`) as the extent — a point's extent is its coordinate.
+  // Whether row `idx` is drawn on the axis PERPENDICULAR to the band axis.
+  // The band axis is what the pointer picks along, so only it bounds a
+  // candidate's `lo`/`hi` -- but a row pushed off the plot by a zoom on the
+  // other axis is just as invisible, and left a row reading its value with
+  // nothing on screen marking the point. A bar is a span there rather than a
+  // coordinate (see `_barSpanAcross`), so it stays while any part overlaps.
+  // This bounds visibility only; what the pointer selects is unchanged.
+  _bandCrossVisible(g, dim, idx) {
+    const [x, y] = this._cpuPointValue(g, idx);
+    const [chartX, chartY] = this._projectDataPoint(g.xAxis, g.yAxis, x, y);
+    const crossAxis = dim === "x" ? "y" : "x";
+    const extent = dim === "x" ? this.plot.h : this.plot.w;
+    let lo = dim === "x" ? chartY - this.plot.y : chartX - this.plot.x;
+    let hi = lo;
+    const span = g.trace && g.trace.bar ? this._barSpanAcross(g, idx, crossAxis, x, y) : null;
+    if (span) {
+      lo = Math.min(lo, span[0]);
+      hi = Math.max(hi, span[1]);
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false;
+    return !(hi < -0.5 || lo > extent + 0.5);
+  }
+
+  _displayedBarWidth(g) {
+    // Match BAR_VS: width only mixes when all position-transition buffers
+    // are active, using the same previous-width/progress defaults.
+    if (!(g._transitionPrevPosBuf && g._transitionPrevValue1Buf && g._transitionPrevValue0Buf)) return g.width;
+    const previous = g._transitionPrevWidth ?? g.width;
+    return previous + (g.width - previous) * (g._transitionPositionProgress ?? 1);
+  }
+
+  // A bar's extent along `axis`, in plot pixels, or null when it has none
+  // there. Across its POSITION axis a bar covers `pos ± width/2`; along its
+  // VALUE axis it runs from its baseline to its value. The baseline is
+  // interpolated during a transition the same way `_cpuPointValue`
+  // interpolates the tip -- a stacked update animates the base, so reading the
+  // settled one made a bar that still crosses the plot vanish from the band
+  // while it was on screen.
+  _barSpanAcross(g, idx, axis, x, y) {
+    const posAxis = g.orientation === 1 ? "y" : "x";
+    const at = (vx, vy) => {
+      const [cx, cy] = this._projectDataPoint(g.xAxis, g.yAxis, vx, vy);
+      return axis === "x" ? cx - this.plot.x : cy - this.plot.y;
+    };
+    if (axis === posAxis) {
+      const width = this._displayedBarWidth(g);
+      if (!(width > 0)) return null;
+      const half = width / 2;
+      const pos = posAxis === "x" ? x : y;
+      const a = posAxis === "x" ? at(pos - half, y) : at(x, pos - half);
+      const b = posAxis === "x" ? at(pos + half, y) : at(x, pos + half);
+      return Number.isFinite(a) && Number.isFinite(b) ? [Math.min(a, b), Math.max(a, b)] : null;
+    }
+    const cb = g._cpuBar;
+    if (!cb) return null;
+    let base;
+    if (cb.value0) {
+      const settled = this._decodeValue(cb.value0, cb.value0Meta, idx);
+      const prev = g._transitionPrevValue0Values;
+      const progress = g._transitionPositionProgress;
+      if (prev && Number.isFinite(progress) && idx < prev.length) {
+        // `_transitionPrevValue0Values` is written as
+        // `encode(value0, newBar.value1Meta)` and read back by the animation
+        // itself through `oldBar.value1Meta`: the start baseline rides the
+        // TIP's metadata, not the baseline column's. Decoding it with
+        // `value0Meta` measured a different bar from the one being drawn
+        // wherever the two columns differ in scale or offset.
+        const from = this._decodeValue(prev, cb.value1Meta, idx);
+        base = Number.isFinite(from) ? from + (settled - from) * progress : settled;
+      } else {
+        base = settled;
+      }
+    } else {
+      base = Number(cb.value0Const) || 0;
+    }
+    if (!Number.isFinite(base)) return null;
+    const tip = axis === "x" ? at(x, y) : at(x, y);
+    const foot = axis === "x" ? at(base, y) : at(x, base);
+    return Number.isFinite(tip) && Number.isFinite(foot)
+      ? [Math.min(tip, foot), Math.max(tip, foot)]
+      : null;
+  }
+
+  _bandCandidate(g, dim, target): any {
+    const idx = this._nearestCpuIndexAlong(g, dim, target, (i) =>
+      this._bandCrossVisible(g, dim, i));
+    if (idx < 0) return null;
+    const [x, y] = this._cpuPointValue(g, idx);
+    const [chartX, chartY] = this._projectDataPoint(g.xAxis, g.yAxis, x, y);
+    const px = dim === "x" ? chartX - this.plot.x : chartY - this.plot.y;
+    if (!Number.isFinite(px)) return null;
+    let lo = px;
+    let hi = px;
+    // The same footprint in DATA space. Pixels are only true for the view that
+    // measured them, and the cursor outlives that view: it reprojects `x`/`y`
+    // on every draw, so a pan or zoom left it clamping to a span the bar had
+    // moved out of. Data bounds reproject with the point.
+    const bandValue = dim === "x" ? x : y;
+    let dLo = bandValue;
+    let dHi = bandValue;
+    const bar = !!g.trace.bar;
+    // A bar spreads along the band axis only when that axis is its POSITION
+    // axis; along its value axis it is picked as a coordinate, like a point.
+    const width = bar ? this._displayedBarWidth(g) : 0;
+    const barFootprint = bar && (g.orientation === 1 ? "y" : "x") === dim && width > 0;
+    if (barFootprint) {
+      const half = width / 2;
+      const pos = dim === "x" ? x : y;
+      const [ax, ay] = this._projectDataPoint(
+        g.xAxis, g.yAxis, dim === "x" ? pos - half : x, dim === "y" ? pos - half : y,
+      );
+      const [bx, by] = this._projectDataPoint(
+        g.xAxis, g.yAxis, dim === "x" ? pos + half : x, dim === "y" ? pos + half : y,
+      );
+      const a = dim === "x" ? ax - this.plot.x : ay - this.plot.y;
+      const b = dim === "x" ? bx - this.plot.x : by - this.plot.y;
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        lo = Math.min(a, b);
+        hi = Math.max(a, b);
+        dLo = pos - half;
+        dHi = pos + half;
+      }
+    }
+    // A row whose coordinate has left the plot after a pan or zoom cannot be
+    // picked by a pointer that is inside it. The cursor already refuses to draw
+    // off-plot (`_positionTooltipCursor`), so accepting one produced a tooltip
+    // and hover state for an invisible point with nothing marking where it is.
+    // A bar counts as visible while any part of its footprint overlaps, and the
+    // half-pixel slack matches the band's own (f32 decode noise, not a
+    // different value).
+    const extent = dim === "x" ? this.plot.w : this.plot.h;
+    if (hi < -0.5 || lo > extent + 0.5) return null;
+    // The same question on the OTHER axis. The band axis is what the pointer
+    // picks along, so only it bounds `lo`/`hi` above -- but a series pushed off
+    // the plot by a zoom on the perpendicular axis is just as invisible, and
+    // left a row reading its value with nothing on screen marking the point.
+    //
+    // A bar is a SPAN on both of its axes, and which one is perpendicular
+    // depends on `mode`: across its position axis it covers `pos ± width/2`,
+    // along its value axis it runs from its baseline to its value. Measuring
+    // only one of those dropped visibly clipped bars whenever the band axis
+    // was the value axis (`mode="y"` on vertical bars, `mode="x"` on
+    // horizontal ones). It stays while any part of the span overlaps, exactly
+    // as its footprint does along the band axis. This bounds visibility only;
+    // what the pointer selects along the band axis is unchanged.
+    if (!this._bandCrossVisible(g, dim, idx)) return null;
+    return {
+      trace: g.trace.id, index: idx, g, px, lo, hi, dLo, dHi, bar, x, y,
+      dist: 0, synthetic: true,
+    };
+  }
+
+  // Marks that keep their own hover geometry under a band mode (§7.3).
+  _ownHoverTrace(g) {
+    return !!(g && (g.tier === "density" || g.heatmap || g._cpuRibbon || g._cpuFunnel || g._cpuRect || g._segmentCpu));
+  }
+
+  // The hit under the pointer when it is one of those marks, else null. Run
+  // only when the chart has such a mark, so a plain line chart's band hover
+  // pays no pick readback. `_pickAt` can answer with a band-eligible point on
+  // top, so the CPU hit test is consulted too.
+  _ownHoverHitAt(cssX, cssY) {
+    if (!this.gpuTraces.some((g) => !g._legendHidden && this._ownHoverTrace(g))) return null;
+    const pick = this._pickAt(cssX, cssY);
+    if (pick && this._ownHoverTrace(pick.g)) return pick;
+    return this._hoverAt(cssX, cssY, true);
+  }
+
+  _bandTarget(g, dim, cssX, cssY) {
+    const [dataX, dataY] = this._dataFromCanvas(cssX, cssY, g.xAxis, g.yAxis);
+    return dim === "x" ? dataX : dataY;
+  }
+
+  _bandEligible(g) {
+    return g && !g._legendHidden && !this._ownHoverTrace(g)
+      && g._cpu && g._cpu.x && g._cpu.y;
+  }
+
+  _bandHits(cssX, cssY, dim) {
+    const candidates = [];
+    for (const g of this.gpuTraces) {
+      if (g.tier === "density" || g._legendHidden) continue;
+      // Marks with their own hover geometry never join a band (§7.3); bars
+      // do, by their footprint along the position axis.
+      if (this._ownHoverTrace(g)) continue;
+      if (!g._cpu || !g._cpu.x || !g._cpu.y) continue;
+      const target = this._bandTarget(g, dim, cssX, cssY);
+      if (!Number.isFinite(target)) continue;
+      const c = this._bandCandidate(g, dim, target);
+      if (c) candidates.push(c);
+    }
+    if (!candidates.length) return null;
+    const cursor = dim === "x" ? cssX : cssY;
+    // The anchor is the candidate whose footprint is nearest the pointer;
+    // ties go to the nearer centre.
+    const gap = (c) => (cursor < c.lo ? c.lo - cursor : cursor > c.hi ? cursor - c.hi : 0);
+    let anchor = candidates[0];
+    for (const c of candidates) {
+      const d = gap(c) - gap(anchor);
+      if (d < 0 || (d === 0 && Math.abs(c.px - cursor) < Math.abs(anchor.px - cursor))) anchor = c;
+    }
+    // Half a CSS pixel of slack: f32 decode noise, not a different value.
+    let lo = anchor.lo - 0.5;
+    let hi = anchor.hi + 0.5;
+    // Whenever ANY candidate is a bar, not only when the anchor is one: a line
+    // or area point anchoring a category that also holds grouped bars skipped
+    // the expansion entirely, so the band listed the line and dropped every
+    // bar beside it. The passes below already ignore non-bar candidates.
+    if (candidates.some((c) => c.bar)) {
+      // Grouped slots of one category touch: chain bars whose footprints
+      // touch the band. A bar series snaps to the *chain*, not the pointer —
+      // from the gap past a category, the pointer is nearer the previous
+      // category's slot of the next series than to this category's — so
+      // re-snap each bar series to the chain centre and widen until stable.
+      for (let pass = 0; pass <= candidates.length; pass++) {
+        const mid = (lo + hi) / 2;
+        let changed = false;
+        for (let k = 0; k < candidates.length; k++) {
+          const c = candidates[k];
+          if (!c.bar) continue;
+          const target = this._bandTarget(
+            c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
+          );
+          if (!Number.isFinite(target)) continue;
+          const next = this._bandCandidate(c.g, dim, target);
+          if (next && next.index !== c.index) {
+            candidates[k] = next;
+            changed = true;
+          }
+        }
+        let grew = false;
+        for (const c of candidates) {
+          if (!c.bar || c.hi < lo || c.lo > hi) continue;
+          if (c.lo - 0.5 < lo) { lo = c.lo - 0.5; grew = true; }
+          if (c.hi + 0.5 > hi) { hi = c.hi + 0.5; grew = true; }
+        }
+        if (!changed && !grew) break;
+      }
+    }
+    // M4 samples differ per series. Resolve each decimated member at the
+    // band's coordinate on the kernel's canonical grid, not by sampled-x
+    // equality. Without a kernel only the retained samples are available.
+    const mid = (lo + hi) / 2;
+    for (let k = 0; k < candidates.length; k++) {
+      const c = candidates[k];
+      if (c.g.tier !== "decimated") continue;
+      const target = this._bandTarget(
+        c.g, dim, dim === "x" ? mid : cssX, dim === "y" ? mid : cssY,
+      );
+      const next = Number.isFinite(target) ? this._bandCandidate(c.g, dim, target) : null;
+      candidates[k] = next;
+      if (next) {
+        next.pickAlong = dim;
+        next.pickValue = target;
+        candidates[k] = next;
+      } else if (this.comm) {
+        // Kept, it could pass the filter below and go out as a plain index
+        // pick, which the kernel reads as a canonical row: an M4 vertex index
+        // is not one. Drop it instead.
+        candidates[k] = null;
+      }
+    }
+    const hits = candidates.filter((c) => c && ((c.pickAlong && this.comm) || (c.bar ? c.hi >= lo && c.lo <= hi : c.px >= lo && c.px <= hi)));
+    let center = null;
+    if (hi - lo > 1.5) {
+      // A footprint band: the cursor and title sit on its centre (the
+      // category), not on the anchor slot.
+      const mid = (lo + hi) / 2;
+      const [cx, cy] = this._dataFromCanvas(
+        dim === "x" ? mid : cssX, dim === "y" ? mid : cssY, anchor.g.xAxis, anchor.g.yAxis,
+      );
+      center = { x: dim === "x" ? cx : anchor.x, y: dim === "y" ? cy : anchor.y };
+    }
+    return { hits, anchor, dim, center };
+  }
+
+  // Returns whether a band now owns the hover; false lets `_hover` fall
+  // through to the nearest path.
+  _hoverBand(e, cssX, cssY, dim): boolean {
+    const p = this.plot;
+    const inside = cssX >= 0 && cssX <= p.w && cssY >= 0 && cssY <= p.h;
+    const band = inside ? this._bandHits(cssX, cssY, dim) : null;
+    if (!band || !band.hits.length) {
+      // Drop a band that was up; the caller then tries the nearest path. A
+      // nearest hover is left alone, so its pick seq stays current while the
+      // pointer moves over the same non-band mark.
+      if (this._hoverTargets && this._hoverTargets.length) {
+        this._hoverId = -1;
+        this._hoverTarget = null;
+        this._lastHoverXY = null;
+        this._pickSeq = (this._pickSeq || 0) + 1;
+        this._hideTooltip();
+        this._drawKeepPick();
+      }
+      return false;
+    }
+    this._lastHoverXY = { clientX: e.clientX, clientY: e.clientY };
+    const key = band.hits.map((h) => `${h.trace}:${h.index}`).join("|");
+    if (key === this._bandKey) {
+      // Same band: the content and the cursor stay; only the tooltip follows
+      // the pointer (Recharts' cursor model, §7.3).
+      if (this.spec.show_tooltip !== false) {
+        const rect = this.root.getBoundingClientRect();
+        this._placeTooltip(e.clientX - rect.left, e.clientY - rect.top);
+      }
+      return true;
+    }
+    this._bandKey = key;
+    this._hoverTargets = band.hits;
+    this._hoverTarget = band.hits[0];
+    this._hoverId = band.hits[0].trace * 1e9 + band.hits[0].index;
+    this._bandRows = band.hits.map((h) => this._localRow(h));
+    this._lastRow = this._bandRows[0];
+    this._tooltipAnchor = null;
+    const ag = band.anchor.g;
+    const at = band.center || band.anchor;
+    this._bandTitleValue = band.center ? (dim === "x" ? at.x : at.y) : undefined;
+    // `show=False` keeps the hover contract (events, picks, active dots) and
+    // drops only the tooltip chrome, as the nearest mode does.
+    if (this.spec.show_tooltip === false) {
+      this._bandCursor = null;
+      this._hideTooltipCursor();
+    } else {
+      // Carry the band's footprint along the band axis in DATA space, so the
+      // cursor can be drawn on the part of a clipped bar that is actually
+      // visible. Plot pixels would be stale the moment the view moved, since
+      // the cursor is repositioned on every draw but the band is not rebuilt
+      // by a pan or zoom. Each slot keeps its OWN axes: a band can hold series
+      // bound to different ones, and unlike pixels, data values from two axes
+      // do not share a number line -- unioning them produced a range neither
+      // bar occupies. They are projected separately and unioned as pixels.
+      // A point band's footprint is its own coordinate, which changes nothing.
+      const spans = band.hits
+        .filter((h) => Number.isFinite(h.dLo) && Number.isFinite(h.dHi))
+        .map((h) => ({ lo: h.dLo, hi: h.dHi, xAxis: h.g.xAxis, yAxis: h.g.yAxis, g: h.g, index: h.index }));
+      this._bandCursor = {
+        dim,
+        xAxis: ag.xAxis,
+        yAxis: ag.yAxis,
+        x: at.x,
+        y: at.y,
+        spans,
+      };
+      this._renderBandTooltip(e.clientX, e.clientY);
+      this._positionTooltipCursor();
+    }
+    this._dispatchBandHover(e.clientX, e.clientY, false);
+    this._requestBandPicks();
+    this._drawKeepPick();
+    return true;
   }
 
   _nearestPolarCpuIndex(g, cssX, cssY) {
@@ -8789,12 +10136,18 @@ export class ChartView {
     const xMeta = cpu.xMeta || g.xMeta;
     const yMeta = cpu.yMeta || g.yMeta;
     const progress = g._transitionPositionProgress;
-    const limit = this._cpuScanLimit(g, cpu.x.length, cpu.y.length);
     const geom = this._polarGeometry();
     let best = -1;
     let bestDist = Infinity;
-    for (let i = 0; i < limit; i++) {
-      if (this._cpuRowHidden(g, i)) continue;
+    // Same visibility rule as `_nearestCpuIndexAlong`: a category-filtered
+    // trace draws the subset `_visMap` names, so walk its source indices
+    // rather than a `g.n` prefix of the unfiltered columns (§10).
+    const visible = g._visMap;
+    const columns = Math.min(cpu.x.length, cpu.y.length);
+    const limit = visible ? visible.length : Math.min(columns, g.n || columns);
+    for (let k = 0; k < limit; k++) {
+      const i = visible ? visible[k] : k;
+      if (i < 0 || i >= columns) continue;
       const xEncoded = g._transitionPrevXValues && Number.isFinite(progress)
         ? g._transitionPrevXValues[i] + (cpu.x[i] - g._transitionPrevXValues[i]) * progress
         : cpu.x[i];
@@ -8834,17 +10187,22 @@ export class ChartView {
         : 0;
       const dist = Math.hypot(cssX - (ax + t * vx), cssY - (ay + t * vy));
       if (dist <= maxPx && (!best || dist < best.dist)) {
-        best = { trace: g.trace.id, index: i, g, dist, synthetic: true };
+        // A link's flattened segments all answer for their row; a category
+        // filter maps drawn segments back to shipped rows (_segmentRows).
+        const index = g._segmentRows ? g._segmentRows[i]
+          : g._linkSteps ? Math.floor(i / g._linkSteps) : i;
+        best = { trace: g.trace.id, index, g, dist, synthetic: true };
       }
     }
     return best;
   }
 
-  _hoverAt(cssX, cssY) {
+  _hoverAt(cssX, cssY, ownGeometryOnly = false) {
     const maxPx = 12;
     let best = null;
     const polarGeom = this._polarGeometry();
     for (const g of this.gpuTraces) {
+      if (ownGeometryOnly && !this._ownHoverTrace(g)) continue;
       if (g.tier === "density") continue;
       // A legend-hidden series draws nothing, so it must not answer hover
       // either (interaction spec §10) — before this guard every CPU-hover
@@ -8928,6 +10286,7 @@ export class ChartView {
 
   _barHover(g, dataX, dataY) {
     const cpu = g._cpu;
+    const width = this._displayedBarWidth(g);
     const horizontal = g.orientation === 1;
     const geom = this._polarGeometry();
     // No hidden-row test here: a bar trace cannot carry a categorical color
@@ -8945,13 +10304,13 @@ export class ChartView {
       const lo = Math.min(value0 ?? 0, horizontal ? x : y);
       const hi = Math.max(value0 ?? 0, horizontal ? x : y);
       if (horizontal) {
-        if (dataX >= lo && dataX <= hi && Math.abs(dataY - y) <= g.width / 2) {
+        if (dataX >= lo && dataX <= hi && Math.abs(dataY - y) <= width / 2) {
           return { trace: g.trace.id, index: i, g, synthetic: true };
         }
       } else {
         const near = geom
-          ? this._polarAngularDistance(geom, dataX, x) <= g.width / 2
-          : Math.abs(dataX - x) <= g.width / 2;
+          ? this._polarAngularDistance(geom, dataX, x) <= width / 2
+          : Math.abs(dataX - x) <= width / 2;
         if (near && dataY >= lo && dataY <= hi) {
           return { trace: g.trace.id, index: i, g, synthetic: true };
         }
@@ -9068,6 +10427,7 @@ export class ChartView {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._hideTooltip();
@@ -9077,11 +10437,37 @@ export class ChartView {
     const rect = this.canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
-    const hit = this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    const bandMode = this._tooltipBandMode();
+    // Marks that never join a band (heatmaps, rectangles, ribbons, funnels,
+    // segments) keep their own hover geometry (§7.3): directly over one, its
+    // own readout wins over the band; with no band at the pointer, hover
+    // falls through to the nearest path instead of going dark.
+    let hit = null;
+    if (bandMode) {
+      hit = this._ownHoverHitAt(cssX, cssY);
+      if (hit) {
+        if (this._hoverTargets && this._hoverTargets.length) {
+          // Leaving a band for the mark: drop it before the nearest path.
+          this._hoverId = -1;
+          this._pickSeq = (this._pickSeq || 0) + 1;
+          this._hideTooltip();
+        }
+      } else if (this._hoverBand(e, cssX, cssY, bandMode)) {
+        // The band owns the tooltip, but the pointer may still be over a
+        // linked bar: the link cursor follows the actual hit (§11.3).
+        if (this._hasMarkLinks()) this._syncLinkCursor(this._hoverAt(cssX, cssY));
+        return;
+      }
+    }
+    hit = hit || this._pickAt(cssX, cssY) || this._hoverAt(cssX, cssY);
+    // A failed decimated band re-snap cannot fall through to an index-only
+    // nearest pick either: that index still addresses an M4 vertex.
+    if (bandMode && hit?.g.tier === "decimated" && this._bandEligible(hit.g)) hit = null;
     if (!hit) {
       const hadHover = this._hoverId !== -1;
       this._hoverId = -1;
       this._hoverTarget = null;
+      this._syncLinkCursor(null);
       this._lastHoverXY = null;
       this._pickSeq = (this._pickSeq || 0) + 1;
       this._hideTooltip();
@@ -9104,6 +10490,7 @@ export class ChartView {
     }
     this._hoverId = id;
     this._hoverTarget = hit;
+    this._syncLinkCursor(hit);
     this._showTooltip(hit, e.clientX, e.clientY);
     this._drawKeepPick();
   }
@@ -9152,23 +10539,42 @@ export class ChartView {
 
   refreshTheme() {
     if (this._destroyed) return;
+    if (this._glLost || this.gl?.isContextLost()) {
+      this._themeStale = true;
+      return;
+    }
+    const previousPlot = this.plot;
     this._applyTheme();
+    // A theme can move the font a relative slot size resolves against; the
+    // draw below re-targets ticks from it, so measure those sizes again.
+    this._cssFontPxCache = null;
+    this._applyLayout();
+    if (this.plot.w !== previousPlot.w || this.plot.h !== previousPlot.h) {
+      this._scheduleViewRequest();
+    }
     this._markBestLegendsDirty();
     this.draw();
   }
 
-  // Once a stale-themed root is connected, re-read tokens and re-resolve mark
-  // colors in place. Returns true when a heal happened (callers outside a
-  // frame should redraw).
+  // Once a stale-themed root is connected, refresh paints and the layout that
+  // depends on them. Returns true when callers outside a frame should redraw.
   _healStaleTheme() {
-    if (!this._themeStale || !this.root.isConnected) return false;
+    if (
+      !this._themeStale || !this.root.isConnected ||
+      this._glLost || this.gl?.isContextLost()
+    ) return false;
     this._applyTheme();
+    this._applyLayout();
+    this._scheduleViewRequest();
     return true;
   }
 
   destroy() {
     if (this._destroyed) return;
+    // Destroyed first: leaving print mid-teardown removes its snapshot but
+    // must not lay out or redraw the chart being torn down.
     this._destroyed = true;
+    this._unregisterPrint?.();
     if (this._dataAnim) {
       this._emitAnimationLifecycle?.("end", this._dataAnim.phase, { cancelled: true });
     }
@@ -9306,6 +10712,10 @@ export class ChartView {
   }
 
   _destroyGlResources() {
+    // Cursor spans retain live trace references; abandon them before teardown
+    // releases CPU columns, including error-recovery rebuilds.
+    this._clearBandHover?.();
+    if (this.tooltip) this.tooltip.style.display = "none";
     const gl = this.gl;
     if (!gl) return;
     const texSeen = new Set();
@@ -9325,6 +10735,7 @@ export class ChartView {
     this.quad = null;
     if (this.quadVao && !this._glHost) gl.deleteVertexArray(this.quadVao);
     this.quadVao = null;
+    this._releaseBandDotResources();
     for (const p of this._progCache ? this._progCache.values() : []) {
       if (p) gl.deleteProgram(p);
     }

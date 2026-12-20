@@ -29,7 +29,7 @@ from typing import Any, NamedTuple, Optional, cast
 
 import numpy as np
 
-from . import _fontmetrics, _native, _paint, _png, _textblock
+from . import _fontmetrics, _native, _paint, _png, _textblock, _validate
 from ._arrowgeom import arrow_shapes as _arrow_shapes
 from .config import DEFAULT_PALETTE, polar_bar_segments
 
@@ -1466,6 +1466,10 @@ _LEGEND_SLOT_ALIASES: dict[str, str] = {
     "box-shadow": "boxShadow",
     "border-radius": "borderRadius",
     "row-gap": "rowGap",
+    # The browser applies every spelling; `_legend_font_size` reads `fontSize`,
+    # so the others sized and drew static legends at the 11 px default.
+    "font-size": "fontSize",
+    "font_size": "fontSize",
 }
 
 
@@ -2154,12 +2158,24 @@ def _colorbar_right_axis_room(
 
     The vertical colorbar shifts right by this amount so its bar/ticks/label
     clear the axis tick labels (plot-right+8) and rotated axis title
-    (plot-right+40); the JS client applies the identical rule."""
-    axes = [y_axis, *(axis for _axis_id, axis, _axis_scale in extra_y_axes)]
+    (plot-right+40); the JS client applies the identical rule (it reuses the
+    one `_rightAxisRoom` it computed in `_layout`, so it cannot drift).
+
+    This must ask the same question `layout()` asks — hence
+    `_axis_gutter_visible` rather than a second spelling of it. A gutter that
+    layout collapses but the colorbar still steps over leaves the bar floating
+    54 px out from a plot that reaches the edge."""
+    # Only the primary y axis carries a minor tick tier; the named ones draw
+    # their major marks and stop, so they must not reserve for a minor one.
+    axes = [(y_axis, True), *((axis, False) for _axis_id, axis, _axis_scale in extra_y_axes)]
     if any(
-        (axis.get("side", "left") == "right" or "right" in _axis_tick_label_sides(axis, is_x=False))
-        and _axis_tick_label_strategy(axis) != "none"
-        for axis in axes
+        (
+            axis.get("side", "left") == "right"
+            or "right" in _axis_tick_label_sides(axis, is_x=False)
+            or _axis_outward_tick_room(axis, "right", minor_tier=minor_tier) > 0.0
+        )
+        and _axis_gutter_visible(axis, "right", minor_tier=minor_tier)
+        for axis, minor_tier in axes
     ):
         return 42.0 if compact else 54.0
     return 0.0
@@ -2197,8 +2213,12 @@ def _text_block_content(text: object, x: float, line_step: float) -> str:
     return "".join(lines)
 
 
-def _has_outside_y_title(axis: dict[str, Any]) -> bool:
-    """Whether a y-axis title needs space outside the plot rectangle."""
+def _has_outside_axis_title(axis: dict[str, Any]) -> bool:
+    """Whether an axis title needs space outside the plot rectangle.
+
+    The same question on either orientation: an ``inside_*`` ``label_position``
+    draws the title over the plot and claims no gutter.
+    """
     if not axis.get("label"):
         return False
     raw_position = axis.get("label_position")
@@ -2227,9 +2247,159 @@ def _axis_text_paint_visible(
     return _paint_rgba8(_css(paint, _TEXT))[3] != 0
 
 
+def _axis_title_visible(axis: dict[str, Any]) -> bool:
+    """Whether this axis draws a title into its gutter.
+
+    ``tick_label_strategy="none"`` suppresses the title along with the labels
+    (`_axis_label_geometry` below, and the two title branches in
+    `_drawAxisChrome`, js/src/50_chartview.ts); ``"off"`` is the narrower
+    switch and keeps it. The title is painted from ``label_color`` alone in
+    every renderer, with no ``tick_color`` fallback. An ``inside_*`` title is
+    drawn over the plot and needs no gutter.
+
+    Mirrors ``_axisTitleVisible`` in js/src/50_chartview.ts.
+    """
+    return (
+        _has_outside_axis_title(axis)
+        and _axis_tick_label_strategy(axis) != "none"
+        and _axis_text_paint_visible(axis, "label_color")
+    )
+
+
+def _axis_tick_labels_visible(axis: dict[str, Any]) -> bool:
+    """Whether this axis draws any tick label.
+
+    ``"none"`` and ``"off"`` are the two strategies that draw none, and a
+    transparent paint shows none. Mirrors ``_axisTickLabelsVisible`` in
+    js/src/50_chartview.ts.
+    """
+    return _axis_tick_label_strategy(axis) not in {
+        "none",
+        "off",
+    } and _axis_text_paint_visible(axis, "tick_label_color", "tick_color")
+
+
+def _axis_outward_tick_room(
+    axis: dict[str, Any],
+    side: Optional[str] = None,
+    *,
+    minor_tier: bool,
+) -> float:
+    """How far this axis's tick marks reach outside the plot, in px.
+
+    Tick marks are chrome of their own: they are drawn from ``tick_length``
+    and answer to no *text* paint, so an axis with its labels switched off can
+    still need the gutter for them. They do answer to ``tick_color``, and to
+    ``tick_label_strategy="none"``, which silences the whole axis chrome and
+    takes both tick loops with it -- geometry alone does not mean ink. Core's
+    default ``tick_length`` is 0, so an unstyled axis reaches nothing, and the
+    ``ticks=False``/``show=False`` shorthand's ``tick_length=0, tick_width=0``
+    sentinel reaches nothing either. An authored ``tick_width`` of 0 draws
+    nothing in any renderer, so it reaches nothing too.
+
+    The two tiers are drawn by two different loops and are measured
+    separately, because almost nothing about them is shared:
+
+    ==============  =====================  ============================
+    ..              major                  minor
+    ==============  =====================  ============================
+    drawn for       the computed ticks     ``minor_tick_values`` only
+    drawn on        every ``tick_sides``   ``side`` alone
+    painted from    ``style.tick_color``   ``minor_style.tick_color``
+    ==============  =====================  ============================
+
+    So a minor tier styled with no values draws nothing, one on an axis whose
+    ``tick_sides`` exclude its own ``side`` is still drawn there, and either
+    tier's paint says nothing about the other's. Taking the larger of two
+    lengths under the major tier's paint and sides -- as this did when the
+    minor tier was first counted -- reserves phantom gutters and clips real
+    marks in the same function.
+
+    A *named* axis has no minor tier at all. Both renderers draw minor marks
+    for the primary x and y axes only (``xmt``/``ymt`` here, ``xmt``/``ymt``
+    from ``minorTicks(xAxis, "x")`` in the client); the extra-axis loops draw
+    the major tier and stop. So ``minor_tier`` says whether this axis is one
+    of the two that has one, and the caller supplies it because the caller
+    holds the ``_axes_by_id`` key that settles it. The client's mirror reads
+    ``axis.id`` instead, which it may do because ``_normalizeAxes`` stamps
+    every axis's id from its map key; nothing normalizes a spec on this side,
+    so an older payload's axis dict can reach here with no ``id`` -- the same
+    trap the ``side`` argument above exists to avoid.
+
+    The requested ``side`` names its own dimension -- a left/right query is
+    about a y axis whichever way the spec is shaped -- so it, and not the
+    axis's ``id``, is what picks the allowed sides. Everywhere else here the
+    dimension comes from the caller too (``is_x=`` at every
+    ``_axis_tick_label_sides`` call site), and an older payload's axis dict
+    need not carry an ``id`` at all.
+
+    Mirrors ``_axisOutwardTickRoom`` in js/src/50_chartview.ts.
+    """
+    if _axis_tick_label_strategy(axis) == "none":
+        return 0.0
+    if side is not None:
+        is_x = side in ("bottom", "top")
+    else:
+        is_x = str(axis.get("id", "x")).startswith("x")
+
+    room = 0.0
+    if _axis_text_paint_visible(axis, "tick_color") and (
+        side is None or side in _axis_tick_sides(axis, is_x=is_x)
+    ):
+        room = _tick_tier_outward_room(axis.get("style") or {})
+
+    # `minor_axis_ticks` returns nothing without `minor_tick_values`, so a
+    # styled-but-valueless minor tier draws no marks and needs no gutter --
+    # and only the primary x/y axes have a minor tier at all, which is what
+    # `minor_tier` carries (see the docstring).
+    if minor_tier and axis.get("minor_tick_values"):
+        minor = {**axis, "style": axis.get("minor_style") or {}}
+        minor_side = axis.get("side", "bottom" if is_x else "left")
+        if _axis_text_paint_visible(minor, "tick_color") and (side is None or side == minor_side):
+            room = max(room, _tick_tier_outward_room(minor["style"]))
+    return room
+
+
+def _tick_tier_outward_room(style: dict[str, Any]) -> float:
+    """One tick tier's outward reach, from its own style map."""
+    length = max(0.0, float(style.get("tick_length", 0) or 0.0))
+    # Zero width draws nothing in any renderer, and the ``ticks=False``
+    # shorthand's sentinel is ``tick_length=0, tick_width=0``, so either half
+    # of it reaches nothing on its own.
+    if length <= 0.0 or float(style.get("tick_width", 1) or 0.0) <= 0.0:
+        return 0.0
+    direction = str(style.get("tick_direction", "out"))
+    if direction == "in":
+        return 0.0
+    return length / 2.0 if direction == "inout" else length
+
+
+def _axis_gutter_visible(
+    axis: dict[str, Any],
+    side: Optional[str] = None,
+    *,
+    minor_tier: bool,
+) -> bool:
+    """Whether this axis claims a gutter at all.
+
+    Tick labels and the title are separate paints, so either one showing keeps
+    the band: an opaque title over transparent ticks would otherwise be drawn
+    into a gutter that no longer exists. So do outward tick MARKS, which have
+    no text paint at all — an axis that draws only those still needs somewhere
+    to draw them, and the colorbar beside it still has to clear them.
+    Mirrors ``_axisGutterVisible`` in js/src/50_chartview.ts.
+    """
+    return (
+        _axis_tick_labels_visible(axis)
+        or _axis_title_visible(axis)
+        or _axis_outward_tick_room(axis, side, minor_tier=minor_tier) > 0.0
+    )
+
+
 def _y_title_baseline(
     axis: dict[str, Any],
     plot: dict[str, float],
+    slot_font_px: Optional[float] = None,
 ) -> Optional[float]:
     """Baseline x of a quarter-turned y-axis title, or None when it has none.
 
@@ -2238,7 +2408,7 @@ def _y_title_baseline(
     browser positions a centered line box; the returned coordinate includes
     that box-to-baseline correction.
     """
-    if not _has_outside_y_title(axis):
+    if not _has_outside_axis_title(axis):
         return None  # absent or drawn over the plot; it needs no gutter
     style = axis.get("style") or {}
     font_size = float(style.get("label_size", 12))
@@ -2253,7 +2423,7 @@ def _y_title_baseline(
         shift = (ascent - descent) / 2 if abs(abs(angle) - 90.0) < 0.5 else 0.0
         return plot["x"] + plot["w"] + 40.0 - shift + float(axis.get("label_offset", 0.0))
     tick_offset, tick_room = (
-        _y_tick_label_room(axis, plot["h"])
+        _y_tick_label_room(axis, plot["h"], slot_font_px)
         if "left" in _axis_tick_label_sides(axis, is_x=False)
         else (0.0, 0.0)
     )
@@ -2264,7 +2434,9 @@ def _y_title_baseline(
     return plot["x"] - tick_offset - tick_room - gap - title_depth
 
 
-def _y_tick_label_room(axis: dict[str, Any], plot_h: float) -> tuple[float, float]:
+def _y_tick_label_room(
+    axis: dict[str, Any], plot_h: float, slot_font_px: Optional[float] = None
+) -> tuple[float, float]:
     """(offset from the spine, widest tick-label extent) for a y axis, in px.
 
     Measured from the advance widths of the strings that will actually be drawn,
@@ -2279,7 +2451,7 @@ def _y_tick_label_room(axis: dict[str, Any], plot_h: float) -> tuple[float, floa
     font_size = _axis_tick_font_size(axis)
     raw_angle = axis.get("tick_label_angle")
     angle = float(raw_angle or 0.0)
-    _values, labels, step = axis_ticks(axis, plot_h, False)
+    _values, labels, step = axis_ticks(axis, plot_h, False, slot_font_px=slot_font_px)
     room = 0.0
     for value in labels:
         block = _textblock.measure(_tick_text(axis, value, step), font_size)
@@ -2313,14 +2485,21 @@ def _y_axis_left_room(spec: dict[str, Any], plot_h: float) -> float:
             continue
         left_labels = "left" in _axis_tick_label_sides(axis, is_x=False)
         left_title = axis.get("side", "left") != "right"
-        if not left_labels and not left_title:
+        # Marks drawn into the left gutter need it as much as text does, and
+        # this room is MEASURED rather than a flat band, so eligibility alone
+        # does not reserve it. Mirrors `_yAxisLeftRoom` in
+        # js/src/50_chartview.ts.
+        left_tick_room = _axis_outward_tick_room(axis, "left", minor_tier=axis_id == "y")
+        if not left_labels and not left_title and left_tick_room <= 0.0:
             continue
-        tick_offset, tick_room = _y_tick_label_room(axis, plot_h) if left_labels else (0.0, 0.0)
-        title_visible = (
-            left_title
-            and _has_outside_y_title(axis)
-            and _axis_text_paint_visible(axis, "label_color")
+        if left_tick_room > 0.0:
+            room = max(room, _AXIS_TEXT_EDGE_PAD + left_tick_room)
+        tick_offset, tick_room = (
+            _y_tick_label_room(axis, plot_h, _tick_label_slot_px(spec))
+            if left_labels
+            else (0.0, 0.0)
         )
+        title_visible = left_title and _axis_title_visible(axis)
         if not title_visible:
             if tick_offset == 0.0 and tick_room == 0.0:
                 continue
@@ -2350,11 +2529,7 @@ def _x_axis_title_room(axis: dict[str, Any]) -> float:
     outer glyph edge here so tight/constrained layout does not stop at the
     historical 36/42 px band while the title itself extends past the canvas.
     """
-    if not axis.get("label") or not _axis_text_paint_visible(axis, "label_color"):
-        return 0.0
-    raw_position = axis.get("label_position")
-    position = raw_position if isinstance(raw_position, str) else "center"
-    if position.replace("-", "_").startswith("inside_"):
+    if not _axis_title_visible(axis):
         return 0.0
     style = axis.get("style") or {}
     font_size = float(style.get("label_size", 12))
@@ -2375,7 +2550,9 @@ def _x_axis_title_room(axis: dict[str, Any]) -> float:
     )
 
 
-def _x_tick_label_room(axis: dict[str, Any], plot_w: float) -> float:
+def _x_tick_label_room(
+    axis: dict[str, Any], plot_w: float, *, side: str, minor_tier: bool
+) -> float:
     """Outward room needed by the x axis's final tick-label set and title.
 
     The old 32/42 px bands only fit horizontal labels. Measure the strings and
@@ -2387,8 +2564,21 @@ def _x_tick_label_room(axis: dict[str, Any], plot_w: float) -> float:
     strategy = _axis_tick_label_strategy(axis)
     if strategy == "none":
         return 0.0
-    title_room = _x_axis_title_room(axis)
-    if strategy == "off" or not _axis_text_paint_visible(axis, "tick_label_color", "tick_color"):
+    # Marks drawn into this band need it as much as the text does, and the
+    # flat 32/42 px bands are smaller than a long authored ``tick_length``.
+    # Mirrors the ``tickRoomOnSide`` term in `_xAxisRoom`.
+    # Minor marks stay on the authored side even when measuring opposite-side text.
+    tick_room = _axis_outward_tick_room(axis, side, minor_tier=minor_tier)
+    labels_on_side = side in _axis_tick_label_sides(axis, is_x=True)
+    title_side = axis.get("side", "bottom")
+    axis = {**axis, "side": side}
+    if side != title_side:
+        axis.pop("label", None)
+    title_room = max(
+        _x_axis_title_room(axis),
+        _AXIS_TEXT_EDGE_PAD + tick_room if tick_room > 0.0 else 0.0,
+    )
+    if not labels_on_side or not _axis_tick_labels_visible(axis):
         return title_room
     if (
         strategy == "auto"
@@ -2424,7 +2614,6 @@ def _x_tick_label_room(axis: dict[str, Any], plot_w: float) -> float:
     for item in items:
         block = _textblock.measure(item["text"], font_size)
         extent = max(extent, _textblock.rotated_extent(block, float(item["angle"]))[1])
-    side = axis.get("side", "bottom")
     label_offset = (
         _axis_tick_label_offset(axis, 7.0, 0.2)
         if side == "top"
@@ -2521,14 +2710,22 @@ def _x_axis_rooms(
         if not axis_id.startswith("x") or _axis_tick_label_strategy(axis) == "none":
             continue
         title_side = axis.get("side", "bottom")
-        room_sides = set(_axis_tick_label_sides(axis, is_x=True))
-        if _axis_tick_label_strategy(axis) == "off" or axis.get("label"):
+        room_sides = (
+            set(_axis_tick_label_sides(axis, is_x=True))
+            if _axis_tick_labels_visible(axis)
+            else set()
+        )
+        # `tick_sides` can put marks on a side the labels and the axis itself
+        # do not use, and that side still needs its band.
+        room_sides.update(
+            side
+            for side in ("bottom", "top")
+            if _axis_outward_tick_room(axis, side, minor_tier=axis_id == "x") > 0.0
+        )
+        if _axis_title_visible(axis):
             room_sides.add(title_side)
         for side in room_sides:
-            side_axis = {**axis, "side": side}
-            if side != title_side:
-                side_axis.pop("label", None)
-            measured = _x_tick_label_room(side_axis, plot_w)
+            measured = _x_tick_label_room(axis, plot_w, side=side, minor_tier=axis_id == "x")
             if side == "top":
                 top = max(top, 26.0 if compact else 32.0, measured)
             else:
@@ -2637,12 +2834,12 @@ def layout(spec: dict[str, Any]) -> tuple[int, int, bool, dict[str, float]]:
     # Resolved before the title band, because the band's height now depends on
     # how many lines the title wraps into at this width.
     title_wrap_width = _title_wrap_width(width, left, right)
+    left_authored = left
     title_room = _title_room(spec, compact, title_wrap_width)
     top_axis_room, bottom_axis_room, measured_bottom_room = _x_axis_rooms(
         axes, provisional_w, compact
     )
     top += title_room
-    top += top_axis_room
     if measured_bottom_room:
         bottom = max(bottom, measured_bottom_room)
     colorbar = spec.get("colorbar") or {}
@@ -2655,13 +2852,35 @@ def layout(spec: dict[str, Any]) -> tuple[int, int, bool, dict[str, float]]:
         bottom += (18 if colorbar.get("pad") == 0 else 38) + (16 if colorbar.get("label") else 0)
     elif colorbar:
         right += (62 if colorbar.get("pad") == 0 else 86) + (18 if colorbar.get("label") else 0)
+    # An outside-top legend is a band between the title and the plot. It is
+    # sized at the title's wrap width for the same reason the title is: the
+    # final plot width depends on the plot height, which depends on this band.
+    # Its height is budgeted against what the title, the axes, and the 40 px
+    # plot floor leave, so on a short card it shrinks rather than pushing the
+    # plot off the canvas.
+    band_budget = _outside_legend_budget(height, top + top_axis_room, bottom)
+    legend_band = _outside_top_legend_band(
+        spec,
+        title_wrap_width,
+        _OUTSIDE_LEGEND_MAX_FRACTION * float(height),
+        band_budget,
+    )
+    band_room = legend_band["room"] if legend_band else 0.0
+    top += band_room
+    top += top_axis_room
     if any(
         axis_id.startswith("y")
         and (
             axis.get("side", "right") == "right"
             or "right" in _axis_tick_label_sides(axis, is_x=False)
+            or _axis_outward_tick_room(axis, "right", minor_tier=axis_id == "y") > 0.0
         )
-        and _axis_tick_label_strategy(axis) != "none"
+        # An axis whose text is switched off draws none of what this gutter
+        # exists to hold, so it claims none of it — the same question the left
+        # gutter already asks (`_axis_text_paint_visible`). Only the *presence*
+        # of the reservation answers to the paint; its flat 42/54 width, and
+        # the plot-relative right title that depends on it, are unchanged.
+        and _axis_gutter_visible(axis, "right", minor_tier=axis_id == "y")
         for axis_id, axis in axes.items()
     ):
         # Match ChartView._layout(): one shared right-side gutter contains the
@@ -2702,6 +2921,23 @@ def layout(spec: dict[str, Any]) -> tuple[int, int, bool, dict[str, float]]:
         bottom = max(bottom, final_measured_bottom)
         measured_bottom_room = final_measured_bottom
     bottom_axis_room = max(bottom_axis_room, measured_bottom)
+    if legend_band:
+        # The band was budgeted against the provisional axis rooms; the measured
+        # pass can grow them (a narrower plot rotates or staggers its x labels).
+        # Shrink the band by what the 40 px plot floor now lacks, so the plot
+        # and its bottom axis stay on the canvas. Mirrored in ChartView._layout.
+        excess = top + bottom + _PLOT_MIN_PX - height
+        if excess > 1e-9:
+            shrunk = _outside_top_legend_band(
+                spec,
+                title_wrap_width,
+                legend_band["cap"],
+                max(0.0, float(legend_band["box_h"]) - excess),
+            )
+            if shrunk:
+                top -= band_room - shrunk["room"]
+                band_room = shrunk["room"]
+                legend_band = shrunk
     plot = {
         "x": left,
         "y": top,
@@ -2713,9 +2949,21 @@ def layout(spec: dict[str, Any]) -> tuple[int, int, bool, dict[str, float]]:
         # The width the title band was measured at. Emitters must wrap at the
         # same width or they draw more lines than `title_room` reserved.
         "title_wrap_width": title_wrap_width,
-        "top_axis_room": top_axis_room,
+        # The legend band counts toward the room the title is lifted over, the
+        # same way `_recut_polar_plot` folds in its angular-label room: the
+        # emitters anchor the title at `plot.y - top_axis_room`, which then
+        # lands above the band instead of on it.
+        "top_axis_room": top_axis_room + band_room,
         "bottom_axis_room": bottom_axis_room,
     }
+    if legend_band:
+        plot["legend_band_x"] = left_authored
+        plot["legend_band_y"] = top - top_axis_room - band_room
+        plot["legend_band_w"] = title_wrap_width
+        plot["legend_band_h"] = legend_band["box_h"]
+        plot["legend_band_ncols"] = legend_band["ncols"]
+        plot["legend_band_cap"] = legend_band["cap"]
+        plot["legend_band_budget"] = legend_band["budget"]
     if spec.get("coords") == "polar":
         _recut_polar_plot(spec, plot, width, height, compact)
     return width, height, compact, plot
@@ -2874,7 +3122,9 @@ def _recut_polar_plot(
     # legend fell back to the plain plot rect and drew on top of the marks —
     # and the disc kept the cartesian gutters it should have given back. Track
     # it and skip only the inset.
-    labels_hidden = theta_axis.get("tick_label_strategy") == "none"
+    # The same question every cartesian gutter asks: `"off"` draws no angular
+    # label any more than `"none"` does, and neither does a transparent paint.
+    labels_hidden = not _axis_tick_labels_visible(theta_axis)
     # The legend gutter is taken off the canvas edge FIRST, before the disc is
     # fitted to what is left, so the disc never occupies the gutter and the
     # legend never occupies the disc. Recorded as four floats rather than a
@@ -2929,7 +3179,7 @@ def _recut_polar_plot(
     # at x = -10, off the canvas. Charts with no radial title (the common case)
     # still get the full reclaim.
     y_axis = spec.get("y_axis") or {}
-    titled = bool(y_axis.get("label")) and _axis_text_paint_visible(y_axis, "label_color")
+    titled = _axis_title_visible(y_axis)
     # `canvas_x0` is a left legend gutter; the label room still applies inside it.
     # With no gutter it is 0 and `side >= room`, so this is the previous value.
     left = max(max(side, plot["x"]) if titled else side, canvas_x0 + room)
@@ -2939,7 +3189,7 @@ def _recut_polar_plot(
     # because that title is drawn in the bottom gutter and reclaiming the band
     # pushed it below the canvas edge.
     x_axis = spec.get("x_axis") or {}
-    x_titled = bool(x_axis.get("label")) and _axis_text_paint_visible(x_axis, "label_color")
+    x_titled = _axis_title_visible(x_axis)
     # A horizontal colorbar is placed relative to the plot's BOTTOM edge, so
     # extending the rect downward walks it off the canvas. Its gutter is real
     # chrome, not a tick-label gutter: keep it whole, like a theta title.
@@ -3016,8 +3266,42 @@ def _tick_window_filter(axis: dict[str, Any], lo: float, hi: float) -> Callable[
     return lambda value: bool(np.mod(value - low, turn) <= span + turn * 1e-9)
 
 
+#: Spacing, in tick-label font sizes, that one category label needs along a
+#: vertical axis: one text line plus a gap. The numeric density (one tick per
+#: 45 px) assumed tick values a few labels apart sufficed, but every category
+#: is a label someone needs, and at 45 px a six-row horizontal bar chart at a
+#: dashboard height labelled every other row. Mirrored by CATEGORY_LABEL_PITCH
+#: in js/src/50_chartview.ts.
+_CATEGORY_LABEL_PITCH = 1.6
+
+
+def _tick_label_slot_px(spec: dict[str, Any]) -> Optional[float]:
+    """The `styles={"tick_label": ...}` font size in px, when one is authored."""
+    slot = slot_styles(spec).get("tick_label") or {}
+    return slot_font_size(slot, 0.0) or None if "font-size" in slot else None
+
+
+def _is_vertical_category_axis(axis: dict[str, Any], is_x: bool) -> bool:
+    """A Cartesian vertical category axis: one-line labels at the painted size.
+
+    Polar category theta keeps one spoke per category, and a polar radial axis
+    (it always carries `hole`) keeps the numeric density: its labels ride a
+    spoke, not a vertical edge.
+    """
+    return (
+        not is_x
+        and axis.get("kind") == "category"
+        and axis.get("theta_unit") is None
+        and axis.get("hole") is None
+    )
+
+
 def axis_ticks(
-    axis: dict[str, Any], length_px: float, is_x: bool
+    axis: dict[str, Any],
+    length_px: float,
+    is_x: bool,
+    *,
+    slot_font_px: Optional[float] = None,
 ) -> tuple[list[float], list[float], float]:
     """(ticks, labeled ticks, step) for an axis at a given pixel length — shared
     tick density so SVG and PNG label the same values."""
@@ -3029,7 +3313,10 @@ def axis_ticks(
         step = abs(ticks[1] - ticks[0]) if len(ticks) > 1 else 1.0
         return ticks, ticks, step
     requested = axis.get("tick_count")
-    if isinstance(requested, (int, float)) and not isinstance(requested, bool) and requested > 0:
+    authored = (
+        isinstance(requested, (int, float)) and not isinstance(requested, bool) and requested > 0
+    )
+    if authored:
         target = max(1, min(200, int(requested)))
     else:
         target = max(3, int(length_px / 80)) if is_x else max(3, int(length_px / 45))
@@ -3043,6 +3330,16 @@ def axis_ticks(
         categories = axis.get("categories") or []
         if axis.get("theta_unit") is not None and requested is None:
             target = len(categories)
+        elif not authored and _is_vertical_category_axis(axis, is_x):
+            # Unauthored vertical category axis: label every row that fits a
+            # line of text, not one per numeric-tick spacing. The larger of the
+            # axis's own and the `tick_label` slot's font size, because the
+            # renderers resolve the two in opposite orders.
+            size = max(_axis_tick_font_size(axis), float(slot_font_px or 0.0))
+            pitch = size * _CATEGORY_LABEL_PITCH
+            # Floor of one: a row too short for three labels shows one. At
+            # most 200, so a tall axis strides its labels across every row.
+            target = max(1, min(200, int(length_px / pitch)))
         t = [float(v) for v in _category_ticks(lo, hi, len(axis.get("categories") or []), target)]
         return t, t, 1.0
     if axis.get("theta_unit") is not None:
@@ -3174,6 +3471,7 @@ def _axis_tick_label_layout(
     step: float,
     scale: _Scale,
     is_x: bool,
+    painted_font_px: Optional[float] = None,
 ) -> list[dict[str, Any]]:
     """Port ChartView._layoutTickLabels for deterministic static chrome."""
     strategy = _axis_tick_label_strategy(axis)
@@ -3181,6 +3479,10 @@ def _axis_tick_label_layout(
         return []
 
     font_size = _axis_tick_font_size(axis)
+    if _is_vertical_category_axis(axis, is_x):
+        # Collide at the painted size, the size the one-line target used: a
+        # 24 px `tick_label` slot measured at 11 px let two-line labels overlap.
+        font_size = max(font_size, float(painted_font_px or 0.0))
     min_gap = float(axis.get("tick_label_min_gap", 8 if is_x else 4))
     raw_angle = axis.get("tick_label_angle")
     explicit_angle = float(raw_angle) if raw_angle is not None else None
@@ -3293,6 +3595,7 @@ def _axis_label_geometry(
     plot: dict[str, float],
     *,
     is_x: bool,
+    slot_font_px: Optional[float] = None,
 ) -> dict[str, Any]:
     """Resolve named axis-title placement shared by SVG and native output.
 
@@ -3341,7 +3644,7 @@ def _axis_label_geometry(
             # baseline. `_y_title_baseline` applies that half-line-box
             # correction and the axis's own `label_offset`, and is the same
             # function `layout()` reserves the gutter from.
-            baseline = _y_title_baseline(axis, plot)
+            baseline = _y_title_baseline(axis, plot, slot_font_px)
             x = (
                 baseline
                 if baseline is not None
@@ -3945,8 +4248,10 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
                 f'clip-rule="nonzero"/></clipPath>'
             )
 
+    tick_slot_px = _tick_label_slot_px(spec)
+
     def ticks_for(axis: dict[str, Any], length_px: float) -> tuple[list[float], list[float], float]:
-        return axis_ticks(axis, length_px, axis is xa)
+        return axis_ticks(axis, length_px, axis is xa, slot_font_px=tick_slot_px)
 
     # -- grid + tick labels + baselines ------------------------------------
     xt, xlab, xstep = ticks_for(xa, plot["w"])
@@ -4060,7 +4365,9 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
                 )
             else:
                 label_offset = _axis_tick_label_offset(axis, 8.0)
-            for item in _axis_tick_label_layout(side_axis, values, step, axis_scale, is_x):
+            for item in _axis_tick_label_layout(
+                side_axis, values, step, axis_scale, is_x, font_size
+            ):
                 angle = float(item["angle"])
                 block = _textblock.measure(item["text"], font_size)
                 if is_x:
@@ -4131,7 +4438,7 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
         append_tick_labels(axis, tick_labels, step, axis_scale, is_x=True)
     extra_y_ticks: dict[str, tuple[list[float], list[float], float]] = {}
     for axis_id, axis, axis_scale in extra_y_axes:
-        ticks, tick_labels, step = axis_ticks(axis, plot["h"], False)
+        ticks, tick_labels, step = axis_ticks(axis, plot["h"], False, slot_font_px=tick_slot_px)
         extra_y_ticks[axis_id] = (ticks, tick_labels, step)
         append_tick_labels(axis, tick_labels, step, axis_scale, is_x=False)
 
@@ -4224,6 +4531,9 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
 
         elif kind == "hexbin":
             marks.append(_hexbin_marks(t, blob, cols, trace_sx, trace_sy, style, color))
+
+        elif kind == "links":
+            marks.append(_link_marks(t, blob, cols, trace_sx, trace_sy, style, color))
 
         elif kind in {"errorbar", "stem", "box_whisker", "box_median", "contour", "segments"}:
             marks.append(_segment_marks(t, blob, cols, trace_sx, trace_sy, style, color, polar))
@@ -4319,7 +4629,7 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
             return
         axis_style = axis.get("style") or {}
         slot = slots.get("axis_title") or {}
-        geometry = _axis_label_geometry(axis, plot, is_x=is_x)
+        geometry = _axis_label_geometry(axis, plot, is_x=is_x, slot_font_px=tick_slot_px)
         x, y = float(geometry["x"]), float(geometry["y"])
         angle = float(geometry["angle"])
         transform = f' transform="rotate({_num(angle)} {_num(x)} {_num(y)})"' if angle else ""
@@ -4412,6 +4722,7 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
         _css(dom_style.get("--chart-annotation-text"), "")
         or _css(dom_style.get("--chart-text"), "")
         or "#667085",
+        scales=(x_scales, y_scales),
     )
     marks.extend(annotation_marks)
     labels.extend(annotation_labels)
@@ -4652,6 +4963,27 @@ def render_svg(spec: dict[str, Any], blob: bytes, *, id_prefix: str = "") -> str
     )
 
 
+def annotation_scales(
+    ann: dict[str, Any],
+    sx: Callable[[float], float],
+    sy: Callable[[float], float],
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]",
+) -> tuple[Callable[[float], float], Callable[[float], float]]:
+    """The pixel scales a text annotation projects through.
+
+    A mark-owned label (bar value labels) names its mark's `x_axis`/`y_axis`
+    so it lands on the bar it describes when that bar uses a secondary axis;
+    every other annotation keeps the primary pair. Mirrors the browser's
+    `_dataPxPoint(x, y, ann.x_axis, ann.y_axis)` in js/src/51_annotations.ts.
+    """
+    if scales is None or ann.get("kind") != "text":
+        return sx, sy
+    x_scales, y_scales = scales
+    return x_scales.get(str(ann.get("x_axis", "x")), sx), y_scales.get(
+        str(ann.get("y_axis", "y")), sy
+    )
+
+
 def annotation_label_placement(
     ann: dict[str, Any],
     style: dict[str, Any],
@@ -4805,6 +5137,7 @@ def _annotation_svg(
     height: float,
     polar: "Optional[_PolarProjection]" = None,
     default_text: str = "#667085",
+    scales: "Optional[tuple[dict[str, _Scale], dict[str, _Scale]]]" = None,
 ) -> tuple[list[str], list[str], list[str]]:
     marks: list[str] = []
     unclipped_marks: list[str] = []
@@ -4927,8 +5260,9 @@ def _annotation_svg(
                 )
                 marks.append(f'{shape} fill="{fill}" fill-opacity="{_num(opacity)}"{stroke_attr}/>')
         if ann.get("text"):
+            ax_x, ax_y = annotation_scales(ann, sx, sy, scales)
             tx, ty, label_anchor, vertical_align = annotation_label_placement(
-                ann, style, sx, sy, plot, width, height, polar
+                ann, style, ax_x, ax_y, plot, width, height, polar
             )
             if not (np.isfinite(tx) and np.isfinite(ty)):
                 continue
@@ -5249,6 +5583,94 @@ def _segment_marks(
         for i in range(len(x0))
         if keep[i]
     )
+
+
+def _link_endpoints(
+    t: dict[str, Any], blob: bytes, cols: list
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
+    """Regroup a links payload's flattened segments into rows.
+
+    Returns each row's data-space endpoints, the index of its first shipped
+    segment (where its per-row paint and width channels are read), and the
+    segments per row (link geometry contract)."""
+    x0 = _column(blob, cols[t["x0"]])
+    x1 = _column(blob, cols[t["x1"]])
+    y0 = _column(blob, cols[t["y0"]])
+    y1 = _column(blob, cols[t["y1"]])
+    steps = max(1, int((t.get("link") or {}).get("steps", 1)))
+    first = np.arange(0, len(x0) - steps + 1, steps, dtype=np.int64)
+    last = first + steps - 1
+    return x0[first], y0[first], x1[last], y1[last], first, steps
+
+
+def _link_marks(
+    t: dict[str, Any],
+    blob: bytes,
+    cols: list,
+    sx: _Scale,
+    sy: _Scale,
+    style: dict,
+    color: str,
+) -> str:
+    """One true cubic `<path>` per link (link geometry contract).
+
+    Control points are derived from the *mapped* endpoints: pixel space is an
+    affine image of axis-transformed space, where the contract defines the
+    cubic, so this is the same curve the client draws from its flattening."""
+    from ._linkgeom import link_controls
+
+    x0, y0, x1, y1, first, _steps = _link_endpoints(t, blob, cols)
+    n_rows = len(first)
+    n_segments = len(_column(blob, cols[t["x0"]]))
+
+    def read(index: int) -> np.ndarray:
+        # Per-segment channels repeat each row's value along its chords; one
+        # path per row needs only the row's first segment, so resolve paint
+        # and width at those segments instead of for every chord. Packed
+        # channels (direct RGBA, multi-component styles) hold several values
+        # per segment, so select whole segment strides.
+        column = _column(blob, cols[index])
+        if n_segments and len(column) >= n_segments and len(column) % n_segments == 0:
+            stride = len(column) // n_segments
+            return column.reshape(n_segments, stride)[first].reshape(-1)
+        return column
+
+    intrinsic = _trace_paint_rgba(t, "color", n_rows, color, read)
+    colors = _paint.effective_rgba(intrinsic, t, read, component="stroke", default_opacity=1.0)
+    widths = _paint.style_values(t, "width", n_rows, read, float(style.get("width", 1.5)))
+    paint = t.get("color") or {}
+    plain_css = _css(paint.get("color"), color)
+    constant_paint = paint.get("mode") in {None, "constant"} and _paint_rgba8(plain_css)[3] == 255
+    css_paint = escape(plain_css)
+    link = t.get("link") or {}
+    px0, py0, px1, py1 = sx(x0), sy(y0), sx(x1), sy(y1)
+    c1x, c1y, c2x, c2y = link_controls(
+        px0,
+        py0,
+        px1,
+        py1,
+        curve=str(link.get("curve", "vertical")),
+        bend=float(link.get("bend", 0.5)),
+    )
+    out = []
+    for i in range(len(x0)):
+        values = (px0[i], py0[i], c1x[i], c1y[i], c2x[i], c2y[i], px1[i], py1[i])
+        if not all(math.isfinite(float(v)) for v in values):
+            continue
+        a, b, c, d, e, f, g, h = (_num(float(v)) for v in values)
+        stroke = (
+            css_paint
+            if constant_paint
+            else f"rgb({round(colors[i, 0] * 255)},{round(colors[i, 1] * 255)},"
+            f"{round(colors[i, 2] * 255)})"
+        )
+        out.append(
+            f'<path d="M{a},{b}C{c},{d} {e},{f} {g},{h}" stroke="{stroke}" '
+            f'stroke-opacity="{_num(float(colors[i, 3]))}" '
+            f'stroke-width="{_num(float(widths[i]))}" fill="none" stroke-linecap="round"'
+            f"{_dash_attr(style)}/>"
+        )
+    return "".join(out)
 
 
 #: Markers per emitted string block. One SVG element per point means the mark
@@ -6392,7 +6814,7 @@ def _heatmap_image(
 
 # Trace kinds whose legend entry is a short line sample rather than a marker
 # glyph or filled patch (mirrors _raster._LEGEND_LINE_KINDS).
-_LEGEND_LINE_KINDS = frozenset({"line", "segments", "step", "stairs", "errorbar"})
+_LEGEND_LINE_KINDS = frozenset({"line", "segments", "links", "step", "stairs", "errorbar"})
 
 
 _LEGEND_CHAR_WIDTH = 6.2
@@ -6508,12 +6930,13 @@ def legend_items(traces: list[dict], palette: Sequence[str] = DEFAULT_PALETTE) -
 
 
 def legend_clip_rect(plot: dict) -> tuple[float, float, float, float]:
-    """Rect that bounds a static legend: the plot, union any polar gutter.
+    """Rect that bounds a static legend: the plot, union any reserved legend room.
 
     A polar legend lives in a `legend_box_*` gutter OUTSIDE the plot rect
-    (`_recut_polar_plot`), so clipping a legend to the plot rect alone erases it
-    entirely. Union, not replacement: the same rect still bounds in-plot chrome.
-    Shared so the SVG clipPath and the raster clip command cannot drift.
+    (`_recut_polar_plot`), and an outside-top legend in the `legend_band_*`
+    band above it (`layout`), so clipping a legend to the plot rect alone erases
+    it entirely. Union, not replacement: the same rect still bounds in-plot
+    chrome. Shared so the SVG clipPath and the raster clip command cannot drift.
     """
     x0, y0 = float(plot["x"]), float(plot["y"])
     x1, y1 = x0 + float(plot["w"]), y0 + float(plot["h"])
@@ -6522,7 +6945,119 @@ def legend_clip_rect(plot: dict) -> tuple[float, float, float, float]:
         y0 = min(y0, float(plot["legend_box_y"]))
         x1 = max(x1, float(plot["legend_box_x"]) + float(plot["legend_box_w"]))
         y1 = max(y1, float(plot["legend_box_y"]) + float(plot["legend_box_h"]))
+    if "legend_band_w" in plot:
+        x0 = min(x0, float(plot["legend_band_x"]))
+        y0 = min(y0, float(plot["legend_band_y"]))
+        x1 = max(x1, float(plot["legend_band_x"]) + float(plot["legend_band_w"]))
     return x0, y0, x1 - x0, y1 - y0
+
+
+#: Gap between an outside-top legend band and the top of the plot (or the
+#: top-axis tick labels). Mirrored by OUTSIDE_LEGEND_GAP in
+#: js/src/50_chartview.ts.
+_OUTSIDE_LEGEND_GAP = 8.0
+
+#: The plot rect's height floor, shared with `max(40, ...)` in `layout` and
+#: ChartView._layout; an outside-top band's budget leaves it intact.
+_PLOT_MIN_PX = 40.0
+
+#: Tallest an outside-top legend box may be, as a fraction of the chart height.
+#: Uncapped, a dozen long one-column rows on a small card claimed more than the
+#: whole canvas and pushed the plot off its bottom edge. Rows past the cap are
+#: dropped in static files and scroll in the browser; one row always shows
+#: unless `_outside_legend_budget` (the hard limit) has no room for it.
+#: Mirrored by OUTSIDE_LEGEND_MAX_FRACTION in js/src/50_chartview.ts.
+_OUTSIDE_LEGEND_MAX_FRACTION = 0.3
+
+
+def _legend_band_columns(named: list[dict], options: dict, band_w: float) -> int:
+    """Most columns an outside-top legend can use without ellipsizing a label.
+
+    Entries fill row-major, exactly like the in-plot grid, so a column is as
+    wide as its widest label. The metrics are `_legend_layout`'s, and the
+    advances are the shared DejaVu table, so the browser
+    (`xyLegendBandColumns`) wraps the same entries into the same rows.
+    """
+    if len(named) <= 1:
+        return 1
+    style = options.get("style") or {}
+    font_size = _legend_font_size(style)
+    char_width = font_size * (_LEGEND_CHAR_WIDTH / 11.0)
+    pad = 2.0 * _legend_em(style, "padding", 0.4) * font_size
+    handle = max(0.0, float(options.get("handlelength", 2.0))) * font_size
+    gap = max(0.0, float(options.get("handletextpad", 0.8))) * font_size
+    column_gap = 2.0 * font_size
+    widths = [_legend_text_width(item.get("name", ""), char_width) for item in named]
+    for ncols in range(len(named), 1, -1):
+        total = (
+            sum(handle + gap + max(widths[column::ncols]) for column in range(ncols))
+            + (ncols - 1) * column_gap
+            + pad
+        )
+        if total <= band_w + _LEGEND_FIT_EPS:
+            return ncols
+    return 1
+
+
+def _outside_legend_budget(height: float, top: float, bottom: float) -> float:
+    """Most box height an outside-top band may take, in px.
+
+    What the chart's height leaves after the chrome above (`top`, title and top
+    axis included) and below the plot, the 40 px plot floor, and the band gap.
+    """
+    return max(0.0, float(height) - top - bottom - _PLOT_MIN_PX - _OUTSIDE_LEGEND_GAP)
+
+
+def _outside_top_legend_band(
+    spec: dict[str, Any], band_w: float, cap: float = math.inf, budget: float = math.inf
+) -> Optional[dict[str, float]]:
+    """Room an outside-top legend claims above the plot, or None.
+
+    `cap` is the soft 30 % rule (a box always keeps one full row); `budget`
+    is the hard limit from `_outside_legend_budget`, which even that one row
+    may not cross.
+
+    Only the main, unanchored legend of a Cartesian chart reserves a band: an
+    `anchor` is authored geometry the author owns (and reserves room for), and
+    a polar legend keeps its gutter beside the disc.
+    """
+    options = spec.get("legend") or {}
+    if (
+        not _validate.is_outside_top_legend(options.get("loc"))
+        or not spec.get("show_legend", True)
+        or spec.get("coords") == "polar"
+    ):
+        return None
+    anchor = options.get("anchor")
+    if anchor and len(anchor) in (2, 4):
+        return None
+    named = options.get("items") or legend_items(spec.get("traces") or [])
+    if not named:
+        return None
+    options = legend_options_with_slot(spec, options)
+    ncols = _legend_band_columns(named, options, band_w)
+    probe = {
+        "x": 0.0,
+        "y": 0.0,
+        "w": band_w,
+        "h": band_w,
+        "legend_band_x": 0.0,
+        "legend_band_y": 0.0,
+        "legend_band_w": band_w,
+        "legend_band_h": 0.0,
+        "legend_band_ncols": ncols,
+        "legend_band_cap": cap,
+        "legend_band_budget": budget,
+    }
+    box = _legend_layout(named, probe, options)
+    return {
+        "ncols": ncols,
+        "cap": cap,
+        "budget": budget,
+        "box_h": box["box_h"],
+        # A band cut to nothing reserves no gap either.
+        "room": box["box_h"] + _OUTSIDE_LEGEND_GAP if box["box_h"] > 0 else 0.0,
+    }
 
 
 def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, Any]:
@@ -6536,7 +7071,17 @@ def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, An
     A polar chart hands over a `legend_box_*` gutter beside the disc
     (`_recut_polar_plot`); everything below then bounds and places the legend in
     that box instead of over the marks, and `loc` chooses where within it.
+
+    An outside-top legend (`loc="outside top"`) is laid into the `legend_band_*`
+    band `layout` reserved above the plot: the band's column count, the band's
+    width as the cap, every row visible (the band was sized to hold them), and
+    the box centered over the plot.
     """
+    band = (
+        "legend_band_w" in plot
+        and _validate.is_outside_top_legend(options.get("loc"))
+        and not (options.get("anchor") and len(options["anchor"]) in (2, 4))
+    )
     if "legend_box_w" in plot:
         plot = {
             **plot,
@@ -6567,6 +7112,8 @@ def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, An
         line_h = max(line_h, swatch_h + 2.0)
 
     requested_cols = min(len(named), max(1, int(options.get("ncols", 1))))
+    if band:
+        requested_cols = min(len(named), max(1, int(plot["legend_band_ncols"])))
     title = options.get("title")
     title_h = line_h if title else 0.0
     inset = 6.0
@@ -6582,9 +7129,14 @@ def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, An
         1.0,
         float(plot["w"]) if anchor and len(anchor) in (2, 4) else float(plot["w"]) - 2 * inset,
     )
+    if band:
+        available_w = max(1.0, float(plot["legend_band_w"]))
     ncols = requested_cols
     min_column_w = handle + gap + 4 * char_width
-    if ncols * min_column_w + (ncols - 1) * column_gap + pad > available_w:
+    # A band's column count was already fitted to the labels' natural widths
+    # (`_legend_band_columns`); re-charging the in-plot minimum here dropped a
+    # column the browser keeps (four one-letter labels went 4 -> 3).
+    if not band and ncols * min_column_w + (ncols - 1) * column_gap + pad > available_w:
         # A column must at least retain its handle and a visible ellipsis.
         max_fit_cols = max(
             1,
@@ -6636,6 +7188,17 @@ def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, An
 
     nrows = (len(named) + ncols - 1) // ncols
     available_h = max(1.0, float(plot["h"]) - 2 * inset)
+    if band:
+        # The band was sized from this very layout under the same cap, so the
+        # rows that fit the cap all show; at least one row always does.
+        # Rows are counted below with `line_h` (raised by a tall
+        # `handleheight` swatch), so the floor uses the same pitch.
+        title_room = text_h + row_gap if title else 0.0
+        one_row = pad + title_room + line_h - row_gap
+        available_h = max(float(plot.get("legend_band_cap", math.inf)), one_row + 1e-6)
+        # The budget is hard: on a chart too short for even one row the box
+        # is clipped rather than pushing the plot off the canvas.
+        available_h = min(available_h, float(plot.get("legend_band_budget", math.inf)))
     visible_rows = nrows
     content_rows = nrows + (1 if title else 0)
     natural_box_h = content_rows * text_h + max(0, content_rows - 1) * row_gap + pad
@@ -6654,7 +7217,16 @@ def _legend_layout(named: list[dict], plot: dict, options: dict) -> dict[str, An
     loc_tokens = set(re.split(r"[\s_-]+", loc))
     loc_is_upper = "upper" in loc or "top" in loc_tokens
     loc_is_lower = "lower" in loc or "bottom" in loc_tokens
-    if anchor and len(anchor) in (2, 4):
+    if band:
+        # Centered over the plot like the title, but kept inside the band: the
+        # band spans the authored gutters, which a measured y-axis gutter may
+        # have since pushed the plot's left edge past.
+        band_x = float(plot["legend_band_x"])
+        band_w = float(plot["legend_band_w"])
+        x = float(plot["x"]) + (float(plot["w"]) - box_w) / 2
+        x = min(max(x, band_x), band_x + max(0.0, band_w - box_w))
+        y = float(plot["legend_band_y"])
+    elif anchor and len(anchor) in (2, 4):
         ax, ay = float(anchor[0]), float(anchor[1])
         aw, ah = (0.0, 0.0) if len(anchor) == 2 else (float(anchor[2]), float(anchor[3]))
         hx = 0.0 if "left" in loc else 1.0 if "right" in loc else 0.5
@@ -7258,7 +7830,10 @@ def _resolve_auto_legend_locations(
     def resolved(options: Any) -> Any:
         if (
             not isinstance(options, dict)
-            or options.get("auto_loc") != "best"
+            # `auto_outside` marks a composition-API `best` even after it
+            # resolved to the band (which drops `auto_loc`), so a larger export
+            # can bring the legend back inside an empty corner.
+            or (options.get("auto_loc") != "best" and options.get("auto_outside") != "top")
             or options.get("anchor") is not None
             or spec.get("coords", "cartesian") != "cartesian"
         ):
@@ -7270,6 +7845,11 @@ def _resolve_auto_legend_locations(
             concrete,
             rendered_columns=rendered_columns,
         )
+        if concrete["loc"] == _validate.LEGEND_OUTSIDE_TOP:
+            # Same contract as the payload: a band legend is exact.
+            concrete.pop("auto_loc", None)
+        elif options.get("auto_outside") == "top":
+            concrete["auto_loc"] = "best"
         return concrete
 
     legend = spec.get("legend")
