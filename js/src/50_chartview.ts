@@ -1950,6 +1950,7 @@ export class ChartView {
       this._wheelGesture = null;
       clearTimeout(this._legendBestHoldTimer);
       this._legendBestHoldTimer = null;
+      this._legendBestHoldUntil = 0; // a restore inside the hold must score again
       if (this._dataAnimRaf) cancelAnimationFrame(this._dataAnimRaf);
       this._dataAnimRaf = null;
       if (this._dataAnim) {
@@ -3493,7 +3494,12 @@ export class ChartView {
       this._legendSetOff(r.it, r.row, off, batch);
       changed.push(r.it);
     }
-    if (!changed.length) return;
+    // With toggle on, the gesture's first click may already have produced the
+    // isolate: double-clicking a hidden row while every other row is hidden
+    // shows it and leaves nothing for this pass to change. The outcome is
+    // still an isolate the user asked for, so the event names it; only a
+    // toggle-less gesture that changed nothing stays silent.
+    if (!changed.length && !toggleEnabled) return;
     this._legendApplyBatch(batch);
     for (const c of changed) this._dispatchLegendToggle(c);
     this._dispatchChartEvent("legendisolate", {
@@ -9250,6 +9256,8 @@ export class ChartView {
     }
     this._ctxIo?.disconnect();
     this._ctxIo = null;
+    clearTimeout(this._legendBestHoldTimer);
+    this._legendBestHoldTimer = null;
     clearTimeout(this._ctxRecoveryTimer);
     this._ctxRecoveryTimer = null;
     clearTimeout(this._glHostRecoveryTimer);

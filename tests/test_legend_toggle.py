@@ -678,6 +678,15 @@ _ISOLATE_PROBE = """
     steps.isolateB = state();
     dbl(byName("B"));
     steps.restore2 = state();
+    // Everything hidden, then double-click a hidden row: with toggle on the
+    // first press already shows it alone, so the isolate pass has nothing to
+    // change — the gesture is still an isolate and must say so.
+    for (const name of ["alpha", "A", "B"]) {
+      if (byName(name).dataset.xyLegendOff === undefined) click(byName(name), 1);
+    }
+    steps.allOff = state();
+    dbl(byName("A"));
+    steps.isolateFromAllHidden = state();
 
     document.body.setAttribute(
       "data-xy-legend-isolate",
@@ -764,7 +773,17 @@ def test_browser_legend_double_click_isolates_series() -> None:
         (0, None, False),  # restore all
         (1, 0, False),
         (1, 1, False),
-    ], payload["sent"]
+        (0, None, True),  # hide everything, one click each
+        (1, 0, True),
+        (1, 1, True),
+        (1, 0, False),  # dbl(A) from all-hidden: the first click shows A alone;
+    ], payload["sent"]  # the isolate pass has nothing left to change
+    # From all-hidden, the gesture ends with A isolated and says so, even
+    # though the isolate pass itself changed no row.
+    assert steps["allOff"]["offRows"] == ["alpha", "A", "B"], steps["allOff"]
+    s = steps["isolateFromAllHidden"]
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "B"] and s["catN"] == 5, s
+    assert s["isolateEvents"] == 5, s
     # One xy:legendtoggle per changed row (matches the wire), one
     # xy:legendisolate per gesture naming the row and the direction.
     assert len(payload["toggles"]) == len(payload["sent"]), payload["toggles"]
@@ -773,6 +792,7 @@ def test_browser_legend_double_click_isolates_series() -> None:
         ("A", False, 0),
         ("B", True, 1),
         ("B", False, 1),
+        ("A", True, 0),
     ], payload["isolates"]
     assert payload["isolates"][0]["traces"] == [1], payload["isolates"][0]
 
@@ -811,7 +831,14 @@ def test_browser_legend_isolate_without_toggle() -> None:
         (1, 0, True),
         (0, None, False),
         (1, 0, False),
+        # The three hide-clicks are inert, so the last double-click isolates A
+        # from an all-showing chart: alpha and B hide, A was never toggled.
+        (0, None, True),
+        (1, 1, True),
     ], payload["sent"]
+    assert steps["allOff"]["offRows"] == [], steps["allOff"]
+    s = steps["isolateFromAllHidden"]
+    assert s["offRows"] == ["alpha", "B"] and s["catN"] == 5 and s["isolateEvents"] == 5, s
 
 
 # --- the visible-row cache is bounded, and it is reported (§27) --------------

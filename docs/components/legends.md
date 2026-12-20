@@ -227,10 +227,13 @@ def interactive_legend_demo():
 ~~~
 
 In the browser the chart root dispatches `xy:legendtoggle` for every row whose
-visibility changed, plus the transient toggle of the double-clicked row from
-the gesture's first click (single clicks commit immediately, so that row
-usually reports a hidden/shown pair), and `xy:legendisolate` once per
-double-click gesture.
+visibility changed, plus (with `toggle=True`) the transient toggle of the
+double-clicked row from the gesture's first click (single clicks commit
+immediately, so that row usually reports a hidden/shown pair), and
+`xy:legendisolate` once per double-click gesture that changed something (a
+lone linked row with `toggle=False` changes nothing and fires nothing; with
+`toggle=True` the first click's toggle counts, so double-clicking a hidden row
+while everything else is hidden still reports the isolate).
 
 ## FAQ
 

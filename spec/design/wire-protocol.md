@@ -211,11 +211,12 @@ carries `filter: {hidden_categories: [...]}` — the filter state it was
 computed under (§37 filter_hash-lite) — which the client compares against
 its own current set, dropping stale-predicate replies (interaction spec
 §10). A legend double-click isolate (interaction spec §10) is no message of
-its own: it ships one `legend_toggle` per row whose visibility changed, in
-legend order, plus the transient toggle of the double-clicked row from the
-gesture's first click (single clicks commit immediately), so that row
-usually carries a hidden/shown pair even when its net visibility is
-unchanged. So that category rows exist to click at all, a categorical
+its own: it ships one `legend_toggle` per backing trace of each row whose
+visibility changed (a continuous row standing for several traces ships one
+per trace), in legend order, plus, with `toggle=True`, the transient toggle
+of the double-clicked row from the gesture's first click (single clicks
+commit immediately), so that row usually carries a hidden/shown pair even
+when its net visibility is unchanged. So that category rows exist to click at all, a categorical
 density-tier first-paint entry carries a **slim** `color` spec —
 `{mode: "categorical", categories, palette}`, no per-point `buf` (the codes
 aggregated into the mean-color plane) — which legend chrome consumes and

@@ -486,14 +486,22 @@ row when `dblclick` fires; the client ignores the second click of the burst
 *pre-gesture* state, so the end state is exactly what a fresh isolate
 produces. The transient first-click frame is the recorded cost of keeping
 single clicks instant. Each row that changes goes through the ordinary
-toggle path — one `legend_toggle` message and one `xy:legendtoggle` per
-row — and category re-filtering (below) runs once per affected trace after
-the whole batch. One `xy:legendisolate {name, isolated, traces, category?}`
-then names the gesture; it does not fire when nothing changed. The second
+toggle path — one `xy:legendtoggle` per row, and one `legend_toggle`
+message per backing trace (a continuous row that stands for several traces
+ships one per trace; a category row ships one) — and category re-filtering
+(below) runs once per affected trace after the whole batch. One
+`xy:legendisolate {name, isolated, traces, category?}` then names the
+gesture. It does not fire when the gesture changed nothing, where with
+`toggle=True` the first click counts: double-clicking a hidden row while
+every other row is hidden shows it on the first press, leaves the isolate
+pass nothing to change, and still fires `xy:legendisolate` with `isolated:
+true`, because the gesture's outcome is that isolate. The second
 press of a double-click is `preventDefault`ed on `mousedown` so the label
 text is not selected; single presses keep native focus and selection rules.
 An automatic legend (`loc="best"`) is held in place for 700 ms after any
-legend click (`_holdBestLegends`): the first press's toggle can hand a newly
+legend click while isolation is enabled (`_holdBestLegends`; with
+`isolate=False` there is no second press to protect, so single clicks
+re-score at once): the first press's toggle can hand a newly
 shown series the legend's corner, and a box re-scored between the presses
 slid out from under the second one, which missed the row, so `dblclick`
 never fired and the row stayed toggled instead of isolated. Scoring stays
