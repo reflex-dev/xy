@@ -3113,19 +3113,21 @@ export class ChartView {
           row.setAttribute("aria-label", it.cat != null ? "Empty category" : "Unnamed legend entry");
         }
         row.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          // Space on a button must never scroll the page, held or not.
+          e.preventDefault();
           // One press, one action: an auto-repeating key must not flip the
           // row back and forth or alternate isolate and restore.
           if (e.repeat) return;
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
+          const act = e.shiftKey ? isolate : toggle;
+          if (!act) return;
           // A row focused before another chart released this one's context
           // gets no second focusin: wake here too, so the action is drawn.
+          // Only for a gesture that acts; an inert one must not spend a
+          // context on a released chart.
           if (this._glLost && !this._destroyed) this._recoverContext();
-          if (e.shiftKey) {
-            if (isolate) this._legendIsolate(it, row, false);
-          } else if (toggle) {
-            this._legendToggle(it, row);
-          }
+          if (e.shiftKey) this._legendIsolate(it, row, false);
+          else this._legendToggle(it, row);
         });
       }
       if (toggle) {
