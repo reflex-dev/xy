@@ -847,6 +847,15 @@ def test_browser_legend_isolate_opt_out_keeps_plain_toggles() -> None:
     assert _kinds(payload["sent"])[:2] == [(1, 0, True), (1, 0, False)], payload["sent"]
     assert steps["restore2"]["isolateEvents"] == 0, steps["restore2"]
     assert steps["restore2"]["offRows"] == ["alpha"], steps["restore2"]  # the lone single click
+    # With isolation off the all-hidden double-click was two plain toggles,
+    # so every row is hidden going in. Keyboard: Enter still toggles (alpha
+    # back on); Shift+Space and Shift+Enter are inert — no isolate, no change.
+    assert steps["allOff"]["offRows"] == ["alpha", "A", "B"], steps["allOff"]
+    assert steps["keyToggle"]["offRows"] == ["A", "B"], steps["keyToggle"]
+    assert steps["keyIsolate"]["offRows"] == ["A", "B"], steps["keyIsolate"]
+    assert steps["keyRestore"]["offRows"] == ["A", "B"], steps["keyRestore"]
+    assert steps["keyRestore"]["isolateEvents"] == 0, steps["keyRestore"]
+    assert steps["keyRestore"]["sentCount"] == steps["keyToggle"]["sentCount"], steps["keyRestore"]
 
 
 def test_browser_legend_isolate_without_toggle() -> None:

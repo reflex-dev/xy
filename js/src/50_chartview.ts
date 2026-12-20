@@ -3101,7 +3101,14 @@ export class ChartView {
         // is told no toggle preceded it, so it decides against the live state.
         row.tabIndex = 0;
         row.setAttribute("role", "button");
+        // A button needs a name; an empty category label would leave none.
+        if (!row.hasAttribute("aria-label")) {
+          row.setAttribute("aria-label", it.cat != null ? "Empty category" : "Unnamed legend entry");
+        }
         row.addEventListener("keydown", (e) => {
+          // One press, one action: an auto-repeating key must not flip the
+          // row back and forth or alternate isolate and restore.
+          if (e.repeat) return;
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
           if (e.shiftKey) {
