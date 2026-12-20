@@ -5898,10 +5898,32 @@ _FACET_CHANNEL_PROPS = (
 )
 
 
-def _facet_check_mark_channels(mark: Mark, n: int) -> None:
+def _facet_check_mark_channels(mark: Mark, n: int, data: Any = None) -> None:
+    from .facets import _FACET_ROWS_MISMATCH
+
     items = [("x", mark.x), ("y", mark.y)]
     items.extend((key, mark.props.get(key)) for key in _FACET_CHANNEL_PROPS)
+    plugin = plugins.get_mark_plugin(mark.kind)
+    if plugin is not None:
+        # Plugin marks resolve their declared columns from data= too.
+        items.extend((key, mark.props.get(key)) for key in plugin.columns)
+    table = mark.data if mark.data is not None else data
     for channel, value in items:
+        if channel == "color" and isinstance(value, str) and _is_css_color_literal(value):
+            # `color="red"` is paint on every mark kind, even when the mapping
+            # happens to hold a "red" key; never a row column to length-check.
+            continue
+        if isinstance(value, str) and isinstance(table, Mapping) and value in table:
+            # A mapping table keeps short config values alongside row columns
+            # (`facets._subset_data`), so a column is only checked once a mark
+            # channel names it as row data — then its length must be the
+            # by= length, or every panel would draw the whole column.
+            rows = _facet_row_count(table[value])
+            if rows is not None and rows != n:
+                raise ValueError(
+                    _FACET_ROWS_MISMATCH.format(n=n, rows=rows, what=f"column {value!r}")
+                )
+            continue
         if value is None or isinstance(value, (str, bytes)) or np.isscalar(value):
             continue
         try:
@@ -5913,6 +5935,32 @@ def _facet_check_mark_channels(mark: Mark, n: int) -> None:
                 f"facet_chart cannot split raw {mark.kind} {channel}= values across "
                 "panels; pass column names with data= so each panel can subset its rows"
             )
+
+
+def _is_css_color_literal(value: str) -> bool:
+    try:
+        _validate.css_color(value, "color")
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _facet_row_count(column: Any) -> Optional[int]:
+    """Row count of a 1-D column value, None for scalars and matrices.
+
+    Shares `facets._facet_column`'s notion of a row column, so whatever
+    `_subset_data` would mask is also what gets length-checked (a `range`
+    or other generic sequence included).
+    """
+    from .facets import _facet_column
+
+    try:
+        arr = _facet_column(column)
+    except ValueError:
+        return None
+    if arr is not None and arr.ndim == 1:
+        return len(arr)
+    return None
 
 
 def _facet_mark(mark: Mark, mask: np.ndarray, n: int) -> Mark:
@@ -6005,7 +6053,7 @@ class FacetChart(Component):
         base_title = self.props.get("title")
         for child in self.children:
             if isinstance(child, Mark):
-                _facet_check_mark_channels(child, n)
+                _facet_check_mark_channels(child, n, data)
         masks = [codes == code for code in range(len(unique_labels))]
 
         def build_panels(preseed: dict[str, list[str]]) -> list[Figure]:
