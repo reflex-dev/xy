@@ -494,7 +494,7 @@ has no spatial axis, so reverse the stop order instead. Positioned stops in the
 sequence form must be non-decreasing: CSS clamps a stop placed before its
 predecessor, which for a colormap silently turned `[(1, "red"), (0, "blue")]`
 into 255 red texels and one blue, so a decreasing position is a `ValueError`
-(reverse the stop order).
+(order the `(position, color)` stops by increasing position).
 
 Every form normalizes to **evenly spaced 8-bit RGB stops** — the shape the
 built-in tables already use — so the WebGL client, the SVG writer, and the

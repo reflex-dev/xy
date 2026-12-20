@@ -5373,16 +5373,20 @@ def _is_css_color_literal(value: str) -> bool:
 
 
 def _facet_row_count(column: Any) -> Optional[int]:
-    """Row count of a 1-D column value, None for scalars and matrices."""
-    if hasattr(column, "to_numpy"):
-        column = column.to_numpy()
-    elif isinstance(column, (list, tuple)):
-        try:
-            column = np.asarray(column)
-        except ValueError:
-            return None
-    if isinstance(column, np.ndarray) and column.ndim == 1:
-        return len(column)
+    """Row count of a 1-D column value, None for scalars and matrices.
+
+    Shares `facets._facet_column`'s notion of a row column, so whatever
+    `_subset_data` would mask is also what gets length-checked (a `range`
+    or other generic sequence included).
+    """
+    from .facets import _facet_column
+
+    try:
+        arr = _facet_column(column)
+    except ValueError:
+        return None
+    if arr is not None and arr.ndim == 1:
+        return len(arr)
     return None
 
 

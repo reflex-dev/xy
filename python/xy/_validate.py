@@ -774,8 +774,8 @@ def colormap_stops(value: Any, label: str) -> list[list[int]]:
             if anchors[i] < previous:
                 raise ValueError(
                     f"{label} stop positions must be non-decreasing: {label}[{i}] at "
-                    f"{anchors[i]:g} follows a stop at {previous:g}; reverse the stop order "
-                    "instead"
+                    f"{anchors[i]:g} follows a stop at {previous:g}; order the (position, "
+                    "color) stops by increasing position"
                 )
             previous = anchors[i]
         positions = [0.0] * count

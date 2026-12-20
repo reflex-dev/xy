@@ -102,5 +102,18 @@ def test_object_missing_values_are_filled_in_fortran_order_matrices() -> None:
     # Through the public surface: a transposed object matrix renders.
     grid = np.array([[1.0, pd.NA], [3.0, 4.0], [5.0, None]], dtype=object).T
     assert grid.flags.f_contiguous and not grid.flags.c_contiguous
-    payload = xy.heatmap_chart(xy.heatmap(grid)).figure().build_payload()
-    assert payload is not None
+    spec, buf = xy.heatmap_chart(xy.heatmap(grid)).figure().build_payload()
+    (trace,) = spec["traces"]
+    assert trace["kind"] == "heatmap"
+    assert (trace["heatmap"]["w"], trace["heatmap"]["h"]) == (3, 2)
+    assert trace["heatmap"]["domain"] == [1.0, 5.0]
+    col = spec["columns"][trace["heatmap"]["buf"]]
+    assert col["len"] == 6
+    width = len(buf) // 6 if len(spec["columns"]) == 1 else None
+    assert width in (4, 8), len(buf)
+    z = np.frombuffer(
+        buf, dtype=np.float32 if width == 4 else np.float64, count=6, offset=col["byte_offset"]
+    )
+    # Texels are stored normalized over the domain [1, 5]; the two holes stay NaN.
+    assert np.isnan(z).sum() == 2
+    assert sorted(z[np.isfinite(z)].tolist()) == [0.0, 0.5, 0.75, 1.0]

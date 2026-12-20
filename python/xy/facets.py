@@ -26,6 +26,25 @@ _FACET_ROWS_MISMATCH = (
 )
 
 
+def _facet_column(value: Any) -> Optional[np.ndarray]:
+    """The array a mapping value stands for, or None for a scalar/config value.
+
+    Anything NumPy reads as a sequence counts — lists, tuples, ranges, array
+    protocols, pandas objects — so a generic sequence cannot slip whole into
+    every panel disguised as "config". Strings, bytes, mappings and scalars
+    are config. Ragged sequences raise ValueError for the caller to word.
+    """
+    if hasattr(value, "to_numpy"):
+        return np.asarray(value.to_numpy())
+    if isinstance(value, np.ndarray):
+        return value
+    if value is None or isinstance(value, (str, bytes, Mapping)) or np.isscalar(value):
+        return None
+    if not (hasattr(value, "__len__") and hasattr(value, "__iter__")):
+        return None
+    return np.asarray(value)
+
+
 def _subset_data(data: Any, mask: np.ndarray, n: int) -> Any:
     """Row-subset a table for one facet panel.
 
@@ -45,18 +64,13 @@ def _subset_data(data: Any, mask: np.ndarray, n: int) -> Any:
     if isinstance(data, Mapping):
         out: dict[Any, Any] = {}
         for key, value in data.items():
-            if hasattr(value, "to_numpy"):
-                arr = value.to_numpy()
-            elif isinstance(value, np.ndarray):
-                arr = value
-            elif isinstance(value, (list, tuple)):
-                try:
-                    arr = np.asarray(value)
-                except ValueError as exc:
-                    raise ValueError(
-                        f"facet data column {key!r} is ragged and cannot be row-subset"
-                    ) from exc
-            else:
+            try:
+                arr = _facet_column(value)
+            except ValueError as exc:
+                raise ValueError(
+                    f"facet data column {key!r} is ragged and cannot be row-subset"
+                ) from exc
+            if arr is None:
                 out[key] = value  # scalar/config value, not row data
                 continue
             if arr.ndim == 1 and len(arr) == n:

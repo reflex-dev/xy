@@ -151,6 +151,7 @@ def test_exported_labels_do_not_depend_on_the_callers_decimal_context() -> None:
         (-9.995e6, 1e4),
     ]
     expected = [_fmt_linear(v, s) for v, s in cases]
+    before = decimal.getcontext().copy()
     chart = xy.line_chart(
         xy.line([0.0, 1.0, 2.0], [1e6, 1e6 + 1.0, 1e6 + 2.0]), width=400, height=300
     )
@@ -162,5 +163,6 @@ def test_exported_labels_do_not_depend_on_the_callers_decimal_context() -> None:
     texts = [el.text for el in root.iter("{http://www.w3.org/2000/svg}text") if el.text]
     y_labels = [t for t in texts if t.endswith("e6")]
     assert len(y_labels) >= 3 and len(set(y_labels)) == len(y_labels), texts
-    # And the caller's context is untouched afterwards.
-    assert decimal.getcontext().prec == 28
+    # And the caller's context is untouched afterwards, whatever it was.
+    after = decimal.getcontext()
+    assert (after.prec, after.rounding) == (before.prec, before.rounding)

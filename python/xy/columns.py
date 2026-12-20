@@ -639,15 +639,22 @@ def object_missing_to_nan(arr: npt.NDArray[Any]) -> npt.NDArray[Any]:
     """
     if arr.dtype != object:
         return arr
-    missing = np.fromiter((_is_object_missing(v) for v in arr.flat), dtype=bool, count=arr.size)
+    # A float NaN already is NaN after `astype(float)`; only `None` and the
+    # pandas sentinels need rewriting, so a column whose holes are all float
+    # NaN takes no extra copy.
+    missing = np.fromiter(
+        (_is_object_missing(v) and not isinstance(v, (float, np.floating)) for v in arr.flat),
+        dtype=bool,
+        count=arr.size,
+    ).reshape(arr.shape)
     if not missing.any():
         return arr
     out = arr.astype(object, copy=True)
-    # `.flat`, not `.reshape(-1)`: astype keeps a Fortran-order matrix's
-    # layout, where the C-order flatten is a copy and the fill went nowhere
-    # (a transposed heatmap `z` with pd.NA kept its hole). The mask above
-    # walks `.flat` in the same C order.
-    out.flat[missing] = np.nan
+    # Boolean indexing with a same-shape mask, not `.reshape(-1)[...]`: astype
+    # keeps a Fortran-order matrix's layout, where the C-order flatten is a
+    # copy and the fill went nowhere (a transposed heatmap `z` with pd.NA kept
+    # its hole). `.flat` above walks C order and the reshape restores it.
+    out[missing] = np.nan
     return out
 
 

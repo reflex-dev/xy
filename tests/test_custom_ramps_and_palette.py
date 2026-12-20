@@ -616,7 +616,7 @@ def test_colormap_positions_must_be_non_decreasing() -> None:
     silently became 255 red texels and one blue."""
     from xy import channels
 
-    with pytest.raises(ValueError, match=r"non-decreasing.*reverse the stop order"):
+    with pytest.raises(ValueError, match=r"non-decreasing.*increasing position"):
         channels.resolve_colormap([(1.0, "red"), (0.0, "blue")])
     with pytest.raises(ValueError, match=r"colormap\[2\] at 0.2 follows a stop at 0.5"):
         channels.resolve_colormap([(0.5, "red"), "white", (0.2, "blue")])

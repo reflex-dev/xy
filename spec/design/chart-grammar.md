@@ -52,7 +52,7 @@ not break.
   `x_axis`/`y_axis` id strings, and referencing an id with no matching axis
   node is a build error (`… has no matching xy.y_axis(id='y2')`,
   `python/xy/components.py:3828`).
-- **G3 — Scale type is a panel decision** (`linear | time | log | category`),
+- **G3 — Scale type is a panel decision** (`linear | time | log | symlog | category`),
   auto-inferred from marks (time columns → time; bar categories → category)
   but overridable on the axis node. Mixing marks whose natural scales
   conflict (bar-category + scatter-linear x) is a build-time error with a
