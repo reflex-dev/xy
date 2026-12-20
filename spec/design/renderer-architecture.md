@@ -340,6 +340,37 @@ mantissa-1 ticks are labelled, and only every `labelEvery` decade where
 `labelEvery = ceil((decades + 1) / target)` — so minor ticks draw unlabelled.
 If thinning produces nothing, every tick is labelled.
 
+*Within-decade fallback.* The decade ladder is multiplicative: inside one
+decade it has at most the 2 and 5 mantissas to offer, so a window such as
+`0.3..0.35` holds none of its ticks and `2..3` or `100..110` holds exactly one
+(`2`, `100`) — every zoom past ~3x on a log axis used to keep at most one tick,
+label and gridline. When **fewer than two ladder ticks** (any mantissa `1`, `2`
+or `5` times a power of ten, same `1e-12` slack) fall inside the domain, the
+ladder cannot describe the window and `logTicks` returns `linearTicks(lo, hi,
+target)` instead: linearly spaced "nice" positions across the span, every one
+labelled, with `step` set to the linear step so `fmtLinear` gives the axis one
+shared decimal count (`0.30, 0.31, …`, §6.2), and `log: true` still set. This is
+what matplotlib and Plotly do on a sub-decade log window. The trigger counts
+ladder ticks, not decade ticks: `2..80` or `0.02..0.8` hold a single power of
+ten but five ladder ticks (`2 5 10 20 50`), which describe the window well; a
+linear fallback there left the lower ~60% of the axis with no tick or grid
+(`20 40 60 80`). A positive
+*subnormal* window (`1e-323..1.5e-323`, a few ulps wide) defeats even that:
+`(hi − lo) / target` underflows to 0, `niceStep` answers 1 and no multiple of
+it lands inside the window. When the linear fallback yields fewer than two
+ticks on a non-degenerate window, the ordered endpoints `[lo, hi]` are the
+ticks (both labelled, `step = hi − lo`); they are always representable and
+`fmtLinear` is exponential there regardless of step. A degenerate `lo === hi`
+keeps `linearTicks`' single tick. The rule is
+range-based: a window with two or more decade ticks is byte-identical to
+before (`0.5..50` keeps `0.5 1 2 5 10 20 50`), and a window with one decade
+tick but two or more ladder ticks now gets the ladder (`2..80` gives
+`2 5 10 20 50` where it fell back to linear). It is mirrored exactly by
+`_log_ticks` in `python/xy/_svg.py` — which `axis_ticks` (SVG and, through it,
+the native raster/PNG/PDF path), the static colorbars and pyplot's
+`get_xticks` all consume — so a static export ticks a zoomed log axis where the
+browser does (`tests/test_log_ticks_within_decade.py` pins the parity). Before/after at `spec/assets/log-axis-decade-before-after.png` (a log-x view of `[0.3, 0.35]`).
+
 An authored `tick_values` array is the labelled major tier. An optional
 `minor_tick_values` array is drawn separately with `minor_style`; it never
 participates in label formatting or collision handling. Pyplot uses this
@@ -414,11 +445,28 @@ widening the stride. Callers that can exceed 200 categories cap their
 
 With no `format=` on the axis, labels come from the step:
 
-- `fmtLinear` switches to one-decimal exponential (with `e+` normalized to `e`)
-  when `|v| ≥ 1e6` or `0 < |v| < 1e-4`. Otherwise it derives the decimal count
+- `fmtLinear` switches to exponential (with `e+` normalized to `e`) when
+  `|v| ≥ 1e6` or `0 < |v| < 1e-4`, with as many mantissa digits as the step
+  needs to keep neighbouring ticks distinct: `max(1, floor(log10|v|) −
+  floor(log10 step))`, capped at 8. One digit is enough on every ordinary axis
+  (`1.0e6, 1.1e6`); a window narrower than one mantissa digit at its magnitude
+  (`3e-308..3.02e-308`, a subnormal log window, a linear axis over
+  `1e6..1.004e6`) would otherwise repeat one label four times. Otherwise it
+  derives the decimal count
   from the tick step — `ceil(−log10(step))`, then increments while the step is
   not representable at that precision to within a thousandth of itself — and
   caps at 8 decimals. Ticks on one axis therefore share a decimal count.
+- `fmtLog` labels a log tick from its own value, not the step: the fewest
+  decimals (up to 8) that reproduce it, with the same exponential switch as
+  `fmtLinear`. On the 1/2/5 ladder that is the decade's magnitude (`0.002`,
+  `20`); it exists because the ladder's `step` of 1 makes `fmtLinear` collapse
+  every sub-unit decade to `0`. It also keeps the within-decade linear ticks a
+  log *colorbar* carries distinct (`2.2, 2.4` rather than `2, 2`). `fmtAxis`
+  routes a sub-unit log tick whose label collapsed to zero here — unless the
+  tick step is itself sub-unit (the within-decade fallback, or authored linear
+  `tick_values`), in which case `fmtLinear(v, step)` wins so the axis keeps
+  one shared decimal count. `_fmt_log` / `_fmt_axis` in `python/xy/_svg.py`
+  mirror both rules.
 - `fmtTime` picks the unit from the step: year alone for January on
   month-or-coarser steps, otherwise `Mon YYYY`; `Mon DD` at day steps; `HH:MM`
   at minute steps; `HH:MM:SS` at second steps; `MM:SS.mmm` below. All fields

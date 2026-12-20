@@ -26,6 +26,8 @@ export function linearTicks(lo, hi, target = 6) {
   return { ticks: out, step };
 }
 
+// Mirrored by `_log_ticks` in python/xy/_svg.py — the static exporters must
+// tick a log axis exactly where the browser does (renderer-architecture §6.1).
 export function logTicks(lo, hi, target = 6) {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { ticks: [], step: 1 };
   const a = Math.min(lo, hi);
@@ -33,6 +35,37 @@ export function logTicks(lo, hi, target = 6) {
   if (a <= 0 || b <= 0) return { ticks: [], step: 1 };
   const e0 = Math.floor(Math.log10(a));
   const e1 = Math.ceil(Math.log10(b));
+  // The decade ladder is multiplicative: inside one decade it has at most the
+  // 2 and 5 mantissas to offer, so a window like 0.3..0.35 holds none of its
+  // ticks and 2..3 or 100..110 hold one — every zoom past ~3x on a log axis
+  // lost its ticks, labels and grid. When fewer than two LADDER ticks (any
+  // mantissa 1, 2 or 5) fall in the window the ladder cannot describe it, so
+  // tick it linearly across the span (matplotlib/Plotly do the same). The
+  // count is of ladder ticks, not decade ticks: 2..80 holds one power of ten
+  // but five ladder ticks (2 5 10 20 50), and the ladder describes it well —
+  // a linear fallback there left ~60% of the axis bare (20 40 60 80).
+  // `step` is the nice linear step so fmtLinear shares one decimal count
+  // along the axis (§6.2); every tick is labelled.
+  let ladderInView = 0;
+  for (let e = e0; e <= e1 && ladderInView < 2; e++) {
+    const base = Math.pow(10, e);
+    for (const m of [1, 2, 5]) {
+      const v = m * base;
+      if (v >= a * (1 - 1e-12) && v <= b * (1 + 1e-12)) ladderInView++;
+    }
+  }
+  if (ladderInView < 2) {
+    const linear = linearTicks(a, b, target);
+    // A positive subnormal window (1e-323..1.5e-323) is a few ulps wide:
+    // `(b - a) / target` underflows to 0, niceStep answers 1, and the first
+    // multiple of that lies past `b` — no ticks again. The window's own
+    // endpoints are always representable, so they stand in as the ticks
+    // (the formatter is exponential there regardless of step). A degenerate
+    // lo === hi keeps linearTicks' single tick.
+    const ticks = linear.ticks.length < 2 && a < b ? [a, b] : linear.ticks;
+    const step = ticks === linear.ticks ? linear.step : b - a;
+    return { ticks, labels: ticks, step, log: true };
+  }
   const span = Math.max(1, e1 - e0);
   const mults = span <= Math.max(2, target) ? [1, 2, 5] : [1];
   const out = [];
@@ -177,10 +210,24 @@ function fmtTime(ms, step) {
 
 export function fmtLinear(v, step) {
   const av = Math.abs(v);
-  if (av >= 1e6 || (av !== 0 && av < 1e-4)) return v.toExponential(1).replace("e+", "e");
+  if (av >= 1e6 || (av !== 0 && av < 1e-4)) {
+    return v.toExponential(exponentialDigits(av, step)).replace("e+", "e");
+  }
   let dec = step ? Math.max(0, Math.ceil(-Math.log10(Math.abs(step)))) : 0;
   while (dec < 8 && Math.abs(Number(step.toFixed(dec)) - step) > Math.abs(step) / 1000) dec++;
   return v.toFixed(Math.min(dec, 8));
+}
+
+// Mantissa digits an exponential label needs so ticks one `step` apart read
+// differently: one digit resolves 10^(e-1) at magnitude e, which is enough
+// whenever the step is at least that coarse (every ordinary axis), and a
+// window narrower than that — 3e-308..3.02e-308, a linear axis over
+// 1e6..1.004e6, a subnormal log window — needs `e - floor(log10(step))` of
+// them. Capped at 8 like the fixed branch. Mirrored by `_exponential_digits`.
+function exponentialDigits(av, step) {
+  if (!(step > 0) || !Number.isFinite(step) || !(av > 0)) return 1;
+  const digits = Math.floor(Math.log10(av)) - Math.floor(Math.log10(step));
+  return Math.min(8, Math.max(1, digits));
 }
 
 // Match Python's default ``:g`` formatting used by the SVG/native colorbar
@@ -318,13 +365,18 @@ export function fmtTimeSpec(ms, format) {
 
 // Decade ticks are multiplicative, so the linear formatter's step-derived
 // precision rounds every decade under 1.0 to a bare "0" — 0.001 and 0.01 read
-// as two identical, wrong labels. Label these from their own magnitude.
+// as two identical, wrong labels. Label these from their own value: the fewest
+// decimals (up to 8) that reproduce it. For the 1/2/5 ladder that is exactly
+// the old magnitude rule (0.002 -> 3 decimals, 20 -> none); it differs only
+// for the within-decade linear ticks a log colorbar now carries (§6.1), which
+// the magnitude rule collapsed to "2 2 2 3 3 3" for a 2..3 range.
 // Mirrored by `_fmt_log` in python/xy/_svg.py.
 export function fmtLog(v) {
   const av = Math.abs(v);
   if (av >= 1e6 || (av !== 0 && av < 1e-4)) return v.toExponential(1).replace("e+", "e");
-  const dec = av && av < 1 ? Math.max(0, Math.ceil(-Math.log10(av))) : 0;
-  return v.toFixed(Math.min(dec, 8));
+  let dec = 0;
+  while (dec < 8 && Math.abs(Number(av.toFixed(dec)) - av) > av * 1e-9) dec++;
+  return v.toFixed(dec);
 }
 
 // Whether a formatted label has lost the value it was meant to show. Tests the
@@ -360,8 +412,14 @@ export function fmtAxis(axis, v, tickStep) {
   const formatted = fmtNumberSpec(v, axis && axis.format);
   if (axis && axis.scale === "log" && Number(v) > 0 && Number(v) < 1) {
     // A fixed-decimal spec collapses sub-unit decades; so does the linear
-    // fallback. Either way the magnitude-derived label is the useful one.
-    if (collapsedToZero(formatted)) return fmtLog(v);
+    // fallback under the ladder's step of 1. Either way the value-derived
+    // label is the useful one — except on the within-decade linear tick set
+    // (§6.1), whose sub-unit step gives fmtLinear the one shared decimal
+    // count an axis reads by ("0.30, 0.31, ...") where the per-value fmtLog
+    // would go ragged ("0.3, 0.31, ..."). Mirrored by `_fmt_axis`.
+    if (collapsedToZero(formatted)) {
+      return tickStep > 0 && tickStep < 1 ? fmtLinear(v, tickStep) : fmtLog(v);
+    }
   }
   return formatted || fmtLinear(v, tickStep);
 }

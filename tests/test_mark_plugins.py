@@ -50,6 +50,35 @@ def hilo():
         xy.unregister_mark(plugin.name)
 
 
+def test_a_plugin_may_return_hand_built_marks() -> None:
+    """A bare `xy.Mark(kind="links")` from a plugin is completed with the
+    factory defaults exactly like a top-level bare mark, not applied raw."""
+
+    def build(ctx):
+        return [
+            xy.Mark(
+                kind="links",
+                x=ctx.columns["x0"],
+                y=ctx.columns["y0"],
+                props={"x1": ctx.columns["x1"], "y1": ctx.columns["y1"]},
+            )
+        ]
+
+    plugin = xy.register_mark(
+        xy.MarkPlugin(name="barelinks", columns=("x0", "y0", "x1", "y1"), build=build)
+    )
+    try:
+        fig = xy.chart(
+            xy.mark("barelinks", x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[2.0, 3.0])
+        ).figure()
+        made = xy.chart(
+            xy.links(x0=[0.0, 1.0], y0=[0.0, 1.0], x1=[1.0, 2.0], y1=[2.0, 3.0])
+        ).figure()
+        assert fig.build_payload()[0]["traces"] == made.build_payload()[0]["traces"]
+    finally:
+        xy.unregister_mark(plugin.name)
+
+
 def test_a_plugin_mark_compiles_to_ordinary_traces(hilo) -> None:
     chart = xy.chart(
         xy.mark("hilo", t=[0.0, 1.0, 2.0], low=[1.0, 2.0, 1.5], high=[3.0, 4.0, 3.5], name="band")

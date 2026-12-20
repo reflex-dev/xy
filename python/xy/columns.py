@@ -510,6 +510,57 @@ class ColumnStore:
         }
 
 
+def _is_pyarrow(data: Any) -> bool:
+    """Detected by module name so xy itself never imports pyarrow."""
+    return (type(data).__module__ or "").split(".", 1)[0] == "pyarrow"
+
+
+def label_ndarray(values: Any, *, integral_labels: bool = False) -> np.ndarray:
+    """Materialize a column-like as an ndarray for *label* work — categorical
+    axes and facet keys — where the values are strings, not f64 geometry.
+
+    `to_numpy()` is the pandas/pyarrow common denominator, but pyarrow's
+    default is `zero_copy_only=True`, which only a null-free primitive numeric
+    array satisfies: a string, dictionary, chunked, or nullable Arrow array
+    raises `ArrowInvalid` instead of copying — the error that leaked out of
+    `xy.scatter(x=pa.array(["a", "b"]))` while the equivalent pandas
+    `string[pyarrow]` Series became a categorical axis. Labels need Python
+    objects regardless, so the copy is the price of the path, not a regression
+    (§29 counts copies on canonical f64 columns, which never come through
+    here). Nulls in a string or dictionary array arrive as `None` and take the
+    usual `(missing)` label. A numeric Arrow array with nulls would come back
+    as float64 with NaN — `(missing)` still, but every integer key relabelled
+    `"1.0"` — so with `integral_labels` (the facet key and category-axis
+    paths) integer and boolean arrays with nulls go through Python objects
+    instead and keep their integral labels. Row columns that merely pass
+    through here to be subset (`facets._subset_data`) keep the numeric
+    float64-with-NaN result, or a nullable `x` would become a categorical
+    axis.
+    """
+    if _is_pyarrow(values) and hasattr(values, "to_numpy"):
+        kind = str(getattr(values, "type", ""))
+        if (
+            integral_labels
+            and getattr(values, "null_count", 0)
+            and (kind.startswith(("int", "uint", "bool")) and hasattr(values, "to_pylist"))
+        ):
+            return np.asarray(values.to_pylist(), dtype=object)
+        return np.asarray(values.to_numpy(zero_copy_only=False))
+    if hasattr(values, "to_numpy"):
+        # pandas nullable integer/boolean arrays (`Int64`, `boolean`) take
+        # the same float64-with-NaN detour; keep them integral as well.
+        kind = getattr(getattr(values, "dtype", None), "kind", "")
+        if integral_labels and kind in ("i", "u", "b") and hasattr(values, "isna"):
+            try:
+                has_null = bool(values.isna().any())
+            except Exception:
+                has_null = False
+            if has_null:
+                return np.asarray(values.to_numpy(dtype=object), dtype=object)
+        values = values.to_numpy()
+    return np.asarray(values)
+
+
 def _arrow_to_numpy(data: Any) -> tuple[npt.NDArray[Any], int] | None:
     """Ingest a pyarrow Array/ChunkedArray, zero-copy when possible.
 
@@ -529,7 +580,7 @@ def _arrow_to_numpy(data: Any) -> tuple[npt.NDArray[Any], int] | None:
 
     Returns None when `data` is not a pyarrow value.
     """
-    if (type(data).__module__ or "").split(".", 1)[0] != "pyarrow":
+    if not _is_pyarrow(data):
         return None
     copies = 0
     if hasattr(data, "combine_chunks"):  # ChunkedArray
