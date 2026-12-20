@@ -226,6 +226,9 @@ def interactive_legend_demo():
     return reflex_xy.chart(interactive_legend_chart, height="320px")
 ~~~
 
+Legend rows are focusable buttons: Enter or Space toggles, Shift+Enter or
+Shift+Space isolates, each only when that gesture is enabled.
+
 In the browser the chart root dispatches `xy:legendtoggle` for every row whose
 visibility changed, plus (with `toggle=True`) the transient toggle of the
 double-clicked row from the gesture's first click (single clicks commit

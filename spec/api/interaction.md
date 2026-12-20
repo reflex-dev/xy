@@ -498,6 +498,11 @@ pass nothing to change, and still fires `xy:legendisolate` with `isolated:
 true`, because the gesture's outcome is that isolate. The second
 press of a double-click is `preventDefault`ed on `mousedown` so the label
 text is not selected; single presses keep native focus and selection rules.
+A linked row with either gesture enabled is a focusable `role="button"`
+(`tabindex="0"`, `aria-pressed` tracking shown/hidden): Enter or Space is
+the click (toggle, when enabled) and Shift+Enter or Shift+Space is the
+double-click (isolate, when enabled). The keyboard isolate has no preceding
+toggle, so it decides isolate-vs-restore against the current state.
 An automatic legend (`loc="best"`) is held in place for 700 ms after any
 legend click while isolation is enabled (`_holdBestLegends`; with
 `isolate=False` there is no second press to protect, so single clicks

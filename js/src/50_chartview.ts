@@ -3096,6 +3096,20 @@ export class ChartView {
         row.addEventListener("mousedown", (e) => {
           if (e.detail > 1) e.preventDefault();
         });
+        // Keyboard access (§10): a focusable button whose Enter/Space is the
+        // click and whose Shift+Enter/Space is the double-click. The isolate
+        // is told no toggle preceded it, so it decides against the live state.
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        row.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          if (e.shiftKey) {
+            if (isolate) this._legendIsolate(it, row, false);
+          } else if (toggle) {
+            this._legendToggle(it, row);
+          }
+        });
       }
       if (toggle) {
         row.addEventListener("click", (e) => {
@@ -3447,6 +3461,7 @@ export class ChartView {
     row.style.filter = off ? "grayscale(1)" : "";
     if (off) row.dataset.xyLegendOff = "";
     else delete row.dataset.xyLegendOff;
+    if (row.hasAttribute("role")) row.setAttribute("aria-pressed", off ? "false" : "true");
   }
 
   // Legend click-to-toggle (interaction spec §10). Whole-trace rows hide

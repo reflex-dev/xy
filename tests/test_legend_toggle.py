@@ -687,6 +687,22 @@ _ISOLATE_PROBE = """
     steps.allOff = state();
     dbl(byName("A"));
     steps.isolateFromAllHidden = state();
+    // Keyboard: rows are focusable buttons. Enter toggles, Shift+Enter
+    // isolates with no preceding toggle, and aria-pressed tracks shown.
+    const key = (row, k, shift) =>
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, cancelable: true }));
+    steps.keyA11y = {
+      tabIndex: byName("A").tabIndex,
+      role: byName("A").getAttribute("role"),
+      pressedA: byName("A").getAttribute("aria-pressed"),
+      pressedB: byName("B").getAttribute("aria-pressed"),
+    };
+    key(byName("alpha"), "Enter");
+    steps.keyToggle = state();
+    key(byName("B"), " ", true);
+    steps.keyIsolate = state();
+    key(byName("B"), "Enter", true);
+    steps.keyRestore = state();
 
     document.body.setAttribute(
       "data-xy-legend-isolate",
@@ -777,7 +793,14 @@ def test_browser_legend_double_click_isolates_series() -> None:
         (1, 0, True),
         (1, 1, True),
         (1, 0, False),  # dbl(A) from all-hidden: the first click shows A alone;
-    ], payload["sent"]  # the isolate pass has nothing left to change
+        # (the isolate pass has nothing left to change)
+        (0, None, False),  # Enter on alpha: shown
+        (0, None, True),  # Shift+Space on B: alpha off, A off, B on
+        (1, 0, True),
+        (1, 1, False),
+        (0, None, False),  # Shift+Enter on lone B: restore all
+        (1, 0, False),
+    ], payload["sent"]
     # From all-hidden, the gesture ends with A isolated and says so, even
     # though the isolate pass itself changed no row.
     assert steps["allOff"]["offRows"] == ["alpha", "A", "B"], steps["allOff"]
@@ -793,7 +816,22 @@ def test_browser_legend_double_click_isolates_series() -> None:
         ("B", True, 1),
         ("B", False, 1),
         ("A", True, 0),
+        ("B", True, 1),  # Shift+Space on B, from "A alone": no first-click toggle
+        ("B", False, 1),  # Shift+Enter on B while it is the only one showing
     ], payload["isolates"]
+    # Keyboard access: focusable button rows, aria-pressed = shown.
+    assert steps["keyA11y"] == {
+        "tabIndex": 0,
+        "role": "button",
+        "pressedA": "true",
+        "pressedB": "false",
+    }, steps["keyA11y"]
+    s = steps["keyToggle"]  # Enter on hidden alpha shows it: alpha + A showing
+    assert s["alphaHidden"] is False and s["offRows"] == ["B"], s
+    s = steps["keyIsolate"]  # Shift+Space on hidden B isolates it directly
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "A"] and s["catN"] == 3, s
+    s = steps["keyRestore"]  # Shift+Enter on the lone row restores everything
+    assert s["alphaHidden"] is False and s["offRows"] == [] and s["catN"] == 8, s
     assert payload["isolates"][0]["traces"] == [1], payload["isolates"][0]
 
 
@@ -835,10 +873,21 @@ def test_browser_legend_isolate_without_toggle() -> None:
         # from an all-showing chart: alpha and B hide, A was never toggled.
         (0, None, True),
         (1, 1, True),
+        # Enter on alpha is inert with toggle off; Shift+Space on hidden B
+        # isolates B (A off, B on; alpha already off); Shift+Enter restores.
+        (1, 0, True),
+        (1, 1, False),
+        (0, None, False),
+        (1, 0, False),
     ], payload["sent"]
     assert steps["allOff"]["offRows"] == [], steps["allOff"]
     s = steps["isolateFromAllHidden"]
     assert s["offRows"] == ["alpha", "B"] and s["catN"] == 5 and s["isolateEvents"] == 5, s
+    assert steps["keyToggle"]["offRows"] == ["alpha", "B"], steps["keyToggle"]
+    assert steps["keyIsolate"]["offRows"] == ["alpha", "A"], steps["keyIsolate"]
+    assert steps["keyRestore"]["offRows"] == [] and steps["keyRestore"]["isolateEvents"] == 7, (
+        steps["keyRestore"]
+    )
 
 
 # --- the visible-row cache is bounded, and it is reported (§27) --------------
