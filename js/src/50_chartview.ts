@@ -3118,6 +3118,9 @@ export class ChartView {
           if (e.repeat) return;
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
+          // A row focused before another chart released this one's context
+          // gets no second focusin: wake here too, so the action is drawn.
+          if (this._glLost && !this._destroyed) this._recoverContext();
           if (e.shiftKey) {
             if (isolate) this._legendIsolate(it, row, false);
           } else if (toggle) {
