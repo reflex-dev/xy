@@ -210,10 +210,24 @@ function fmtTime(ms, step) {
 
 export function fmtLinear(v, step) {
   const av = Math.abs(v);
-  if (av >= 1e6 || (av !== 0 && av < 1e-4)) return v.toExponential(1).replace("e+", "e");
+  if (av >= 1e6 || (av !== 0 && av < 1e-4)) {
+    return v.toExponential(exponentialDigits(av, step)).replace("e+", "e");
+  }
   let dec = step ? Math.max(0, Math.ceil(-Math.log10(Math.abs(step)))) : 0;
   while (dec < 8 && Math.abs(Number(step.toFixed(dec)) - step) > Math.abs(step) / 1000) dec++;
   return v.toFixed(Math.min(dec, 8));
+}
+
+// Mantissa digits an exponential label needs so ticks one `step` apart read
+// differently: one digit resolves 10^(e-1) at magnitude e, which is enough
+// whenever the step is at least that coarse (every ordinary axis), and a
+// window narrower than that — 3e-308..3.02e-308, a linear axis over
+// 1e6..1.004e6, a subnormal log window — needs `e - floor(log10(step))` of
+// them. Capped at 8 like the fixed branch. Mirrored by `_exponential_digits`.
+function exponentialDigits(av, step) {
+  if (!(step > 0) || !Number.isFinite(step) || !(av > 0)) return 1;
+  const digits = Math.floor(Math.log10(av)) - Math.floor(Math.log10(step));
+  return Math.min(8, Math.max(1, digits));
 }
 
 // Match Python's default ``:g`` formatting used by the SVG/native colorbar

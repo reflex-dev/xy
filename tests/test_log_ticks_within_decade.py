@@ -180,7 +180,17 @@ def test_py_within_decade_falls_back_to_linear_ticks() -> None:
 def test_ts_and_py_generators_agree() -> None:
     """Same positions, same step, same label text on both sides — the static
     exports must tick the axis exactly where the browser does."""
-    cases = [*WIDE, *NARROW, (0.2, 0.7), (2, 30), (0.5, 5), (3, 15), (3.0, 3.0), *SUBNORMAL]
+    cases = [
+        *WIDE,
+        *NARROW,
+        (0.2, 0.7),
+        (2, 30),
+        (0.5, 5),
+        (3, 15),
+        (3.0, 3.0),
+        *SUBNORMAL,
+        *SUB_DIGIT,
+    ]
     js_results = _node_log_ticks(cases)
     for (lo, hi), js in zip(cases, js_results, strict=True):
         py = _py_log_ticks(lo, hi)
@@ -196,6 +206,33 @@ def test_ts_and_py_generators_agree() -> None:
 # fallback (a 1-ulp span / 6 is 0), so it yields nothing; the window's own
 # endpoints stand in as the ticks. Both are formatted exponentially.
 SUBNORMAL = [(1e-323, 1.5e-323), (5e-324, 1e-323), (2.5e-323, 4e-323)]
+
+
+# Windows narrower than one mantissa digit at their magnitude: the linear
+# fallback finds ticks, but a one-digit exponential label repeated for every
+# one of them ("1.0e-320" x4). The label precision now follows the step.
+SUB_DIGIT = [(1e-320, 1.04e-320), (3e-308, 3.02e-308), (1e6, 1.004e6), (2e-5, 2.0004e-5)]
+
+
+def test_sub_digit_windows_keep_distinct_exponential_labels() -> None:
+    js_results = _node_log_ticks(SUB_DIGIT)
+    for (lo, hi), js in zip(SUB_DIGIT, js_results, strict=True):
+        py = _py_log_ticks(lo, hi)
+        for got in (js, py):
+            assert 3 <= len(got["ticks"]) <= 8, (lo, hi, got)
+            assert len(set(got["text"])) == len(got["ticks"]), (lo, hi, got)
+            assert all("e" in t for t in got["text"]), (lo, hi, got)
+        assert py["text"] == js["text"], (lo, hi, js, py)
+    # Ordinary magnitudes keep their one-digit labels: the step already
+    # separates them, so nothing that rendered before changes.
+    assert _py_log_ticks(1e6, 1.5e6)["text"] == [
+        "1.0e6",
+        "1.1e6",
+        "1.2e6",
+        "1.3e6",
+        "1.4e6",
+        "1.5e6",
+    ]
 
 
 def test_subnormal_window_ticks_its_endpoints() -> None:

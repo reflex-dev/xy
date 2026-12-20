@@ -729,10 +729,24 @@ def _fmt_time(ms: float, step: float) -> str:
     return f"{d.minute:02d}:{d.second:02d}.{d.microsecond // 1000:03d}"
 
 
+def _exponential_digits(av: float, step: float) -> int:
+    """Mantissa digits an exponential label needs so ticks one `step` apart
+    read differently. One digit resolves 10^(e-1) at magnitude e, enough
+    whenever the step is at least that coarse (every ordinary axis); a window
+    narrower than that (3e-308..3.02e-308, a subnormal log window) needs
+    `e - floor(log10(step))`. Capped at 8. Mirrors `exponentialDigits` in
+    js/src/30_ticks.ts."""
+    if not (step > 0) or not np.isfinite(step) or not (av > 0):
+        return 1
+    digits = int(np.floor(np.log10(av))) - int(np.floor(np.log10(step)))
+    return min(8, max(1, digits))
+
+
 def _fmt_linear(v: float, step: float) -> str:
     av = abs(v)
     if av >= 1e6 or (av != 0 and av < 1e-4):
-        return f"{v:.1e}".replace("e+0", "e").replace("e-0", "e-").replace("e+", "e")
+        digits = _exponential_digits(av, step)
+        return f"{v:.{digits}e}".replace("e+0", "e").replace("e-0", "e-").replace("e+", "e")
     dec = max(0, int(np.ceil(-np.log10(abs(step))))) if step else 0
     # A non-nice step (pi/2, 0.3333…) needs enough decimals to keep adjacent
     # ticks distinct; widen until the step itself round-trips at that precision.

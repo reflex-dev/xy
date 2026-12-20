@@ -444,8 +444,14 @@ widening the stride. Callers that can exceed 200 categories cap their
 
 With no `format=` on the axis, labels come from the step:
 
-- `fmtLinear` switches to one-decimal exponential (with `e+` normalized to `e`)
-  when `|v| ≥ 1e6` or `0 < |v| < 1e-4`. Otherwise it derives the decimal count
+- `fmtLinear` switches to exponential (with `e+` normalized to `e`) when
+  `|v| ≥ 1e6` or `0 < |v| < 1e-4`, with as many mantissa digits as the step
+  needs to keep neighbouring ticks distinct: `max(1, floor(log10|v|) −
+  floor(log10 step))`, capped at 8. One digit is enough on every ordinary axis
+  (`1.0e6, 1.1e6`); a window narrower than one mantissa digit at its magnitude
+  (`3e-308..3.02e-308`, a subnormal log window, a linear axis over
+  `1e6..1.004e6`) would otherwise repeat one label four times. Otherwise it
+  derives the decimal count
   from the tick step — `ceil(−log10(step))`, then increments while the step is
   not representable at that precision to within a thousandth of itself — and
   caps at 8 decimals. Ticks on one axis therefore share a decimal count.
