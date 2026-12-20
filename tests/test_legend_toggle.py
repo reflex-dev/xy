@@ -10,7 +10,11 @@ rows with canonical `shipped_sel`, selections exclude hidden rows, and
 Client side: clicking a legend row hides the series — direct-tier
 categorical traces re-filter their vertex buffers locally from retained
 CPU columns (`_visMap` translates picks back to shipped rows), whole
-traces skip draw+pick, and the kernel is notified either way.
+traces skip draw+pick, and the kernel is notified either way. Double-
+clicking a row isolates it (Plotly's `legenddoubleclick`): every other
+linked row goes hidden, or all come back when it was already alone —
+decided against the pre-gesture state, since the burst's first click has
+already committed a toggle (`xy.legend(isolate=False)` opts out).
 
 Browser probes skip (never fail) without Chromium, like the repo's others.
 """
@@ -174,6 +178,26 @@ def test_legend_toggle_option() -> None:
     assert "toggle" not in default.figure().legend_options
     with pytest.raises(ValueError):
         xy.legend(toggle="yes")
+
+
+def test_legend_isolate_option() -> None:
+    """`isolate` rides the wire the way `toggle`/`highlight` do: default on,
+    only the opt-out is shipped, so existing specs stay byte-identical."""
+    data = {"x": np.arange(8.0), "y": np.arange(8.0)}
+    disabled = xy.scatter_chart(xy.scatter("x", "y", data=data), xy.legend(isolate=False))
+    assert disabled.figure().legend_options["isolate"] is False
+    default = xy.scatter_chart(xy.scatter("x", "y", data=data), xy.legend())
+    assert "isolate" not in default.figure().legend_options
+    # The knobs are independent: opting out of one leaves the others alone.
+    only_toggle_off = xy.scatter_chart(
+        xy.scatter("x", "y", data=data), xy.legend(toggle=False)
+    ).figure()
+    assert only_toggle_off.legend_options["toggle"] is False
+    assert "isolate" not in only_toggle_off.legend_options
+    with pytest.raises(ValueError):
+        xy.legend(isolate="yes")
+    # Public dataclass: the new field appends after the released order.
+    assert xy.Legend(False, "upper right", 2, "Title", "c", {}, None, False, False).isolate is True
 
 
 _TOGGLE_PROBE = """
@@ -600,6 +624,281 @@ def test_browser_legend_click_toggles_series() -> None:
     ], payload["sent"]
 
 
+# Drives a real double-click the way a browser delivers it: click (detail 1),
+# click (detail 2), dblclick — so the toggle handler's second-click guard and
+# the isolate decision against the pre-gesture state are both exercised.
+_ISOLATE_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    if (!view) throw new Error("no probe view captured");
+    view._drawNow();
+    view._raf = null;
+    const sent = [];
+    view.comm = { send: (m) => sent.push(m) };
+    const toggles = [];
+    const isolates = [];
+    document.addEventListener("xy:legendtoggle", (e) => toggles.push(e.detail));
+    document.addEventListener("xy:legendisolate", (e) => isolates.push(e.detail));
+    let rows = [];
+    for (let i = 0; i < 200; i++) {
+      rows = [...document.querySelectorAll('[data-xy-slot="legend_item"]')];
+      if (rows.length >= 3) break;
+      await sleep(25);
+    }
+    if (rows.length < 3) throw new Error(`expected 3 legend rows, got ${rows.length}`);
+    const byName = (name) => rows.find((row) => row.textContent === name);
+    const click = (row, detail) => row.dispatchEvent(new MouseEvent("click", { detail }));
+    const dbl = (row) => {
+      click(row, 1);
+      click(row, 2);
+      row.dispatchEvent(new MouseEvent("dblclick", { detail: 2 }));
+    };
+    const cat = view.gpuTraces[1];
+    const state = () => ({
+      alphaHidden: !!view.gpuTraces[0]._legendHidden,
+      offRows: ["alpha", "A", "B"].filter((n) => byName(n).dataset.xyLegendOff !== undefined),
+      catN: cat.n,
+      sentCount: sent.length,
+      toggleEvents: toggles.length,
+      isolateEvents: isolates.length,
+    });
+    const steps = { start: state() };
+
+    dbl(byName("A"));
+    steps.isolateA = state();
+    dbl(byName("A"));
+    steps.restore = state();
+    // Isolate from a partly-hidden chart: hide alpha first, then isolate B.
+    click(byName("alpha"), 1);
+    steps.alphaOff = state();
+    dbl(byName("B"));
+    steps.isolateB = state();
+    dbl(byName("B"));
+    steps.restore2 = state();
+    // Everything hidden, then double-click a hidden row: with toggle on the
+    // first press already shows it alone, so the isolate pass has nothing to
+    // change — the gesture is still an isolate and must say so.
+    for (const name of ["alpha", "A", "B"]) {
+      if (byName(name).dataset.xyLegendOff === undefined) click(byName(name), 1);
+    }
+    steps.allOff = state();
+    dbl(byName("A"));
+    steps.isolateFromAllHidden = state();
+    // Keyboard: rows are focusable buttons. Enter toggles, Shift+Enter
+    // isolates with no preceding toggle, and aria-pressed tracks shown.
+    const key = (row, k, shift) =>
+      row.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey: !!shift, cancelable: true }));
+    steps.keyA11y = {
+      tabIndex: byName("A").tabIndex,
+      role: byName("A").getAttribute("role"),
+      pressedA: byName("A").getAttribute("aria-pressed"),
+      pressedB: byName("B").getAttribute("aria-pressed"),
+    };
+    key(byName("alpha"), "Enter");
+    steps.keyToggle = state();
+    key(byName("B"), " ", true);
+    steps.keyIsolate = state();
+    key(byName("B"), "Enter", true);
+    steps.keyRestore = state();
+
+    document.body.setAttribute(
+      "data-xy-legend-isolate",
+      JSON.stringify({ steps, sent, toggles, isolates })
+    );
+  } catch (err) {
+    document.body.setAttribute(
+      "data-xy-legend-isolate-error",
+      String((err && err.stack) || err)
+    );
+  }
+})();
+</script>
+"""
+
+
+def _isolate_chart(**legend_kwargs):
+    codes = np.array(["A", "A", "A", "A", "A", "B", "B", "B"])
+    data = {"x": np.arange(8.0), "y": np.arange(8.0)}
+    return xy.scatter_chart(
+        xy.scatter("x", "y", data=data, name="alpha"),
+        xy.scatter("x", "y", data=data, color=codes),
+        xy.legend(**legend_kwargs),
+        width=520,
+        height=340,
+    )
+
+
+def _run_isolate_probe(chart, label: str) -> dict:
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the legend isolate probe")
+    document = probe_document(chart, _ISOLATE_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        page = Path(td) / "legend_isolate.html"
+        return run_browser_probe(chromium, document, page, "data-xy-legend-isolate", label=label)
+
+
+def _kinds(sent: list[dict]) -> list[tuple]:
+    return [(m.get("trace"), m.get("category"), m.get("hidden")) for m in sent]
+
+
+def test_browser_legend_double_click_isolates_series() -> None:
+    payload = _run_isolate_probe(_isolate_chart(), "legend isolate")
+    steps = payload["steps"]
+    assert steps["start"]["offRows"] == [] and steps["start"]["catN"] == 8, steps
+
+    # Double-click A: only category A stays — alpha and B hide, A's buffers
+    # hold its five rows. The burst's first click had hidden A; the isolate
+    # brought it back, so A itself is one of the changed rows.
+    s = steps["isolateA"]
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "B"], s
+    assert s["catN"] == 5, s
+    assert s["isolateEvents"] == 1, s
+    # Double-click A again while it is the only one showing: everything back.
+    s = steps["restore"]
+    assert s["alphaHidden"] is False and s["offRows"] == [] and s["catN"] == 8, s
+    assert s["isolateEvents"] == 2, s
+
+    # A partly-hidden chart isolates the same way, and restores alpha too.
+    assert steps["alphaOff"]["offRows"] == ["alpha"], steps["alphaOff"]
+    s = steps["isolateB"]
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "A"] and s["catN"] == 3, s
+    s = steps["restore2"]
+    assert s["alphaHidden"] is False and s["offRows"] == [] and s["catN"] == 8, s
+    assert s["isolateEvents"] == 4, s
+
+    # Kernel sync, message by message. Trace 0 = alpha; trace 1 categories
+    # 0 = A, 1 = B. The second click of each burst ships nothing.
+    assert _kinds(payload["sent"]) == [
+        (1, 0, True),  # dbl(A): first click toggles A off
+        (0, None, True),  # isolate, legend order: alpha off, A back on, B off
+        (1, 0, False),
+        (1, 1, True),
+        (1, 0, True),  # dbl(A) again: first click toggles A off
+        (0, None, False),  # restore all, legend order
+        (1, 0, False),
+        (1, 1, False),
+        (0, None, True),  # click(alpha)
+        (1, 1, True),  # dbl(B): first click toggles B off
+        (1, 0, True),  # isolate B: A off, B back on (alpha already off)
+        (1, 1, False),
+        (1, 1, True),  # dbl(B) again: first click toggles B off
+        (0, None, False),  # restore all
+        (1, 0, False),
+        (1, 1, False),
+        (0, None, True),  # hide everything, one click each
+        (1, 0, True),
+        (1, 1, True),
+        (1, 0, False),  # dbl(A) from all-hidden: the first click shows A alone;
+        # (the isolate pass has nothing left to change)
+        (0, None, False),  # Enter on alpha: shown
+        (0, None, True),  # Shift+Space on B: alpha off, A off, B on
+        (1, 0, True),
+        (1, 1, False),
+        (0, None, False),  # Shift+Enter on lone B: restore all
+        (1, 0, False),
+    ], payload["sent"]
+    # From all-hidden, the gesture ends with A isolated and says so, even
+    # though the isolate pass itself changed no row.
+    assert steps["allOff"]["offRows"] == ["alpha", "A", "B"], steps["allOff"]
+    s = steps["isolateFromAllHidden"]
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "B"] and s["catN"] == 5, s
+    assert s["isolateEvents"] == 5, s
+    # One xy:legendtoggle per changed row (matches the wire), one
+    # xy:legendisolate per gesture naming the row and the direction.
+    assert len(payload["toggles"]) == len(payload["sent"]), payload["toggles"]
+    assert [(e["name"], e["isolated"], e.get("category")) for e in payload["isolates"]] == [
+        ("A", True, 0),
+        ("A", False, 0),
+        ("B", True, 1),
+        ("B", False, 1),
+        ("A", True, 0),
+        ("B", True, 1),  # Shift+Space on B, from "A alone": no first-click toggle
+        ("B", False, 1),  # Shift+Enter on B while it is the only one showing
+    ], payload["isolates"]
+    # Keyboard access: focusable button rows, aria-pressed = shown.
+    assert steps["keyA11y"] == {
+        "tabIndex": 0,
+        "role": "button",
+        "pressedA": "true",
+        "pressedB": "false",
+    }, steps["keyA11y"]
+    s = steps["keyToggle"]  # Enter on hidden alpha shows it: alpha + A showing
+    assert s["alphaHidden"] is False and s["offRows"] == ["B"], s
+    s = steps["keyIsolate"]  # Shift+Space on hidden B isolates it directly
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "A"] and s["catN"] == 3, s
+    s = steps["keyRestore"]  # Shift+Enter on the lone row restores everything
+    assert s["alphaHidden"] is False and s["offRows"] == [] and s["catN"] == 8, s
+    assert payload["isolates"][0]["traces"] == [1], payload["isolates"][0]
+
+
+def test_browser_legend_isolate_opt_out_keeps_plain_toggles() -> None:
+    """`isolate=False`: two rapid clicks are two toggles (net no change) and
+    the dblclick itself does nothing — the pre-#505 behavior, byte for byte
+    on the wire."""
+    payload = _run_isolate_probe(_isolate_chart(isolate=False), "legend isolate off")
+    steps = payload["steps"]
+    s = steps["isolateA"]
+    assert s["alphaHidden"] is False and s["offRows"] == [] and s["catN"] == 8, s
+    assert s["isolateEvents"] == 0, s
+    assert _kinds(payload["sent"])[:2] == [(1, 0, True), (1, 0, False)], payload["sent"]
+    assert steps["restore2"]["isolateEvents"] == 0, steps["restore2"]
+    assert steps["restore2"]["offRows"] == ["alpha"], steps["restore2"]  # the lone single click
+    # With isolation off the all-hidden double-click was two plain toggles,
+    # so every row is hidden going in. Keyboard: Enter still toggles (alpha
+    # back on); Shift+Space and Shift+Enter are inert — no isolate, no change.
+    assert steps["allOff"]["offRows"] == ["alpha", "A", "B"], steps["allOff"]
+    assert steps["keyToggle"]["offRows"] == ["A", "B"], steps["keyToggle"]
+    assert steps["keyIsolate"]["offRows"] == ["A", "B"], steps["keyIsolate"]
+    assert steps["keyRestore"]["offRows"] == ["A", "B"], steps["keyRestore"]
+    assert steps["keyRestore"]["isolateEvents"] == 0, steps["keyRestore"]
+    assert steps["keyRestore"]["sentCount"] == steps["keyToggle"]["sentCount"], steps["keyRestore"]
+
+
+def test_browser_legend_isolate_without_toggle() -> None:
+    """`toggle=False` leaves single clicks inert but double-click still
+    isolates, deciding against the (unchanged) current state."""
+    payload = _run_isolate_probe(_isolate_chart(toggle=False), "legend isolate no toggle")
+    steps = payload["steps"]
+    s = steps["isolateA"]
+    assert s["alphaHidden"] is True and s["offRows"] == ["alpha", "B"] and s["catN"] == 5, s
+    s = steps["restore"]
+    assert s["offRows"] == [] and s["catN"] == 8 and s["isolateEvents"] == 2, s
+    # The single click on alpha was inert, so isolate B hides alpha itself.
+    assert steps["alphaOff"]["offRows"] == [], steps["alphaOff"]
+    assert _kinds(payload["sent"]) == [
+        (0, None, True),
+        (1, 1, True),
+        (0, None, False),
+        (1, 1, False),
+        (0, None, True),
+        (1, 0, True),
+        (0, None, False),
+        (1, 0, False),
+        # The three hide-clicks are inert, so the last double-click isolates A
+        # from an all-showing chart: alpha and B hide, A was never toggled.
+        (0, None, True),
+        (1, 1, True),
+        # Enter on alpha is inert with toggle off; Shift+Space on hidden B
+        # isolates B (A off, B on; alpha already off); Shift+Enter restores.
+        (1, 0, True),
+        (1, 1, False),
+        (0, None, False),
+        (1, 0, False),
+    ], payload["sent"]
+    assert steps["allOff"]["offRows"] == [], steps["allOff"]
+    s = steps["isolateFromAllHidden"]
+    assert s["offRows"] == ["alpha", "B"] and s["catN"] == 5 and s["isolateEvents"] == 5, s
+    assert steps["keyToggle"]["offRows"] == ["alpha", "B"], steps["keyToggle"]
+    assert steps["keyIsolate"]["offRows"] == ["alpha", "A"], steps["keyIsolate"]
+    assert steps["keyRestore"]["offRows"] == [] and steps["keyRestore"]["isolateEvents"] == 7, (
+        steps["keyRestore"]
+    )
+
+
 # --- the visible-row cache is bounded, and it is reported (§27) --------------
 
 
@@ -709,3 +1008,78 @@ def test_legend_vis_cache_bytes_is_counted_in_resident_total() -> None:
         + report["bin_color_bytes"]
         + report["legend_vis_cache_bytes"]
     )
+
+
+_BEST_HOLD_PROBE = """
+<script>
+(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const view = window.__fcProbeView;
+    if (!view) throw new Error("no probe view captured");
+    view._drawNow();
+    for (let i = 0; i < 200 && !view.gpuTraces[0]._cpu; i++) await sleep(25);
+    await sleep(400);
+    const lg = view.root.querySelector('[data-xy-slot="legend"]');
+    const rows = [...view.root.querySelectorAll('[data-xy-slot="legend_item"]')];
+    const alpha = rows.find((r) => r.textContent === "Alpha");
+    const where = () => [lg.dataset.xyLegendLoc, Math.round(lg.getBoundingClientRect().top)];
+    const click = (detail) => alpha.dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+    const start = where();
+    // Hide Alpha and let the scorer settle: the upper corners are free now.
+    click(1); await sleep(900); const hidden = where();
+    // A real double-click: first press shows Alpha again under the legend,
+    // second press arrives 350 ms later (inside any OS double-click window).
+    click(1); await sleep(350); const betweenPresses = where();
+    click(2); alpha.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    const afterSecondPress = where();
+    // Past the hold, scoring resumes against the isolated state.
+    await sleep(1000); const settled = where();
+    document.body.setAttribute("data-xy-legend-best-hold", JSON.stringify({
+      start, hidden, betweenPresses, afterSecondPress, settled,
+      off: rows.map((r) => [r.textContent, r.hasAttribute("data-xy-legend-off")]),
+    }));
+  } catch (err) {
+    document.body.setAttribute("data-xy-legend-best-hold-error", String((err && err.stack) || err));
+  }
+})();
+</script>
+"""
+
+
+def test_browser_best_legend_holds_still_through_a_double_click() -> None:
+    """`loc="best"` re-scores after every toggle. The first press of a
+    double-click on a hidden row shows it; when it lands under the legend the
+    box moved before the second press (upper right -> lower right, 290 px, in
+    350 ms), the press missed the row and the gesture degraded to a toggle.
+    The box is now held for 700 ms after a legend click and re-scored once
+    the burst is over."""
+    chromium = find_chromium()
+    if not chromium:
+        pytest.skip("no chromium available for the legend hold probe")
+    rng = np.random.default_rng(0)
+    chart = xy.scatter_chart(
+        # Alpha blankets the upper 70 %; Beta dusts the bottom. With both on,
+        # the least-covered corner is a lower one; with Alpha off, an upper one.
+        xy.scatter(rng.uniform(0.0, 1.0, 4000), rng.uniform(0.3, 1.0, 4000), name="Alpha", size=8),
+        xy.scatter(rng.uniform(0.0, 1.0, 300), rng.uniform(0.0, 0.35, 300), name="Beta", size=4),
+        xy.legend(loc="best"),
+        width=640,
+        height=400,
+    )
+    document = probe_document(chart, _BEST_HOLD_PROBE)
+    with tempfile.TemporaryDirectory() as td:
+        payload = run_browser_probe(
+            chromium,
+            document,
+            Path(td) / "hold.html",
+            "data-xy-legend-best-hold",
+            label="best hold",
+        )
+    assert payload["start"][0].startswith("lower"), payload
+    assert payload["hidden"][0].startswith("upper"), payload  # the scenario is live
+    assert payload["betweenPresses"] == payload["hidden"], payload
+    assert payload["afterSecondPress"] == payload["hidden"], payload
+    # The gesture completed as an isolate, and relocation resumed afterwards.
+    assert payload["off"] == [["Alpha", False], ["Beta", True]], payload
+    assert payload["settled"][0].startswith("lower"), payload

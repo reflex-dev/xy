@@ -169,6 +169,8 @@ aliases for `ranges.x`/`ranges.y` (`50_chartview.ts`, `_eventView`).
 | `xy:brush` | `{range: {x0, x1, y0, y1}, view}` for box/axis-range drags, or `{polygon: [[x, y], …], view}` for lasso. |
 | `xy:select` | `{total, view}` — the resolved count after the kernel replies, or `total: 0` on clear. |
 | `xy:view_change` | `{ranges, source, axes, phase, interaction_id}` plus `x0`/`x1`/`y0`/`y1` aliases, coalesced to one dispatch per animation frame. Fields explained below. |
+| `xy:legendtoggle` | `{name, hidden, traces, category?}` — a legend row hid or showed what it stands for (§10). One per changed row, including every row a double-click isolate changes. |
+| `xy:legendisolate` | `{name, isolated, traces, category?}` — a legend double-click isolated one entry (`isolated: true`) or restored every entry (`false`); dispatched after that gesture's per-row `xy:legendtoggle` events (§10). |
 
 A view event carries four fields beyond `ranges`/aliases. `source` names the
 input that caused the change — exactly one of `pan_drag`, `wheel_zoom`,
@@ -205,8 +207,8 @@ They carry no `view`, and no interaction switch gates them:
 | `xy:context_restored` | `{loss_count, restore_count}` — a live frame is back (`:775`). |
 | `xy:context_restore_failed` | `{loss_count, message}` — recovery gave up; the root is replaced with an error string (`:761`). |
 
-Those nine are the whole `xy:` surface — every one goes through
-`_dispatchChartEvent` (`50_chartview.ts:451`), and there is no other
+Those eleven are the whole `xy:` surface — every one goes through
+`_dispatchChartEvent` (`50_chartview.ts`), and there is no other
 `CustomEvent` dispatch in `js/src/`.
 
 Kernel-side callbacks (`python/xy/channel.py`), wired through
@@ -709,6 +711,50 @@ opt-out only on the wire. `extra_legends` rows stay inert (no trace
 linkage). A toggled-off row fades (35%, grayscale, `data-xy-legend-off`
 attribute for author styling) and is inert for §9 hover emphasis. The DOM
 event `xy:legendtoggle` fires with `{name, hidden, traces, category?}`.
+
+**Double-click isolate** (Plotly's `legenddoubleclick` model). Double-clicking
+a linked row shows only that entry — every other linked row, across all
+legend boxes, goes hidden; double-clicking the row that is already the only
+one showing restores every entry. Gating: `xy.legend(isolate=False)`, same
+default-on, opt-out-only wire rule, and independent of `toggle`: with
+`toggle=False` single clicks are inert while double-click still isolates.
+Single clicks commit immediately — there is no Plotly-style 300 ms
+disambiguation delay — so the gesture's first click has already toggled the
+row when `dblclick` fires; the client ignores the second click of the burst
+(`event.detail >= 2`) and decides isolate-vs-restore against the
+*pre-gesture* state, so the end state is exactly what a fresh isolate
+produces. The transient first-click frame is the recorded cost of keeping
+single clicks instant. Each row that changes goes through the ordinary
+toggle path — one `xy:legendtoggle` per row, and one `legend_toggle`
+message per backing trace (a continuous row that stands for several traces
+ships one per trace; a category row ships one) — and category re-filtering
+(below) runs once per affected trace after the whole batch. One
+`xy:legendisolate {name, isolated, traces, category?}` then names the
+gesture. It does not fire when the gesture changed nothing, where with
+`toggle=True` the first click counts: double-clicking a hidden row while
+every other row is hidden shows it on the first press, leaves the isolate
+pass nothing to change, and still fires `xy:legendisolate` with `isolated:
+true`, because the gesture's outcome is that isolate. The second
+press of a double-click is `preventDefault`ed on `mousedown` so the label
+text is not selected; single presses keep native focus and selection rules.
+A linked row with either gesture enabled is a focusable `role="button"`
+(`tabindex="0"`, `aria-pressed` tracking shown/hidden): Enter or Space is
+the click (toggle, when enabled) and Shift+Enter or Shift+Space is the
+double-click (isolate, when enabled). The keyboard isolate has no preceding
+toggle, so it decides isolate-vs-restore against the current state. Focus
+moving into the chart root wakes a released (governed-fallback) chart the
+same way pointer entry does, and a keyboard activation on an already-focused
+row starts the same recovery, so the action is drawn, not snapshotted.
+An automatic legend (`loc="best"`) is held in place for 700 ms after any
+legend click while isolation is enabled (`_holdBestLegends`; with
+`isolate=False` there is no second press to protect, so single clicks
+re-score at once): the first press's toggle can hand a newly
+shown series the legend's corner, and a box re-scored between the presses
+slid out from under the second one, which missed the row, so `dblclick`
+never fired and the row stayed toggled instead of isolated. Scoring stays
+dirty through the hold and runs once when it lapses, so a single click's
+relocation is delayed by the same 700 ms, never lost
+(`tests/test_legend_toggle.py::test_browser_best_legend_holds_still_through_a_double_click`).
 
 **State sync.** Every toggle sends `legend_toggle {trace, category?,
 hidden}` — fire-and-forget, no reply. The kernel records `Trace.hidden` /
