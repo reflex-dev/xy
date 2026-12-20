@@ -2392,6 +2392,13 @@ export class ChartView {
     this._listen(this.root, "pointerenter", () => {
       if (this._glLost && !this._destroyed) this._recoverContext();
     });
+    // Keyboard users reach the legend rows (and the canvas) without a pointer
+    // ever entering the root: focus moving into the chart must wake a
+    // released one too, or Enter on a row changes state the snapshot never
+    // shows (§10).
+    this._listen(this.root, "focusin", () => {
+      if (this._glLost && !this._destroyed) this._recoverContext();
+    });
     // A background tab can lose contexts without changing any element's
     // intersection state. When the tab becomes active again, eagerly recover
     // an on-screen browser-evicted canvas; governed releases still retain

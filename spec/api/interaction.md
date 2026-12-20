@@ -502,7 +502,9 @@ A linked row with either gesture enabled is a focusable `role="button"`
 (`tabindex="0"`, `aria-pressed` tracking shown/hidden): Enter or Space is
 the click (toggle, when enabled) and Shift+Enter or Shift+Space is the
 double-click (isolate, when enabled). The keyboard isolate has no preceding
-toggle, so it decides isolate-vs-restore against the current state.
+toggle, so it decides isolate-vs-restore against the current state. Focus
+moving into the chart root wakes a released (governed-fallback) chart the
+same way pointer entry does, so the keyboard action is drawn, not snapshotted.
 An automatic legend (`loc="best"`) is held in place for 700 ms after any
 legend click while isolation is enabled (`_holdBestLegends`; with
 `isolate=False` there is no second press to protect, so single clicks
