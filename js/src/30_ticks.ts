@@ -36,18 +36,25 @@ export function logTicks(lo, hi, target = 6) {
   const e0 = Math.floor(Math.log10(a));
   const e1 = Math.ceil(Math.log10(b));
   // The decade ladder is multiplicative: inside one decade it has at most the
-  // 2 and 5 mantissas to offer, and a window like 0.3..0.35 or 100..110 holds
-  // none of them — every zoom past ~3x on a log axis lost all ticks, labels
-  // and grid. With fewer than two decades in view the ladder cannot describe
-  // the window, so tick it linearly across the span (matplotlib/Plotly do the
-  // same). `step` is the nice linear step so fmtLinear shares one decimal
-  // count along the axis (§6.2); every tick is labelled.
-  let decadesInView = 0;
-  for (let e = e0; e <= e1; e++) {
-    const v = Math.pow(10, e);
-    if (v >= a * (1 - 1e-12) && v <= b * (1 + 1e-12)) decadesInView++;
+  // 2 and 5 mantissas to offer, so a window like 0.3..0.35 holds none of its
+  // ticks and 2..3 or 100..110 hold one — every zoom past ~3x on a log axis
+  // lost its ticks, labels and grid. When fewer than two LADDER ticks (any
+  // mantissa 1, 2 or 5) fall in the window the ladder cannot describe it, so
+  // tick it linearly across the span (matplotlib/Plotly do the same). The
+  // count is of ladder ticks, not decade ticks: 2..80 holds one power of ten
+  // but five ladder ticks (2 5 10 20 50), and the ladder describes it well —
+  // a linear fallback there left ~60% of the axis bare (20 40 60 80).
+  // `step` is the nice linear step so fmtLinear shares one decimal count
+  // along the axis (§6.2); every tick is labelled.
+  let ladderInView = 0;
+  for (let e = e0; e <= e1 && ladderInView < 2; e++) {
+    const base = Math.pow(10, e);
+    for (const m of [1, 2, 5]) {
+      const v = m * base;
+      if (v >= a * (1 - 1e-12) && v <= b * (1 + 1e-12)) ladderInView++;
+    }
   }
-  if (decadesInView < 2) {
+  if (ladderInView < 2) {
     const linear = linearTicks(a, b, target);
     // A positive subnormal window (1e-323..1.5e-323) is a few ulps wide:
     // `(b - a) / target` underflows to 0, niceStep answers 1, and the first

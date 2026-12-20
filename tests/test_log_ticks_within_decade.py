@@ -1,10 +1,13 @@
 """Log axes inside one decade show linear-style ticks, not none.
 
 `logTicks` / `_log_ticks` only emitted 1/2/5 x 10^e, so a log axis whose view
-sat inside a single decade (any zoom past ~3x) drew no ticks, labels or grid at
-all. Renderer-architecture spec §6.1 (Log) now says: when fewer than two decade
-ticks fall in range, fall back to `linearTicks` over the span, labelled by the
-same `fmtAxis` rules. The exporters share the rule so SVG/PNG/PDF agree with
+sat inside a single decade (any zoom past ~3x) drew at most one tick, label and
+gridline. Renderer-architecture spec §6.1 (Log) now says: when fewer than two
+*ladder* ticks (mantissa 1, 2 or 5) fall in range, fall back to `linearTicks`
+over the span, labelled by the same `fmtAxis` rules. The count is of ladder
+ticks, not powers of ten: `2..80` holds one decade tick but five ladder ticks
+and keeps the ladder (a decade-count trigger sent it to `20 40 60 80`, leaving
+the lower ~60% of the axis bare). The exporters share the rule so SVG/PNG/PDF agree with
 the browser for the same range.
 
 Three layers: the TS generator via node, the Python generator, and a parity
@@ -69,6 +72,13 @@ WIDE = {
     ),
     (0.5, 50): ([0.5, 1, 2, 5, 10, 20, 50], [1, 10]),
     (1, 10): ([1, 2, 5, 10], [1, 10]),
+    # One power of ten in view but several ladder ticks: the ladder stays.
+    # A wheel zoom from 1..1000 lands on windows like these.
+    (2, 80): ([2, 5, 10, 20, 50], [10]),
+    (1.5, 90): ([2, 5, 10, 20, 50], [10]),
+    (0.02, 0.8): ([0.02, 0.05, 0.1, 0.2, 0.5], [0.1]),
+    # Exactly two ladder ticks is still the ladder (byte-identical to before).
+    (2, 5): ([2, 5], [2, 5]),
 }
 
 # Within-decade ranges: `linearTicks(lo, hi, 6)` positions, every tick
@@ -170,7 +180,7 @@ def test_py_within_decade_falls_back_to_linear_ticks() -> None:
 def test_ts_and_py_generators_agree() -> None:
     """Same positions, same step, same label text on both sides — the static
     exports must tick the axis exactly where the browser does."""
-    cases = [*WIDE, *NARROW, (0.2, 0.7), (2, 30), (0.5, 5), (3.0, 3.0), *SUBNORMAL]
+    cases = [*WIDE, *NARROW, (0.2, 0.7), (2, 30), (0.5, 5), (3, 15), (3.0, 3.0), *SUBNORMAL]
     js_results = _node_log_ticks(cases)
     for (lo, hi), js in zip(cases, js_results, strict=True):
         py = _py_log_ticks(lo, hi)

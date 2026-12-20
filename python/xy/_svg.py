@@ -575,21 +575,26 @@ def _log_ticks(lo: float, hi: float, target: int = 6) -> tuple[list[float], list
     """Returns (ticks, labeled_ticks, step). Mirrors `logTicks` in js/src/30_ticks.ts.
 
     The decade ladder is multiplicative: inside one decade it has at most the
-    2 and 5 mantissas to offer, and a window like 0.3..0.35 or 100..110 holds
-    none of them, so a log axis zoomed past ~3x exported with no ticks at all.
-    With fewer than two decades in view the ladder cannot describe the window;
-    tick it linearly across the span instead (renderer-architecture §6.1), with
-    the nice linear step so `_fmt_linear` shares one decimal count along the
-    axis and every tick labelled."""
+    2 and 5 mantissas to offer, so a window like 0.3..0.35 holds none of its
+    ticks and 2..3 or 100..110 hold one — a log axis zoomed past ~3x exported
+    with its ticks gone. When fewer than two *ladder* ticks (any mantissa 1,
+    2 or 5) fall in the window the ladder cannot describe it; tick it linearly
+    across the span instead (renderer-architecture §6.1), with the nice linear
+    step so `_fmt_linear` shares one decimal count along the axis and every
+    tick labelled. The count is of ladder ticks, not decade ticks: 2..80 holds
+    one power of ten but five ladder ticks, which describe it well."""
     a, b = min(lo, hi), max(lo, hi)
     if a <= 0 or b <= 0 or not (np.isfinite(a) and np.isfinite(b)):
         return [], [], 1.0
     e0 = int(np.floor(np.log10(a)))
     e1 = int(np.ceil(np.log10(b)))
-    decades_in_view = sum(
-        1 for e in range(e0, e1 + 1) if a * (1 - 1e-12) <= 10.0**e <= b * (1 + 1e-12)
+    ladder_in_view = sum(
+        1
+        for e in range(e0, e1 + 1)
+        for m in (1, 2, 5)
+        if a * (1 - 1e-12) <= m * 10.0**e <= b * (1 + 1e-12)
     )
-    if decades_in_view < 2:
+    if ladder_in_view < 2:
         ticks, step = _linear_ticks(a, b, target)
         # A positive subnormal window (1e-323..1.5e-323) is a few ulps wide:
         # `(b - a) / target` underflows to 0, `_nice_step` answers 1, and the

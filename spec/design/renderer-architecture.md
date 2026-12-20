@@ -341,15 +341,20 @@ mantissa-1 ticks are labelled, and only every `labelEvery` decade where
 If thinning produces nothing, every tick is labelled.
 
 *Within-decade fallback.* The decade ladder is multiplicative: inside one
-decade it has at most the 2 and 5 mantissas to offer, and a window such as
-`0.3..0.35`, `2..3` or `100..110` holds none of them — so every zoom past ~3x on
-a log axis used to lose all ticks, labels and grid. When **fewer than two**
-decade (mantissa-1) ticks fall inside the domain (same `1e-12` slack), the
+decade it has at most the 2 and 5 mantissas to offer, so a window such as
+`0.3..0.35` holds none of its ticks and `2..3` or `100..110` holds exactly one
+(`2`, `100`) — every zoom past ~3x on a log axis used to keep at most one tick,
+label and gridline. When **fewer than two ladder ticks** (any mantissa `1`, `2`
+or `5` times a power of ten, same `1e-12` slack) fall inside the domain, the
 ladder cannot describe the window and `logTicks` returns `linearTicks(lo, hi,
 target)` instead: linearly spaced "nice" positions across the span, every one
 labelled, with `step` set to the linear step so `fmtLinear` gives the axis one
 shared decimal count (`0.30, 0.31, …`, §6.2), and `log: true` still set. This is
-what matplotlib and Plotly do on a sub-decade log window. A positive
+what matplotlib and Plotly do on a sub-decade log window. The trigger counts
+ladder ticks, not decade ticks: `2..80` or `0.02..0.8` hold a single power of
+ten but five ladder ticks (`2 5 10 20 50`), which describe the window well; a
+linear fallback there left the lower ~60% of the axis with no tick or grid
+(`20 40 60 80`). A positive
 *subnormal* window (`1e-323..1.5e-323`, a few ulps wide) defeats even that:
 `(hi − lo) / target` underflows to 0, `niceStep` answers 1 and no multiple of
 it lands inside the window. When the linear fallback yields fewer than two
@@ -357,8 +362,9 @@ ticks on a non-degenerate window, the ordered endpoints `[lo, hi]` are the
 ticks (both labelled, `step = hi − lo`); they are always representable and
 `fmtLinear` is exponential there regardless of step. A degenerate `lo === hi`
 keeps `linearTicks`' single tick. The rule is
-range-based, so wide windows are byte-identical to before (`0.5..50` has two
-decades in view and keeps `0.5 1 2 5 10 20 50`), and it is mirrored exactly by
+range-based, so every window with two or more ladder ticks is byte-identical
+to before (`0.5..50` keeps `0.5 1 2 5 10 20 50`; `2..80` keeps `2 5 10 20 50`),
+and it is mirrored exactly by
 `_log_ticks` in `python/xy/_svg.py` — which `axis_ticks` (SVG and, through it,
 the native raster/PNG/PDF path), the static colorbars and pyplot's
 `get_xticks` all consume — so a static export ticks a zoomed log axis where the
