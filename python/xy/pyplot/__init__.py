@@ -3053,7 +3053,11 @@ class _ColormapRegistry:
 
             return iter(tuple(_matplotlib.colormaps))
         except (ImportError, AttributeError):
-            return iter(fallback)
+            from ._colors import QUALITATIVE_CMAPS
+
+            # What `__getitem__` serves: the engine ramps plus the qualitative
+            # palettes, so membership and lookup agree without Matplotlib.
+            return iter(fallback + tuple(QUALITATIVE_CMAPS))
 
 
 colormaps = _ColormapRegistry()

@@ -339,7 +339,8 @@ def test_visible_false_hides_a_scatter_that_also_sets_alpha() -> None:
     fig, ax = plt.subplots()
     collection = ax.scatter([0, 1], [0, 1], alpha=0.5, visible=False)
     hidden = _svg(fig)
-    assert all('fill-opacity="0"' in circle for circle in re.findall(r"<circle[^>]*>", hidden))
+    circles = re.findall(r"<circle[^>]*>", hidden)
+    assert circles and all('fill-opacity="0"' in circle for circle in circles)
     collection.set_visible(True)
     ax._chart = None
     shown = _svg(fig)
@@ -568,11 +569,42 @@ def test_errorbar_cap_width_precedence_matches_matplotlib() -> None:
     assert cap_widths(capthick=2, mew=1.5) == {1.5}  # explicit mew wins
     assert cap_widths(capthick=2, markeredgewidth=0.5) == {0.5}
     assert cap_widths() == {float(plt.rcParams["lines.markeredgewidth"])}  # mpl default
-    mpl = _matplotlib()
-    _, mpl_ax = mpl.pyplot.subplots()
-    mpl_caps = mpl_ax.errorbar([0, 1], [0, 1], yerr=0.1, capsize=3, capthick=2, mew=1.5).lines[1]
-    assert {cap.get_markeredgewidth() for cap in mpl_caps} == {1.5}
-    mpl.pyplot.close("all")
+    _matplotlib()
+    import matplotlib.pyplot as mplt
+
+    _, mpl_ax = mplt.subplots()
+    try:
+        mpl_caps = mpl_ax.errorbar([0, 1], [0, 1], yerr=0.1, capsize=3, capthick=2, mew=1.5).lines[
+            1
+        ]
+        assert {cap.get_markeredgewidth() for cap in mpl_caps} == {1.5}
+    finally:
+        mplt.close("all")
+
+
+def test_legend_proxy_edge_none_then_back_keeps_the_authored_width() -> None:
+    """``set_markeredgecolor("none")`` hides the stroke; setting a color again
+    must bring back the width the proxy was built with, not the rc default."""
+    proxy = plt.Line2D([], [], marker="o", markeredgewidth=3.0, markeredgecolor="k")
+    (entry,) = proxy._marker_entries()
+    assert entry["kwargs"]["_mpl_marker_stroke_points"] == 3.0
+    proxy.set_markeredgecolor("none")
+    assert "stroke" not in entry["kwargs"]
+    assert "_mpl_marker_stroke_points" not in entry["kwargs"]
+    proxy.set_markeredgecolor("red")
+    assert entry["kwargs"]["_mpl_marker_stroke_points"] == 3.0
+    assert entry["kwargs"]["stroke"] == "red"
+
+
+def test_add_subplot_of_another_shape_drops_stale_gridspec_ratios() -> None:
+    """Ratios declared for one grid must not survive a reshape through the
+    ``_ensure_grid`` path either (``add_subplot(n, m, i)`` on a figure whose
+    gridspec had ratios), or layout raises on the length mismatch."""
+    fig = plt.figure()
+    fig.add_gridspec(1, 3, width_ratios=[1, 2, 1])
+    fig.add_subplot(2, 2, 1)
+    fig.tight_layout()
+    assert fig._width_ratios is None
 
 
 def test_colorbar_fraction_is_an_accepted_noop() -> None:

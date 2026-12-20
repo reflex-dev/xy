@@ -110,7 +110,7 @@ def _facet_values(data: Any, by: Any) -> tuple[np.ndarray, list[str]]:
         raw = by
     # Label materialization, not f64 ingest: a pyarrow string/dictionary
     # column needs the copying conversion (`columns.label_ndarray`).
-    arr = columns.label_ndarray(raw)
+    arr = columns.label_ndarray(raw, integral_labels=True)
     if arr.ndim != 1:
         raise ValueError("facet_chart by= must resolve to a 1-D column")
     if arr.dtype == object:

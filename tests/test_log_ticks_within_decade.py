@@ -72,8 +72,8 @@ WIDE = {
     ),
     (0.5, 50): ([0.5, 1, 2, 5, 10, 20, 50], [1, 10]),
     (1, 10): ([1, 2, 5, 10], [1, 10]),
-    # One power of ten in view but several ladder ticks: the ladder stays.
-    # A wheel zoom from 1..1000 lands on windows like these.
+    # Ladder kept: two or more ladder ticks (mantissa 1, 2 or 5) in view, even
+    # with one power of ten. A wheel zoom from 1..1000 lands on windows like these.
     (2, 80): ([2, 5, 10, 20, 50], [10]),
     (1.5, 90): ([2, 5, 10, 20, 50], [10]),
     (0.02, 0.8): ([0.02, 0.05, 0.1, 0.2, 0.5], [0.1]),

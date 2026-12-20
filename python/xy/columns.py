@@ -515,7 +515,7 @@ def _is_pyarrow(data: Any) -> bool:
     return (type(data).__module__ or "").split(".", 1)[0] == "pyarrow"
 
 
-def label_ndarray(values: Any) -> np.ndarray:
+def label_ndarray(values: Any, *, integral_labels: bool = False) -> np.ndarray:
     """Materialize a column-like as an ndarray for *label* work — categorical
     axes and facet keys — where the values are strings, not f64 geometry.
 
@@ -530,13 +530,19 @@ def label_ndarray(values: Any) -> np.ndarray:
     here). Nulls in a string or dictionary array arrive as `None` and take the
     usual `(missing)` label. A numeric Arrow array with nulls would come back
     as float64 with NaN — `(missing)` still, but every integer key relabelled
-    `"1.0"` — so integer and boolean arrays with nulls go through Python
-    objects instead and keep their integral labels.
+    `"1.0"` — so with `integral_labels` (the facet key and category-axis
+    paths) integer and boolean arrays with nulls go through Python objects
+    instead and keep their integral labels. Row columns that merely pass
+    through here to be subset (`facets._subset_data`) keep the numeric
+    float64-with-NaN result, or a nullable `x` would become a categorical
+    axis.
     """
     if _is_pyarrow(values) and hasattr(values, "to_numpy"):
         kind = str(getattr(values, "type", ""))
-        if getattr(values, "null_count", 0) and (
-            kind.startswith(("int", "uint", "bool")) and hasattr(values, "to_pylist")
+        if (
+            integral_labels
+            and getattr(values, "null_count", 0)
+            and (kind.startswith(("int", "uint", "bool")) and hasattr(values, "to_pylist"))
         ):
             return np.asarray(values.to_pylist(), dtype=object)
         return np.asarray(values.to_numpy(zero_copy_only=False))
@@ -544,7 +550,7 @@ def label_ndarray(values: Any) -> np.ndarray:
         # pandas nullable integer/boolean arrays (`Int64`, `boolean`) take
         # the same float64-with-NaN detour; keep them integral as well.
         kind = getattr(getattr(values, "dtype", None), "kind", "")
-        if kind in ("i", "u", "b") and hasattr(values, "isna"):
+        if integral_labels and kind in ("i", "u", "b") and hasattr(values, "isna"):
             try:
                 has_null = bool(values.isna().any())
             except Exception:

@@ -6488,28 +6488,27 @@ def _apply_segments(fig: Figure, m: Mark, data: Any) -> None:
 
 
 def _apply_links(fig: Figure, m: Mark, data: Any) -> None:
-    # A bare ``Mark(kind="links", ...)`` carries only what its author set;
-    # every optional channel falls back to the ``xy.links`` factory default.
-    props = m.props
-    color = props.get("color")
-    width = props.get("width", 1.5)
-    opacity = props.get("opacity", 1.0)
+    # Props are complete here: `_with_factory_defaults` fills a hand-built
+    # Mark from the `xy.links` factory (the one place its defaults live).
+    color = m.props["color"]
     fig.links(
         _resolve_axis_values(fig, data, m.x, "x", f"{m.kind}.x0"),
         _resolve_axis_values(fig, data, m.y, "y", f"{m.kind}.y0"),
-        _resolve_axis_values(fig, data, props.get("x1"), "x", f"{m.kind}.x1"),
-        _resolve_axis_values(fig, data, props.get("y1"), "y", f"{m.kind}.y1"),
+        _resolve_axis_values(fig, data, m.props["x1"], "x", f"{m.kind}.x1"),
+        _resolve_axis_values(fig, data, m.props["y1"], "y", f"{m.kind}.y1"),
         name=m.name,
         color=_resolve_color(data, color, context=f"{m.kind}.color"),
-        colormap=props.get("colormap", channels.DEFAULT_COLORMAP),
-        domain=props.get("domain"),
-        width=_resolve(data, width, context=f"{m.kind}.width") if isinstance(width, str) else width,
-        opacity=_resolve(data, opacity, context=f"{m.kind}.opacity")
-        if isinstance(opacity, str)
-        else opacity,
-        dash=props.get("dash"),
-        curve=props.get("curve", "vertical"),
-        bend=props.get("bend", 0.5),
+        colormap=m.props["colormap"],
+        domain=m.props["domain"],
+        width=_resolve(data, m.props["width"], context=f"{m.kind}.width")
+        if isinstance(m.props["width"], str)
+        else m.props["width"],
+        opacity=_resolve(data, m.props["opacity"], context=f"{m.kind}.opacity")
+        if isinstance(m.props["opacity"], str)
+        else m.props["opacity"],
+        dash=m.props["dash"],
+        curve=m.props["curve"],
+        bend=m.props["bend"],
         style=m.style,
     )
 
@@ -6978,6 +6977,7 @@ _MARK_FACTORIES: dict[str, Callable[..., Mark]] = {
     "histogram": histogram,
     "scatter": scatter,
     "segments": segments,
+    "links": links,
     "line": line,
     "step": step,
     "stairs": stairs,

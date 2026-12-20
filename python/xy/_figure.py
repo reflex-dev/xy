@@ -1237,7 +1237,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
     def _category_axis_labels(values: Any, axis: str) -> list[str]:
         # Bare pyarrow string/dictionary/chunked arrays need the copying
         # conversion here; the plain `to_numpy()` raised ArrowInvalid.
-        arr = columns.label_ndarray(values)
+        arr = columns.label_ndarray(values, integral_labels=True)
         if arr.ndim != 1:
             raise ValueError(f"{axis} categories must be 1-D, got shape {arr.shape}")
         if arr.dtype.kind == "U":

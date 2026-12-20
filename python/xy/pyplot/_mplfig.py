@@ -744,9 +744,13 @@ class Figure:
         their own ``_subplot_spec`` ratios and re-resolve from those.
         """
         self._nrows, self._ncols = nrows, ncols
-        if self._width_ratios is not None and len(self._width_ratios) != ncols:
+        self._drop_stale_ratios()
+
+    def _drop_stale_ratios(self) -> None:
+        """Forget width/height ratios declared for a grid of another shape."""
+        if self._width_ratios is not None and len(self._width_ratios) != self._ncols:
             self._width_ratios = None
-        if self._height_ratios is not None and len(self._height_ratios) != nrows:
+        if self._height_ratios is not None and len(self._height_ratios) != self._nrows:
             self._height_ratios = None
 
     def _ensure_grid(self, nrows: int, ncols: int) -> None:
@@ -754,6 +758,8 @@ class Figure:
         if reshaping and self._axes and any(ax._entries for ax in self._axes):
             raise ValueError("cannot reshape a figure that already has plotted axes")
         self._nrows, self._ncols = nrows, ncols
+        if reshaping:
+            self._drop_stale_ratios()
         if reshaping:
             for index, ax in enumerate(self._axes):
                 if ax._figure_rect is None:

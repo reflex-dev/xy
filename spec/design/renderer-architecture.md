@@ -362,9 +362,10 @@ ticks on a non-degenerate window, the ordered endpoints `[lo, hi]` are the
 ticks (both labelled, `step = hi − lo`); they are always representable and
 `fmtLinear` is exponential there regardless of step. A degenerate `lo === hi`
 keeps `linearTicks`' single tick. The rule is
-range-based, so every window with two or more ladder ticks is byte-identical
-to before (`0.5..50` keeps `0.5 1 2 5 10 20 50`; `2..80` keeps `2 5 10 20 50`),
-and it is mirrored exactly by
+range-based: a window with two or more decade ticks is byte-identical to
+before (`0.5..50` keeps `0.5 1 2 5 10 20 50`), and a window with one decade
+tick but two or more ladder ticks now gets the ladder (`2..80` gives
+`2 5 10 20 50` where it fell back to linear). It is mirrored exactly by
 `_log_ticks` in `python/xy/_svg.py` — which `axis_ticks` (SVG and, through it,
 the native raster/PNG/PDF path), the static colorbars and pyplot's
 `get_xticks` all consume — so a static export ticks a zoomed log axis where the

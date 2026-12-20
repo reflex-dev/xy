@@ -314,21 +314,33 @@ class Artist:
     def set_markeredgecolor(self, color: Any) -> None:
         for entry in self._marker_entries():
             style = entry["kwargs"]
+            # The width authored for this entry survives an edge-color round
+            # trip through "none": the reset removes the stroke, and a later
+            # color restores that width, not the rc default.
+            kept = self.__dict__.setdefault("_kept_edge_widths", {})
             if isinstance(color, str) and color.lower() == "none":
                 style.pop("stroke", None)
                 if self._marker_in_points(entry):
-                    style.pop("_mpl_marker_stroke_points", None)
+                    points = style.pop("_mpl_marker_stroke_points", None)
+                    if points is not None:
+                        kept[id(entry)] = float(points)
                     continue
                 old_width = float(style.get("stroke_width", 0.0))
+                if "stroke_width" in style:
+                    kept[id(entry)] = old_width
                 style.pop("stroke_width", None)
                 style["size"] = max(0.0, float(style.get("size", 0.0)) - old_width)
             else:
                 if self._marker_in_points(entry):
                     style.setdefault(
-                        "_mpl_marker_stroke_points", float(rcParams["lines.markeredgewidth"])
+                        "_mpl_marker_stroke_points",
+                        kept.pop(id(entry), float(rcParams["lines.markeredgewidth"])),
                     )
                 elif "stroke_width" not in style:
-                    width = float(rcParams["lines.markeredgewidth"]) * self._axes._point_scale()
+                    width = kept.pop(
+                        id(entry),
+                        float(rcParams["lines.markeredgewidth"]) * self._axes._point_scale(),
+                    )
                     style["stroke_width"] = width
                     style["size"] = float(style.get("size", 0.0)) + width
                 style["stroke"] = resolve_color(color)

@@ -565,15 +565,18 @@ def test_set_xticks_accepts_date_strings_on_a_date_axis():
     ax3.plot([0, 1], [0, 1])
     with pytest.raises(ValueError):
         ax3.set_xticks(["2024-01-01"])  # a linear axis reads no date strings
-    mpl = pytest.importorskip("matplotlib")
-    _, mpl_ax = mpl.pyplot.subplots()
-    mpl_ax.plot(_DATES, [1, 2, 3])
-    mpl_ax.set_xticks(["2024-01-01", "2024-01-03"])
-    assert list(mpl_ax.get_xticks()) == [
-        mpl.dates.date2num(dt.datetime(2024, 1, 1)),
-        mpl.dates.date2num(dt.datetime(2024, 1, 3)),
-    ]
-    mpl.pyplot.close("all")
+    mplt = pytest.importorskip("matplotlib.pyplot")
+    mdates = pytest.importorskip("matplotlib.dates")
+    _, mpl_ax = mplt.subplots()
+    try:
+        mpl_ax.plot(_DATES, [1, 2, 3])
+        mpl_ax.set_xticks(["2024-01-01", "2024-01-03"])
+        assert list(mpl_ax.get_xticks()) == [
+            mdates.date2num(dt.datetime(2024, 1, 1)),
+            mdates.date2num(dt.datetime(2024, 1, 3)),
+        ]
+    finally:
+        mplt.close("all")
 
 
 def test_fill_between_accepts_datetimes_and_keeps_the_time_axis():
