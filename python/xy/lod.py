@@ -159,11 +159,18 @@ def normalize_window(
         raise ValueError("view window bounds must be finite")
     lo_x, hi_x = min(vals[0], vals[1]), max(vals[0], vals[1])
     lo_y, hi_y = min(vals[2], vals[3]), max(vals[2], vals[3])
-    if require_area and (hi_x - lo_x < sys.float_info.min or hi_y - lo_y < sys.float_info.min):
-        # Zero and subnormal spans alike: everything downstream divides by the
-        # span (the drill ladder's level, the grid's cell width, the client's
-        # data->clip map), and a subnormal has no finite reciprocal in f64.
-        raise ValueError("view window must have non-zero width and height")
+    if require_area:
+        for lo, hi in ((lo_x, hi_x), (lo_y, hi_y)):
+            span = hi - lo
+            # Zero and subnormal spans alike: everything downstream divides
+            # by the span (the drill ladder's level, the grid's cell width,
+            # the client's data->clip map). Some subnormals still have a
+            # finite reciprocal; rejecting them all keeps every accepted span
+            # a normal double, so no downstream quotient can overflow. The
+            # span itself can also overflow to inf between two finite bounds
+            # (±1.7e308), and that passes the smallness test — reject it too.
+            if not (span >= sys.float_info.min) or not math.isfinite(span):
+                raise ValueError("view window must have non-zero width and height")
     return lo_x, hi_x, lo_y, hi_y
 
 

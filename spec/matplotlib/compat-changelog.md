@@ -18,9 +18,15 @@ levels: no family level changes; the option-level moves are `pcolormesh`/
 - Matplotlib's Artist-level keywords (`zorder`, `clip_on`, `rasterized`,
   `antialiased`/`aa`, `snap`, `gid`, `url`, `picker`, `in_layout`,
   `agg_filter`, `sketch_params`, `path_effects`, ...) move from *unsupported*
-  (`TypeError`) to *accepted no-op* on every plotting method; `visible=False`
-  hides the returned artists. `pcolormesh(antialiased=False)` and
-  `quiver(zorder=)`, previously rejected as material options, are now no-ops.
+  (`TypeError`) to *accepted no-op* on the plotting methods, and
+  `visible=False` hides the returned artists. Methods that already consumed
+  one of these names keep their contract (`ARTIST_KWARG_KEEP`): `annotate()`
+  and `clabel()` honor `zorder`; `pcolormesh()`/`pcolor()`/`pcolorfast()`
+  honor `rasterized` (`True` on a non-uniform mesh still raises);
+  `imshow()`/`matshow()` consume `clip_on` and raise for `clip_on=False`;
+  `set_title`/`set_xlabel`/`set_ylabel` apply `visible=False` to the stored
+  text. `pcolormesh(antialiased=False)` and `quiver(zorder=)`, previously
+  rejected as material options, are now no-ops.
 - `legend()` gains the `handles=`/`labels=` keyword forms, integer `loc`
   codes, tuple `loc`, and proxy handles (`plt.Line2D`, `plt.Patch`,
   `plt.Rectangle` constructors).

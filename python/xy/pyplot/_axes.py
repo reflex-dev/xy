@@ -4640,6 +4640,18 @@ class Axes(PlotTypeMixin):
             props["type_"] = "time"
             self._axis_props(axis)["type_"] = "time"
             return unit_converted_values(ticks)
+        if (
+            isinstance(ticks, (list, tuple, np.ndarray))
+            and len(ticks)
+            and all(isinstance(tick, str) for tick in ticks)
+            and self._axis_holds_datetimes(axis)
+        ):
+            # Date strings on a date axis, as set_xlim() reads them through
+            # Matplotlib's registry-parsed converter. Anything unparseable is
+            # left for float() to reject below.
+            converted = [self._data_coordinate(tick, axis) for tick in ticks]
+            if all(value is not None for value in converted):
+                return converted
         return ticks
 
     def _limit_coordinate(self, value: Any, axis: str) -> float:
@@ -7199,9 +7211,15 @@ class Axes(PlotTypeMixin):
             return np.asarray([], dtype=float)
         locator = host._tickers.get((key, "major_locator"))
         if locator is not None:
-            ticks = np.asarray(locator.tick_values(lo, hi), dtype=float).reshape(-1)
-            pad = (hi - lo) * 1e-9
-            return ticks[(ticks >= lo - pad) & (ticks <= hi + pad)]
+            # Same fallback as rendering: a locator without a usable
+            # tick_values() (abstract Locator, pandas' period locators)
+            # leaves the axis kind's own ticks in place instead of raising.
+            located = _locator_tick_values(
+                locator, lo, hi, datetime_axis=self._axis_holds_datetimes(axis)
+            )
+            if located is not None:
+                pad = (hi - lo) * 1e-9
+                return located[(located >= lo - pad) & (located <= hi + pad)]
         if props.get("type_") == "log":
             return np.asarray(_log_ticks(float(lo), float(hi))[0], dtype=float)
         return np.asarray(_linear_ticks(float(lo), float(hi))[0], dtype=float)
@@ -7313,13 +7331,14 @@ class Axes(PlotTypeMixin):
         # Keyword form: legend(handles=..., labels=...), legend(handles=...)
         # (labels read off the handles), or legend(labels=...); each means the
         # same as its positional spelling.
-        if "handles" in kwargs or "labels" in kwargs:
+        # ``None`` for either keyword is Matplotlib's "not given".
+        keyword_handles = kwargs.pop("handles", None)
+        keyword_labels = kwargs.pop("labels", None)
+        if keyword_handles is not None or keyword_labels is not None:
             if args:
                 raise TypeError(
                     "legend() takes handles/labels positionally or as keywords, not both"
                 )
-            keyword_handles = kwargs.pop("handles", None)
-            keyword_labels = kwargs.pop("labels", None)
             if keyword_handles is not None and keyword_labels is not None:
                 args = tuple([list(keyword_handles), list(keyword_labels)])
             elif keyword_handles is not None:
@@ -7893,9 +7912,16 @@ class Axes(PlotTypeMixin):
                     # constant through automatic legend-item derivation.
                     kw["_legend_trace_size"] = True
                 if "_artist_alpha" in kw:
-                    # pyplot alpha overrides intrinsic RGBA. Core opacity is
-                    # an independent multiplier, so do not apply it twice.
-                    kw["opacity"] = 1.0
+                    if kw.get("opacity") == 0.0:
+                        # Hidden (``set_visible(False)`` wrote zero opacity):
+                        # the alpha override would paint the marks at alpha,
+                        # so leave only the opacity for the core to honor.
+                        kw.pop("_artist_alpha")
+                    else:
+                        # pyplot alpha overrides intrinsic RGBA. Core opacity
+                        # is an independent multiplier, so do not apply it
+                        # twice.
+                        kw["opacity"] = 1.0
                 domain = kw.pop("domain", None)  # vmin/vmax → the color channel window
                 levels = e.get("discrete_levels")
                 if levels is not None and "colormap" in kw and not isinstance(kw.get("color"), str):
@@ -10479,21 +10505,43 @@ def _handle_label(handle: Any) -> str:
     return "" if label is None else str(label)
 
 
+# Parts of the containers that are not Artists themselves (ErrorbarContainer,
+# StemContainer, StreamplotSet, ...). Each may hold one artist or a sequence.
+_CONTAINER_PART_ATTRIBUTES = (
+    "lines",
+    "arrows",
+    "patches",
+    "wedges",
+    "texts",
+    "markerline",
+    "stemlines",
+    "baseline",
+)
+
+
 def _hide_artists(result: Any) -> None:
-    """Apply ``visible=False`` to whatever a plotting call returned."""
+    """Apply ``visible=False`` to whatever a plotting call returned.
+
+    Handles a bare artist, the lists/tuples ``plot``/``hist``/``pie`` return,
+    the dicts ``boxplot``/``violinplot`` return, and containers that expose
+    their parts as attributes (``StemContainer.markerline``,
+    ``StreamplotSet.lines``, ``ErrorbarContainer.lines``).
+    """
+    if result is None:
+        return
     if hasattr(result, "set_visible"):
         result.set_visible(False)
+        return
+    if isinstance(result, Mapping):
+        for item in result.values():
+            _hide_artists(item)
         return
     if isinstance(result, (list, tuple)):
         for item in result:
             _hide_artists(item)
         return
-    # Containers that are not Artists themselves (ErrorbarContainer,
-    # StreamplotSet, ...) expose their parts through these attributes.
-    for attribute in ("lines", "arrows", "patches", "wedges", "texts"):
-        parts = getattr(result, attribute, None)
-        if isinstance(parts, (list, tuple)):
-            _hide_artists(parts)
+    for attribute in _CONTAINER_PART_ATTRIBUTES:
+        _hide_artists(getattr(result, attribute, None))
 
 
 def _accept_artist_kwargs(method: Any, keep: frozenset[str]) -> Any:

@@ -1596,10 +1596,13 @@ class PayloadMixin(_Host):
         # ship grid-only and record the overlay omission (§28: no silent caps).
         oversized = int(t.n_points) > _U32_MAX
         if oversized:
-            visible = int(t.n_points)
+            # Same binning space as every other branch (§28: scale
+            # coordinates on a nonlinear axis), and `visible` counts the rows
+            # that were binned — the finite-channel rows, not the column.
+            visible = int(len(xs))
             sel = np.empty(0, dtype=np.uint32)
             sample_sel = None
-            grid = kernels.bin_2d(xs, ys, xr[0], xr[1], yr[0], yr[1], w, h)
+            grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
         elif full_identity and not pw.point_overlay:
             # Raster export: no overlay is drawn, so take the plain grid kernel
             # instead of the fused grid+sample variants below. `bin_2d` is the

@@ -228,13 +228,14 @@ class Artist:
                 args[x_index], args[y_index] = convert(args[x_index], args[y_index])
             entry["args"] = tuple(args)
 
-        move(self._entry)
-        for companion in self._companion_entries():
-            if companion is not self._entry:
-                move(companion)
-        for marker_entry in self._marker_entries():
-            if marker_entry is not self._entry:
-                marker_entry["x"], marker_entry["y"] = convert(marker_entry["x"], marker_entry["y"])
+        # A ``Line2D`` lists its marker overlay among its companions, so the
+        # two sources are merged by identity: each mark moves exactly once.
+        moved: list[dict[str, Any]] = []
+        for entry in (self._entry, *self._companion_entries(), *self._marker_entries()):
+            if any(entry is seen for seen in moved):
+                continue
+            moved.append(entry)
+            move(entry)
         self._transform = transform
         self._touch()
 
@@ -300,21 +301,37 @@ class Artist:
 
     set_mfc = set_markerfacecolor
 
+    @staticmethod
+    def _marker_in_points(entry: dict[str, Any]) -> bool:
+        """True for a legend proxy's marker, which keeps Matplotlib point units.
+
+        A plotted marker overlay holds output pixels (``size``/``stroke_width``)
+        scaled at the owning figure's DPI; a proxy owns no axes, so its marker
+        stays in points (``_mpl_marker_*_points``) until a legend attaches it.
+        """
+        return "_mpl_marker_size_points" in entry["kwargs"]
+
     def set_markeredgecolor(self, color: Any) -> None:
         for entry in self._marker_entries():
+            style = entry["kwargs"]
             if isinstance(color, str) and color.lower() == "none":
-                old_width = float(entry["kwargs"].get("stroke_width", 0.0))
-                entry["kwargs"].pop("stroke", None)
-                entry["kwargs"].pop("stroke_width", None)
-                entry["kwargs"]["size"] = max(
-                    0.0, float(entry["kwargs"].get("size", 0.0)) - old_width
-                )
+                style.pop("stroke", None)
+                if self._marker_in_points(entry):
+                    style.pop("_mpl_marker_stroke_points", None)
+                    continue
+                old_width = float(style.get("stroke_width", 0.0))
+                style.pop("stroke_width", None)
+                style["size"] = max(0.0, float(style.get("size", 0.0)) - old_width)
             else:
-                if "stroke_width" not in entry["kwargs"]:
+                if self._marker_in_points(entry):
+                    style.setdefault(
+                        "_mpl_marker_stroke_points", float(rcParams["lines.markeredgewidth"])
+                    )
+                elif "stroke_width" not in style:
                     width = float(rcParams["lines.markeredgewidth"]) * self._axes._point_scale()
-                    entry["kwargs"]["stroke_width"] = width
-                    entry["kwargs"]["size"] = float(entry["kwargs"].get("size", 0.0)) + width
-                entry["kwargs"]["stroke"] = resolve_color(color)
+                    style["stroke_width"] = width
+                    style["size"] = float(style.get("size", 0.0)) + width
+                style["stroke"] = resolve_color(color)
         self._touch()
 
     set_mec = set_markeredgecolor
@@ -323,6 +340,9 @@ class Artist:
         # Matplotlib specifies Line2D marker size in points; xy's scatter mark
         # consumes output-pixel diameters at the owning figure's DPI.
         for entry in self._marker_entries():
+            if self._marker_in_points(entry):
+                entry["kwargs"]["_mpl_marker_size_points"] = float(size)
+                continue
             stroke_width = float(entry["kwargs"].get("stroke_width", 0.0))
             entry["kwargs"]["size"] = float(size) * self._axes._point_scale() + stroke_width
         self._touch()

@@ -23,9 +23,14 @@ binary attachments the reply's spec entries index into by position.
   field, or a value that fails coercion returns `None`. Coercion failure
   includes the oversized-integer case: JSON admits an integer literal of any
   length, and `float()` on one past the f64 ceiling raises `OverflowError`
-  rather than `ValueError`, so every numeric field — window bounds, `px`/`w`/
-  `h`, polygon points, legend categories — rejects it like any other bad
-  value. Client-supplied data never raises; exceptions from *user callbacks*
+  rather than `ValueError`, so every `float()`-coerced field — window
+  bounds, `px`/`w`/`h`, view ranges, polygon points — rejects it like any
+  other bad value. The integer fields (`trace`, `index`, `drill_seq`, legend
+  `category`) go through `operator.index` instead, which has no ceiling; an
+  oversized one fails the range check that follows — an unknown trace or
+  category drops the message, an out-of-range row or drill seq answers
+  `row: null` like any other out-of-range index. Client-supplied
+  data never raises; exceptions from *user callbacks*
   do propagate. A dropped
   message mutates nothing: `type` is checked before any other field is read,
   and every kind validates its whole payload before touching drill
@@ -92,10 +97,15 @@ covering texture stands, however blurry; traces with no recorded counts
 always request.
 
 Window bounds pass through `lod.normalize_window`, which rejects non-finite
-values and spans below the smallest normal double (`sys.float_info.min`):
-every consumer divides by the span — the drill ladder's level, the grid's
-cell width, the client's data→clip map — and a subnormal span has no finite
-reciprocal in f64, so such a request is dropped with no drill-state change.
+values, spans below the smallest normal double (`sys.float_info.min`), and
+spans that overflow to infinity between two finite bounds (`-1.7e308` to
+`1.7e308`): every consumer divides by the span — the drill ladder's level,
+the grid's cell width, the client's data→clip map. Some subnormal spans
+still have a finite reciprocal (`1e-308` does) and some do not (`5e-324`
+overflows), so the guard rejects the whole class rather than the overflow
+case alone: every accepted span is then a *normal* double, an invariant
+each downstream quotient can rely on. Such a request is dropped with no
+drill-state change.
 A normal span that still out-resolves the power-of-two ladder
 (`lod.aligned_window`: the extent-to-span quotient overflows, or a block
 would fall below an ulp) drills the raw view window instead of a padded one.
@@ -135,11 +145,16 @@ picks every row it shows and lets only its primary row (the first, as in
 **`view_change`** — a per-axis `ranges` map (`{axisId: [lo, hi]}`) plus a
 `source` string (default `"view"`, stringified kernel-side), the changed `axes`,
 a `phase` (default `"end"`), and an `interaction_id`; a legacy `{x0, x1, y0, y1}`
-message with no `ranges` is still accepted and normalized kernel-side. Each
-range is coerced with `float()`, must be finite, and is stored ascending — a
-flipped pair is reordered, a zero-span pair rejects the whole event — so the
-cache holds only what `Figure.state_patch_message` accepts and `view_state()`
-output always feeds back into a state patch (view-state.md §5.1). There is
+message with no `ranges` is still accepted and normalized kernel-side. Entries
+whose axis id the figure does not declare are discarded before anything else
+is read — they name nothing the cache holds, so their shape neither validates
+nor invalidates the event (the declared entries beside them still commit).
+Each remaining range is coerced with `float()`, must be finite, and is
+stored ascending — a flipped pair is reordered, a zero-span pair rejects the
+whole event — so the cache holds only what `Figure.state_patch_message`
+accepts and `view_state()` output always feeds back into a state patch
+(view-state.md §5.1); the ascending-storage normalization is the cache's own
+rule, where a state patch is asked for finite, non-zero pairs only. There is
 no `view_change` interaction flag: the client sends `phase: "end"` events
 unconditionally (rAF-coalesced — one message per gesture; they feed the
 kernel's `view_state()` cache, view-state.md §5.1) and streams `"update"`

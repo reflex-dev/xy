@@ -150,6 +150,35 @@ def test_line2d_proxy_constructs_and_freezes_a_legend_swatch() -> None:
         plt.Line2D([0], [0], glow=True)
 
 
+def test_line2d_proxy_marker_setters_keep_point_units_until_attach() -> None:
+    # A proxy owns no axes (no DPI yet), so its marker setters must not reach
+    # for ``Axes._point_scale``; they write points the legend scales at attach.
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    proxy = plt.Line2D([0], [0], color="r", marker="o", label="points")
+    proxy.set_markersize(10)
+    proxy.set_markeredgecolor("k")
+    proxy.set_markerfacecolor("b")
+    only = plt.Line2D([0], [0], marker="s", linestyle="none", label="squares")
+    only.set_markersize(3)
+    only.set_markeredgecolor("none")
+    legend = ax.legend(handles=[proxy, only])
+    items = {item["name"]: item for item in legend.spec()["items"]}
+    scale = ax._point_scale()
+    marker = items["points"]["style"]["legend_marker"]
+    assert marker["color"] == "#0000ff" and marker["stroke"] == "#000000"
+    assert marker["size"] == pytest.approx((10 + 1) * scale)  # mew default 1pt
+    assert marker["stroke_width"] == pytest.approx(1 * scale)
+    assert items["squares"]["kind"] == "scatter"
+    assert items["squares"]["style"]["size"] == pytest.approx(3 * scale)
+    assert "stroke" not in items["squares"]["style"]
+    proxy.set_markeredgecolor("none")
+    legend = ax.legend(handles=[proxy])
+    marker = legend.spec()["items"][0]["style"]["legend_marker"]
+    assert "stroke" not in marker and marker["size"] == pytest.approx(10 * scale)
+    _svg(fig)
+
+
 def test_patch_and_rectangle_proxies_are_legend_handles() -> None:
     fig, ax = plt.subplots()
     ax.plot([0, 1], [0, 1])
@@ -283,6 +312,54 @@ def test_visible_false_hides_the_returned_artists() -> None:
     text.set_visible(True)
     ax._chart = None
     assert "HIDDEN" in _svg(fig)
+
+
+def test_visible_false_hides_dict_and_container_results() -> None:
+    """boxplot/violinplot return dicts; stem and streamplot return containers
+    whose parts are attributes, not sequences; all must end up hidden."""
+    rng = np.random.default_rng(0)
+    fig, ax = plt.subplots()
+    box = ax.boxplot([rng.normal(size=20), rng.normal(size=20)], visible=False)
+    violin = ax.violinplot([rng.normal(size=20)], visible=False)
+    stem = ax.stem([0, 1, 2], [2, 1, 3], visible=False)
+    y, x = np.mgrid[-1:1:6j, -1:1:6j]
+    streams = ax.streamplot(x, y, -y, x, visible=False, zorder=4)  # zorder: compat-noop
+    for artist in [a for parts in box.values() for a in parts]:
+        assert not artist.get_visible()
+    assert not violin["cmins"].get_visible() and not violin["bodies"][0].get_visible()
+    assert not stem.markerline.get_visible() and not stem.baseline.get_visible()
+    assert not streams.lines.get_visible() and not streams.arrows.get_visible()
+    assert {entry["kwargs"].get("opacity") for entry in ax._entries} == {0.0}
+    assert streams.lines.get_visible() is False
+    stem.markerline.set_visible(True)
+    assert stem.markerline.get_visible()
+
+
+def test_visible_false_hides_a_scatter_that_also_sets_alpha() -> None:
+    fig, ax = plt.subplots()
+    collection = ax.scatter([0, 1], [0, 1], alpha=0.5, visible=False)
+    hidden = _svg(fig)
+    assert all('fill-opacity="0"' in circle for circle in re.findall(r"<circle[^>]*>", hidden))
+    collection.set_visible(True)
+    ax._chart = None
+    shown = _svg(fig)
+    assert 'fill-opacity="0.5"' in shown  # alpha is back once visible again
+    assert 'fill-opacity="0"' not in shown
+
+
+def test_legend_none_keywords_mean_the_automatic_legend() -> None:
+    """Matplotlib treats legend(labels=None) / legend(handles=None, labels=None)
+    as legend(): every labeled artist, nothing raised."""
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label="a")
+    ax.plot([0, 1], [1, 0], label="b")
+    ax.legend(labels=None)
+    assert "a" in _svg(fig) and "b" in _svg(fig)
+    ax.legend(handles=None, labels=None, loc="upper left")
+    assert "b" in _svg(fig)
+    # None keywords still cannot be combined with positional handles/labels.
+    with pytest.raises(TypeError):
+        ax.legend(["x", "y"], labels=["x", "y"])
 
 
 def test_annotate_and_clabel_keep_honoring_zorder() -> None:
@@ -469,11 +546,33 @@ def test_errorbar_capthick_and_marker_style_kwargs() -> None:
         [0, 1], [0, 1], yerr=0.1, fmt="o", capsize=3, capthick=2, mfc="w", mec="k", mew=1.5
     )
     caps = container.lines[1]
-    assert caps and all(cap._entry["_mpl_line_marker_stroke_points"] == 2.0 for cap in caps)
+    # Matplotlib: capthick is an alias of markeredgewidth, and an explicit
+    # mew/markeredgewidth overrides it (errorbar() docs, "For backwards
+    # compatibility, if mew or markeredgewidth are given, then they will
+    # over-ride capthick").
+    assert caps and all(cap._entry["_mpl_line_marker_stroke_points"] == 1.5 for cap in caps)
     (marker_entry,) = container.lines[0]._marker_entries()
     assert marker_entry["kwargs"]["color"] == "#ffffff"
     assert marker_entry["kwargs"]["stroke"] == "#000000"
     assert marker_entry["kwargs"]["stroke_width"] == pytest.approx(1.5 * ax._point_scale())
+
+
+def test_errorbar_cap_width_precedence_matches_matplotlib() -> None:
+    _fig, ax = plt.subplots()
+
+    def cap_widths(**kwargs):
+        caps = ax.errorbar([0, 1], [0, 1], yerr=0.1, capsize=3, **kwargs).lines[1]
+        return {cap._entry["_mpl_line_marker_stroke_points"] for cap in caps}
+
+    assert cap_widths(capthick=2) == {2.0}  # capthick alone
+    assert cap_widths(capthick=2, mew=1.5) == {1.5}  # explicit mew wins
+    assert cap_widths(capthick=2, markeredgewidth=0.5) == {0.5}
+    assert cap_widths() == {float(plt.rcParams["lines.markeredgewidth"])}  # mpl default
+    mpl = _matplotlib()
+    _, mpl_ax = mpl.pyplot.subplots()
+    mpl_caps = mpl_ax.errorbar([0, 1], [0, 1], yerr=0.1, capsize=3, capthick=2, mew=1.5).lines[1]
+    assert {cap.get_markeredgewidth() for cap in mpl_caps} == {1.5}
+    mpl.pyplot.close("all")
 
 
 def test_colorbar_fraction_is_an_accepted_noop() -> None:
@@ -651,6 +750,34 @@ def test_partial_grid_records_its_dimensions_for_tight_layout() -> None:
     assert partial[0][0] < 0.5 < partial[1][0]
 
 
+def test_ratioed_grid_then_numbered_subplot_keeps_layout_calls_working() -> None:
+    """subplots(width_ratios=) followed by add_subplot(2, 2, 4): the figure
+    adopts the 2x2 grid for chrome sizing and drops the 1x3 ratios instead
+    of letting tight_layout()/subplots_adjust() trip over the mismatch."""
+    fig, axes = plt.subplots(1, 3, width_ratios=[1, 2, 1])
+    for ax in axes:
+        ax.plot([0, 1])
+    corner = fig.add_subplot(2, 2, 4)
+    corner.plot([1, 0])
+    assert (fig._nrows, fig._ncols) == (2, 2)
+    assert fig._width_ratios is None and fig._height_ratios is None
+    fig.tight_layout()
+    fig.subplots_adjust(left=0.2)
+    fig.savefig(BytesIO(), format="png")
+    assert len(fig.axes) == 4
+    # A gridspec span keeps re-resolving from its own gridspec ratios.
+    fig = plt.figure()
+    grid = fig.add_gridspec(2, 3, width_ratios=[1, 2, 1])
+    wide = fig.add_subplot(grid[0, :])
+    fig.add_subplot(grid[1, 0])
+    fig.add_subplot(2, 2, 4)
+    fig.tight_layout()
+    fig.subplots_adjust(wspace=0.5)
+    cell = fig.axes[1].get_position()
+    assert wide.get_position().width > 2 * cell.width  # still the full-row span
+    fig.savefig(BytesIO(), format="png")
+
+
 def test_get_cmap_lut_resamples_qualitative_palettes_like_matplotlib() -> None:
     mpl = _matplotlib()
     mpl.use("Agg")
@@ -669,6 +796,26 @@ def test_get_cmap_lut_resamples_qualitative_palettes_like_matplotlib() -> None:
         "#e377c2",
         "#17becf",
     ]
+
+
+def test_get_cmap_returns_colormap_objects_unchanged_and_registry_matches() -> None:
+    # Matplotlib's pyplot.get_cmap passes a Colormap instance through and
+    # applies ``lut`` to names only; resampling would drop set_bad/under/over.
+    cmap = plt.get_cmap("viridis")
+    cmap.set_bad("red")
+    assert plt.get_cmap(cmap) is cmap
+    assert plt.get_cmap(cmap, 8) is cmap
+    assert plt.cm.get_cmap(cmap, 8) is cmap
+    listed = plt.get_cmap("tab10", 4)
+    assert plt.get_cmap(listed, 2) is listed
+    # ``plt.colormaps[name]`` hands out the same objects as ``get_cmap(name)``.
+    registry = plt.colormaps["Set2"]
+    assert type(registry).__name__ == "ListedColormap" and registry.name == "Set2"
+    assert registry.N == plt.get_cmap("Set2").N == 8
+    np.testing.assert_allclose(registry(np.arange(8)), plt.get_cmap("Set2")(np.arange(8)))
+    assert plt.colormaps["viridis"].name == plt.get_cmap("viridis").name == "viridis"
+    with pytest.raises(ValueError, match="unsupported colormap"):
+        plt.colormaps["no_such_palette"]
 
 
 @pytest.mark.parametrize("align", ["left", "right", "mid"])
@@ -710,9 +857,53 @@ def test_hist_align_bar_rectangles_match_matplotlib(align: str, rwidth) -> None:
     ],
 )
 def test_hlines_vlines_colors_read_names_first_and_rgba_tuples_whole(colors, expected) -> None:
+    """One line: a color sequence cycles onto it from its first entry; a
+    numeric 3-/4-tuple is one RGB(A) color, never three or four lines' worth."""
     _fig, ax = plt.subplots()
     assert ax.hlines(0.5, 0, 1, colors=colors)._entry["kwargs"]["color"] == expected
     assert ax.vlines(0.5, 0, 1, colors=colors)._entry["kwargs"]["color"] == expected
+
+
+def test_hlines_vlines_honor_per_line_colors() -> None:
+    """A ``colors`` sequence paints each line, cycling as LineCollection does,
+    under one handle whose mutations move every color group."""
+    fig, ax = plt.subplots()
+    lines = ax.hlines([1, 2, 3, 4, 5], 0, 1, colors=["red", "green"], label="h")
+    entries = lines._owned_entries()
+    assert [(e["kwargs"]["color"], len(e["args"][0])) for e in entries] == [
+        ("red", 3),
+        ("green", 2),
+    ]
+    assert [e["kwargs"].get("name") for e in entries] == ["h", None]  # one legend item
+    assert lines.get_facecolors().tolist() == [[1.0, 0.0, 0.0, 1.0]]  # first color, as mpl
+    svg = _svg(fig)
+    # 3 red lines + the legend swatch in the first color (as Matplotlib's
+    # LineCollection handler draws it), 2 green lines.
+    assert svg.count('stroke="red"') == 4 and svg.count('stroke="green"') == 2
+    lines.set_visible(False)
+    assert {e["kwargs"]["opacity"] for e in entries} == {0.0}
+    lines.set_alpha(0.25)
+    lines.set_visible(True)
+    assert {e["kwargs"]["opacity"] for e in entries} == {0.25}
+    # vlines: RGB tuples per line, dashes cut per color group, companion removal.
+    fig, ax = plt.subplots()
+    dashed = ax.vlines([1, 2, 3], 0, 1, colors=[(1, 0, 0), (0, 1, 0), (0, 0, 1)], linestyles="--")
+    assert [e["kwargs"]["color"] for e in dashed._owned_entries()] == [
+        "rgb(255,0,0)",
+        "rgb(0,255,0)",
+        "rgb(0,0,255)",
+    ]
+    assert all(len(e["args"][0]) > 1 for e in dashed._owned_entries())  # dash pieces
+    assert len(ax._entries) == 3
+    dashed.remove()
+    assert ax._entries == []
+    with pytest.raises(ValueError):
+        ax.hlines([1, 2], 0, 1, colors=[])
+    mpl = _matplotlib()
+    _, mpl_ax = mpl.pyplot.subplots()
+    mpl_colors = mpl_ax.hlines([1, 2, 3, 4, 5], 0, 1, colors=["red", "green"]).get_colors()
+    assert mpl_colors.shape == (2, 4)  # Matplotlib keeps the cycle, not the first entry
+    mpl.pyplot.close("all")
 
 
 @pytest.mark.parametrize("align", ["center", "edge"])

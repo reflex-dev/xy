@@ -124,6 +124,35 @@ def _float(value: Any) -> float:
     return float(value)
 
 
+def _segment_color_groups(colors: Any, n: int, where: str) -> list[tuple[str, np.ndarray]]:
+    """``hlines``/``vlines`` ``colors`` as ``(css color, segment indices)`` groups.
+
+    A name or one RGB(A) tuple colors every segment; a sequence is cycled
+    over the segments the way Matplotlib's LineCollection cycles it, and the
+    groups keep first-appearance order so the first color owns the primary
+    entry (the one legends and ``get_facecolors()`` read).
+    """
+    if colors is None or isinstance(colors, str) or _is_rgba_channels(colors):
+        single = resolve_color(rcParams["lines.color"] if colors is None else colors)
+        if single is None:
+            raise ValueError(f"{where} colors must not be None")
+        return [(single, np.arange(n))]
+    # Resolve the entries one by one: handed the whole sequence,
+    # ``resolve_color`` reads a 3- or 4-tuple list as one RGB(A) spec.
+    sequence: list[str] = []
+    for color in colors:
+        resolved = resolve_color(color)
+        if resolved is None:
+            raise ValueError(f"{where} colors entries must not be None")
+        sequence.append(resolved)
+    if not sequence:
+        raise ValueError(f"{where} colors must be a non-empty sequence of colors")
+    groups: dict[str, list[int]] = {sequence[0]: []}  # no lines: one empty entry
+    for index in range(n):
+        groups.setdefault(sequence[index % len(sequence)], []).append(index)
+    return [(color, np.asarray(indices, dtype=np.intp)) for color, indices in groups.items()]
+
+
 def _masked_float(value: Any) -> np.ndarray:
     return np.ma.asarray(value, dtype=np.float64).filled(np.nan)
 
@@ -1370,11 +1399,11 @@ class PlotTypeMixin:
     ) -> PolyCollection:
         """Horizontal line segments from ``xmin`` to ``xmax`` at each ``y``.
 
-        ``colors`` (a scalar or sequence; the first entry wins) and
-        ``linestyles`` style the segments; supported keywords are
-        ``linewidth``/``linewidths``/``lw``, ``alpha``, ``data``, and
-        ``transform``. Dashed linestyles are emitted as data-space
-        sub-segments. Unsupported keywords raise loudly.
+        ``colors`` (a name, one RGB(A) tuple, or a per-line sequence cycled
+        over the lines as Matplotlib does) and ``linestyles`` style the
+        segments; supported keywords are ``linewidth``/``linewidths``/``lw``,
+        ``alpha``, ``data``, and ``transform``. Dashed linestyles are emitted
+        as data-space sub-segments. Unsupported keywords raise loudly.
         """
         width = kwargs.pop("linewidth", kwargs.pop("linewidths", kwargs.pop("lw", 1.2)))
         alpha = kwargs.pop("alpha", None)
@@ -1394,35 +1423,49 @@ class PlotTypeMixin:
         if transform not in (None, "yaxis transform"):
             sx0, sy0 = self._transform_points(sx0, sy0, transform)
             sx1, sy1 = self._transform_points(sx1, sy1, transform)
-        if dash_pattern is not None:
-            sx0, sy0, sx1, sy1 = _dashed_segments(sx0, sy0, sx1, sy1, dash_pattern)
-        chosen_color = colors
-        if (
-            chosen_color is not None
-            and not isinstance(chosen_color, str)
-            and len(chosen_color)
-            # A single RGB(A) tuple (``colors=plt.cm.tab10(3)``) is one color,
-            # not a per-line sequence, exactly as ``vlines`` reads it. Strings
-            # are numpy scalars too, so a 3- or 4-name list must be excluded.
-            and not _is_rgba_channels(chosen_color)
-        ):
-            chosen_color = chosen_color[0]
-        entry = self._add(
-            "@mark",
-            {
-                "factory": "segments",
-                "args": (sx0, sy0, sx1, sy1),
-                "kwargs": {
-                    "color": resolve_color(chosen_color)
-                    if chosen_color is not None
-                    else resolve_color(rcParams["lines.color"]),
-                    "width": _float(np.asarray(width).reshape(-1)[0]),
-                    "opacity": 1.0 if alpha is None else float(alpha),
-                    "name": str(label) if label else None,
-                },
-            },
+        return self._segment_collection(
+            "hlines", (sx0, sy0, sx1, sy1), colors, dash_pattern, width, alpha, label
         )
-        return PolyCollection(self, entry)
+
+    def _segment_collection(
+        self,
+        where: str,
+        segments: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        colors: Any,
+        dash_pattern: Optional[tuple[tuple[float, float], ...]],
+        width: Any,
+        alpha: Any,
+        label: Any,
+    ) -> PolyCollection:
+        """One ``segments`` entry per distinct line color, under one handle.
+
+        The native mark takes one color per entry, so a per-line ``colors``
+        sequence becomes companion entries of the first color's entry; the
+        handle's visibility/alpha/zorder/removal move all of them. Dashes are
+        cut per group so every sub-segment keeps its line's color.
+        """
+        entries: list[dict[str, Any]] = []
+        for color, indices in _segment_color_groups(colors, len(segments[0]), where):
+            sx0, sy0, sx1, sy1 = (values[indices] for values in segments)
+            if dash_pattern is not None:
+                sx0, sy0, sx1, sy1 = _dashed_segments(sx0, sy0, sx1, sy1, dash_pattern)
+            entries.append(
+                self._add(
+                    "@mark",
+                    {
+                        "factory": "segments",
+                        "args": (sx0, sy0, sx1, sy1),
+                        "kwargs": {
+                            "color": color,
+                            "width": _float(np.asarray(width).reshape(-1)[0]),
+                            "opacity": 1.0 if alpha is None else float(alpha),
+                            # One legend item for the collection, as Matplotlib.
+                            "name": str(label) if label and not entries else None,
+                        },
+                    },
+                )
+            )
+        return PolyCollection(self, entries[0], companion_entries=entries[1:])
 
     def vlines(
         self,
@@ -1436,10 +1479,11 @@ class PlotTypeMixin:
     ) -> PolyCollection:
         """Vertical line segments from ``ymin`` to ``ymax`` at each ``x``.
 
-        The vertical twin of ``hlines``: supported keywords are
-        ``linewidth``/``linewidths``/``lw``, ``color``, ``alpha``, ``data``,
-        and ``transform``; dashed linestyles become data-space sub-segments,
-        and unsupported keywords raise loudly.
+        The vertical twin of ``hlines``: ``colors`` is a name, one RGB(A)
+        tuple, or a per-line sequence cycled over the lines; supported
+        keywords are ``linewidth``/``linewidths``/``lw``, ``color``,
+        ``alpha``, ``data``, and ``transform``; dashed linestyles become
+        data-space sub-segments, and unsupported keywords raise loudly.
         """
         data = kwargs.pop("data", None)
         x, ymin, ymax = (_from_data(value, data) for value in (x, ymin, ymax))
@@ -1461,13 +1505,6 @@ class PlotTypeMixin:
         alpha = kwargs.pop("alpha", None)
         linestyles = kwargs.pop("linestyle", kwargs.pop("ls", linestyles))
         color = kwargs.pop("color", colors)
-        if (
-            color is not None
-            and not isinstance(color, str)
-            and len(color)
-            and not _is_rgba_channels(color)
-        ):
-            color = color[0]
         transform = kwargs.pop("transform", None)
         dash_pattern = _dash_segment_pattern("vlines", linestyles)
         if transform == "xaxis transform":
@@ -1478,26 +1515,9 @@ class PlotTypeMixin:
         if transform not in (None, "xaxis transform"):
             sx0, sy0 = self._transform_points(sx0, sy0, transform)
             sx1, sy1 = self._transform_points(sx1, sy1, transform)
-        if dash_pattern is not None:
-            sx0, sy0, sx1, sy1 = _dashed_segments(sx0, sy0, sx1, sy1, dash_pattern)
-        entry = self._add(
-            "@mark",
-            {
-                "factory": "segments",
-                "args": (sx0, sy0, sx1, sy1),
-                "kwargs": {
-                    "color": (
-                        resolve_color(color)
-                        if color is not None
-                        else resolve_color(rcParams["lines.color"])
-                    ),
-                    "width": _float(np.asarray(width).reshape(-1)[0]),
-                    "opacity": 1.0 if alpha is None else float(alpha),
-                    "name": str(label) if label else None,
-                },
-            },
+        return self._segment_collection(
+            "vlines", (sx0, sy0, sx1, sy1), color, dash_pattern, width, alpha, label
         )
-        return PolyCollection(self, entry)
 
     def broken_barh(
         self, xranges: ArrayLike, yrange: tuple[float | str, float], **kwargs: Any
@@ -3365,9 +3385,15 @@ class PlotTypeMixin:
                         # resize keeps the marker size fixed, while a DPI change
                         # re-resolves points to the new output pixels.
                         "_mpl_line_marker_path_points": 2.0 * resolved_capsize,
-                        # Matplotlib: capthick defaults to markeredgewidth.
+                        # Matplotlib: capthick is an alias of markeredgewidth
+                        # and an explicit ``mew``/``markeredgewidth`` wins
+                        # over it; otherwise lines.markeredgewidth.
                         "_mpl_line_marker_stroke_points": float(
-                            rcParams["lines.markeredgewidth"] if capthick is None else capthick
+                            markeredgewidth
+                            if markeredgewidth is not None
+                            else (
+                                rcParams["lines.markeredgewidth"] if capthick is None else capthick
+                            )
                         ),
                     },
                 )
@@ -7260,12 +7286,13 @@ class PlotTypeMixin:
         along the field (``cmap``/``norm`` map array colors). Unbroken
         streamlines and the integration step/error scale controls use the
         adaptive Python integrator. Non-default ``arrowstyle`` and
-        ``minlength`` raise loudly, as do ``transform`` and ``zorder``.
+        ``minlength`` raise loudly, as does ``transform``; ``zorder`` is an
+        accepted compat-noop like every Artist keyword (the ``Axes`` wrapper
+        strips it before this method runs).
         """
+        del zorder  # compat-noop: the Axes Artist-kwarg wrapper strips it (ARTIST_NOOP_KWARGS)
         if transform is not None:
             raise not_implemented("streamplot(transform=...)")
-        if zorder is not None:
-            raise not_implemented("streamplot(zorder=...)")
         _reject_non_default("streamplot", "arrowstyle", arrowstyle, "-|>")
         _reject_non_default("streamplot", "minlength", minlength, 0.1)
         if integration_max_step_scale <= 0.0:

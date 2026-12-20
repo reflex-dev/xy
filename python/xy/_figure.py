@@ -1683,22 +1683,29 @@ class Figure(AnnotationsMixin, PayloadMixin):
 
     # Trace kinds whose emitters route rows through `_log_visible_mask`
     # (`_payload.py`) and therefore drop non-positive coordinates on a log
-    # axis. The rectangle/segment families ship every row and let the client
-    # apply the axis's `nonpositive` policy per endpoint, so nothing is lost
-    # there and nothing to report.
+    # axis under every `nonpositive` policy. The rectangle/segment families
+    # ship every row and let the renderer apply the policy per endpoint
+    # (`clip` to below the visible range, `mask` to not drawn), so nothing is
+    # lost there and nothing to report.
     _LOG_DROPPING_KINDS = frozenset({"scatter", "line", "area", "error_band"})
 
-    def _warn_log_nonpositive_drop(self, axis_id: str) -> None:
+    def _warn_log_nonpositive_drop(self, axis_id: str, policy: Optional[str]) -> None:
         """Log is undefined at zero and below, so those rows are not drawn.
 
         Dropping them is allowed but must never be silent (§28): report the
-        axis, how many rows went, and the two ways out. An explicit
-        `nonpositive=` on the axis is the user stating the policy and
-        silences this (the caller checks it). Zone maps keep the all-positive
-        case O(chunks); the O(n) count runs only on a column that provably
-        holds a value <= 0 (`min` ignores NaN and ±inf, which the finiteness
-        pass drops on every axis regardless).
+        axis, how many rows went, and the ways out. `nonpositive="mask"` is
+        the user stating exactly that policy — masked rows are not drawn —
+        so it is honored silently. `nonpositive="clip"` is honored by the
+        rectangle and segment families only: a point or polyline vertex has
+        nowhere to clip to, so those rows are still dropped and the warning
+        says so instead of letting the setting hide a drop it cannot
+        prevent. Zone maps keep the all-positive case O(chunks); the O(n)
+        count runs only on a column that provably holds a value <= 0 (`min`
+        ignores NaN and ±inf, which the finiteness pass drops on every axis
+        regardless).
         """
+        if policy == "mask":
+            return
         dropped = 0
         total = 0
         for t in self.traces:
@@ -1721,13 +1728,24 @@ class Figure(AnnotationsMixin, PayloadMixin):
         if not dropped:
             return
         which = self._axis_dim(axis_id)
+        if policy == "clip":
+            situation = (
+                f"{axis_id} axis is log-scaled with nonpositive='clip', which clips "
+                "rectangle and segment marks per endpoint but cannot place a point "
+                f"or polyline vertex: {dropped} of {total} scatter/line/area/"
+                "error_band points with non-positive coordinates on it are not "
+                "drawn."
+            )
+        else:
+            situation = (
+                f"{axis_id} axis is log-scaled and {dropped} of {total} points have "
+                "non-positive coordinates on it (log is undefined there), so they "
+                "are not drawn."
+            )
         warnings.warn(
-            f"{axis_id} axis is log-scaled and {dropped} of {total} points have "
-            "non-positive coordinates on it (log is undefined there), so they "
-            f"are not drawn. Pass xy.{which}_axis(type_='log', "
-            "nonpositive='clip') or nonpositive='mask' to state that policy "
-            "explicitly and silence this warning, or type_='symlog' to show "
-            "zero and negative values.",
+            f"{situation} Pass xy.{which}_axis(type_='log', nonpositive='mask') "
+            "to state that policy explicitly and silence this warning, or "
+            "type_='symlog' to show zero and negative values.",
             RuntimeWarning,
             stacklevel=4,
         )
@@ -1812,8 +1830,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         if scale == "log":
             if opts.get("nonpositive") is not None:
                 spec["nonpositive"] = opts["nonpositive"]
-            else:
-                self._warn_log_nonpositive_drop(axis_id)
+            self._warn_log_nonpositive_drop(axis_id, opts.get("nonpositive"))
         if opts.get("reverse"):
             spec["reverse"] = True
         if opts.get("domain") is not None:

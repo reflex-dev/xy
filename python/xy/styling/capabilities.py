@@ -249,19 +249,39 @@ KNOWN_RENDERER_DIVERGENCES: tuple[RendererDivergence, ...] = (
 #: chrome a static file actually contains (`xy._svg.STATIC_STYLED_SLOTS`);
 #: everything else is live-only chrome — a tooltip, a modebar, a crosshair —
 #: and has nothing in a file to style.
-_SLOT_SUBSET_NOTE = (
+_VECTOR_SUBSET_NOTE = (
     "Vector (SVG, PDF) honors font-size, font-weight, font-style, font-family, "
     "letter-spacing, opacity and the text paint (`fill`, or `color`); PDF embeds "
     "no fonts, so font-family there selects a base-14 substitute (serif → Times, "
-    "monospace → Courier, otherwise Helvetica; export.md §9 has the table). The raster "
-    "writer's glyph primitive takes a size and one RGBA paint and nothing else, "
-    "so it honors font-size and the paint only — font-weight, font-style, "
-    "font-family, letter-spacing and opacity are vector-only rather than "
-    "silently approximated. Properties outside the subset stay browser-only."
+    "monospace → Courier, otherwise Helvetica; export.md §9 has the table). "
 )
+#: Slots whose raster writer draws a plain text run: a size and one RGBA
+#: paint, regular face.
+_SLOT_SUBSET_NOTE = (
+    _VECTOR_SUBSET_NOTE + "The raster writer draws this slot with the regular "
+    "atlas face at a size and one RGBA paint, so it honors font-size and the "
+    "paint only — font-weight, font-style, font-family, letter-spacing and "
+    "opacity are vector-only here rather than silently approximated. "
+    "Properties outside the subset stay browser-only."
+)
+#: Slots whose raster writer selects an atlas face
+#: (`_raster._native_font_emphasis`): the title and the axis titles.
+_SLOT_EMPHASIS_NOTE = (
+    _VECTOR_SUBSET_NOTE + "The raster writer selects the bold atlas face for "
+    "font-weight 600 and above (or a bold keyword) and the italic face for "
+    "font-style italic/oblique, so it honors font-size, font-weight, font-style "
+    "and the paint; font-family, letter-spacing and opacity are vector-only "
+    "rather than silently approximated. Properties outside the subset stay "
+    "browser-only."
+)
+_RASTER_EMPHASIS_SLOTS = frozenset({"title", "axis_title"})
 
 _SLOT_EXCEPTIONS: dict[str, tuple[str, str, str]] = {
-    slot: ("partial", f"styles={{{slot!r}: ...}}", _SLOT_SUBSET_NOTE)
+    slot: (
+        "partial",
+        f"styles={{{slot!r}: ...}}",
+        _SLOT_EMPHASIS_NOTE if slot in _RASTER_EMPHASIS_SLOTS else _SLOT_SUBSET_NOTE,
+    )
     for slot in STATIC_STYLED_SLOTS
 }
 _SLOT_EXCEPTIONS["legend"] = (

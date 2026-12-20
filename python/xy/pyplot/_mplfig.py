@@ -486,7 +486,7 @@ class Figure:
                 # add_axes() models unrelated free-form panels as a 1×N row.
                 # A GridSpec-backed span still belongs to its original grid;
                 # retain that geometry for tight_layout/subplots_adjust.
-                self._nrows, self._ncols = spec.nrows, spec.ncols
+                self._adopt_grid_shape(spec.nrows, spec.ncols)
                 ax._subplot_spec = spec
                 ax._subplot_key = (
                     "gridspec",
@@ -516,7 +516,7 @@ class Figure:
                 ax = self.add_axes(rect)
                 # add_axes() models free-form panels as a 1×N row; record the
                 # requested grid so tight_layout & co. size chrome for it.
-                self._nrows, self._ncols = nrows, ncols
+                self._adopt_grid_shape(nrows, ncols)
                 ax._subplot_spec = _SubplotSpec(grid, (row, row + 1), (col, col + 1))
                 ax._subplot_key = subplot_key
                 ax._subplot_claimed = True
@@ -733,6 +733,21 @@ class Figure:
             width_ratios=self._width_ratios,
             height_ratios=self._height_ratios,
         )
+
+    def _adopt_grid_shape(self, nrows: int, ncols: int) -> None:
+        """Record a rectangle-placed subplot's grid as the figure's layout grid.
+
+        Width/height ratios belong to the grid they were declared for
+        (``subplots(width_ratios=)``, ``add_gridspec``); a later subplot of
+        another shape must not leave them behind for ``tight_layout`` /
+        ``subplots_adjust`` to trip over. Axes created from that gridspec keep
+        their own ``_subplot_spec`` ratios and re-resolve from those.
+        """
+        self._nrows, self._ncols = nrows, ncols
+        if self._width_ratios is not None and len(self._width_ratios) != ncols:
+            self._width_ratios = None
+        if self._height_ratios is not None and len(self._height_ratios) != nrows:
+            self._height_ratios = None
 
     def _ensure_grid(self, nrows: int, ncols: int) -> None:
         reshaping = (nrows, ncols) != (self._nrows, self._ncols)

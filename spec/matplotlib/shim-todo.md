@@ -448,7 +448,7 @@ method accepts the call.
       `::test_set_xticks_*`, `::test_fill_between*`). Locators without a
       usable `tick_values()` (pandas' minor `TimeSeries_DateLocator`) fall
       back to the axis kind's own ticks (`::test_unusable_minor_locator_*`,
-      `::test_pandas_period_tickers_are_noops_on_both_tiers`).
+      `::test_pandas_period_tickers_are_noops`).
 - [x] Add date locators/formatters sufficient for ordinary time-series plots.
 
 ## P4 — Artist, collection, transform and container compatibility
@@ -779,8 +779,9 @@ is authoritative for current compat remediation.
   kwarg would reorder the automatic legend (which follows entry order) for the
   common "emphasize one series" idiom.
 - `get_yticklabels()`/`get_xticklabels()` on a category axis (`barh(["a", "b"])`)
-  return the numeric positions `0, 1, 2` until the chart is built; the
-  category strings only exist in the rendered output.
+  return the fallback linear tick positions over the category indices
+  (`0, 0.5, 1` for two categories) until the chart is built; the category
+  strings only exist in the rendered output.
 - `bar(tick_label=...)` relabels numeric positions only; with string category
   positions it fails loudly (the category axis owns its labels).
 - `hist(align="left"/"right")` is implemented for the bar histtypes only; the
@@ -796,8 +797,13 @@ is authoritative for current compat remediation.
 
 Four clusters of everyday Matplotlib idioms that raised on the shim, each
 covered by `tests/pyplot/test_p1_kwargs_legend_subplot.py` (Matplotlib 3.11
-compared directly where the semantics are "match mpl") and by the corpus
-snippet `56_partial_subplots_legend_proxies.py`:
+compared directly where the semantics are "match mpl"). The corpus snippet
+`56_partial_subplots_legend_proxies.py` exercises the partial-subplot,
+Artist-keyword, legend-proxy (`loc` code and tuple), `bar(tick_label=, yerr=)`,
+`text(alpha=)`, `scatter(facecolors=)`, `hlines(linestyle=)`, and `plt.cm.*`
+cases; the `hist`, `errorbar`, `colorbar(fraction=)`, and
+`plt.tick_params`/`margins`/`locator_params` cases are covered by the test
+module alone:
 
 - Legend: `legend(handles=, labels=)` keyword forms, integer `loc` codes 0–10,
   `loc=(x, y)` tuples (lower-left anchor), and proxy handles —
@@ -807,8 +813,10 @@ snippet `56_partial_subplots_legend_proxies.py`:
 - Artist-level keywords: one table (`ARTIST_NOOP_KWARGS`) and one wrapper
   installed over every inventory method (`ARTIST_KWARG_METHODS` in
   `_translate.py`, applied at the end of `_axes.py`) strips the accepted
-  no-ops and applies `visible=False` to the returned artists;
-  `ARTIST_KWARG_KEEP` lists the methods that consume a name themselves.
+  no-ops; plotting methods apply `visible=False` to the artists they return,
+  while the chrome setters `set_title`/`set_xlabel`/`set_ylabel` (which
+  return nothing) apply it to their stored text state. `ARTIST_KWARG_KEEP`
+  lists the methods that consume a name themselves.
 - `subplot(n, m, i)` creates only cell *i* as a GridSpec-positioned axes, so
   partial grids draw no empty frames and grids of different shapes share a
   figure; the uniform placeholder grid is now used only by `subplots()`,

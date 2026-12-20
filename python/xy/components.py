@@ -6488,25 +6488,28 @@ def _apply_segments(fig: Figure, m: Mark, data: Any) -> None:
 
 
 def _apply_links(fig: Figure, m: Mark, data: Any) -> None:
-    color = m.props["color"]
+    # A bare ``Mark(kind="links", ...)`` carries only what its author set;
+    # every optional channel falls back to the ``xy.links`` factory default.
+    props = m.props
+    color = props.get("color")
+    width = props.get("width", 1.5)
+    opacity = props.get("opacity", 1.0)
     fig.links(
         _resolve_axis_values(fig, data, m.x, "x", f"{m.kind}.x0"),
         _resolve_axis_values(fig, data, m.y, "y", f"{m.kind}.y0"),
-        _resolve_axis_values(fig, data, m.props["x1"], "x", f"{m.kind}.x1"),
-        _resolve_axis_values(fig, data, m.props["y1"], "y", f"{m.kind}.y1"),
+        _resolve_axis_values(fig, data, props.get("x1"), "x", f"{m.kind}.x1"),
+        _resolve_axis_values(fig, data, props.get("y1"), "y", f"{m.kind}.y1"),
         name=m.name,
         color=_resolve_color(data, color, context=f"{m.kind}.color"),
-        colormap=m.props["colormap"],
-        domain=m.props["domain"],
-        width=_resolve(data, m.props["width"], context=f"{m.kind}.width")
-        if isinstance(m.props["width"], str)
-        else m.props["width"],
-        opacity=_resolve(data, m.props["opacity"], context=f"{m.kind}.opacity")
-        if isinstance(m.props["opacity"], str)
-        else m.props["opacity"],
-        dash=m.props["dash"],
-        curve=m.props["curve"],
-        bend=m.props["bend"],
+        colormap=props.get("colormap", channels.DEFAULT_COLORMAP),
+        domain=props.get("domain"),
+        width=_resolve(data, width, context=f"{m.kind}.width") if isinstance(width, str) else width,
+        opacity=_resolve(data, opacity, context=f"{m.kind}.opacity")
+        if isinstance(opacity, str)
+        else opacity,
+        dash=props.get("dash"),
+        curve=props.get("curve", "vertical"),
+        bend=props.get("bend", 0.5),
         style=m.style,
     )
 
@@ -7779,8 +7782,9 @@ def sankey_chart(
     a mark build the same figure. Keyword arguments that belong to `xy.sankey`
     (``nodes``, ``colors``, ``node_width``, ``link_opacity``, ``labels``, …)
     are forwarded there when links are given positionally; beside an explicit
-    ``xy.sankey(...)`` child they would describe a second, ghost diagram, so
-    that mix is refused — set them on the mark. Everything else (``width``,
+    ``xy.sankey(...)`` child they — like positional links themselves — would
+    describe a second, ghost diagram, so either mix is refused: give the
+    mark its links and options. Everything else (``width``,
     ``height``, ``title``, …) styles the chart. The diagram lives in a unit
     box with a small margin, y inverted so flow reads top-down like every
     other Sankey.
@@ -7807,6 +7811,14 @@ def sankey_chart(
         links = None
     explicit = [c for c in rest if isinstance(c, Mark) and c.kind == "sankey"]
     if links is not None:
+        if explicit:
+            # Links build an implicit mark; beside an authored xy.sankey(...)
+            # child that is a second diagram over the same unit box, so the
+            # mix is refused like the keyword form above it.
+            raise ValueError(
+                "sankey_chart got links alongside an explicit xy.sankey(...) child; "
+                "pass the links to the mark or drop the positional links"
+            )
         lead: tuple[Component, ...] = (sankey(links, **mark_kwargs),)
     elif explicit:
         if mark_kwargs:

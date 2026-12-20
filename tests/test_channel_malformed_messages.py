@@ -102,6 +102,9 @@ _MALFORMED: list[dict[str, Any]] = [
     {"type": "density_view", "trace": 0, "x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 1.0, "w": [512]},
     {"type": "density_view", "trace": [0], "x0": 0.0, "x1": 1.0, "y0": 0.0, "y1": 1.0},
     {"type": "density_view", "trace": 0, "x0": 0.0, "x1": math.nan, "y0": 0.0, "y1": 1.0},
+    # Finite bounds whose span overflows to inf: every consumer divides by it.
+    {"type": "density_view", "trace": 0, "x0": -1.7e308, "x1": 1.7e308, "y0": 0.0, "y1": 1.0},
+    {"type": "view", "x0": -1.7e308, "x1": 1.7e308},
     {"type": "pick", "trace": 0, "index": 10**9},
     {"type": "pick", "trace": 0, "index": -1},
     {"type": "pick", "trace": 0, "index": [1]},

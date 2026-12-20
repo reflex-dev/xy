@@ -100,3 +100,16 @@ def test_add_adapters_are_bounded_and_unknown_artists_are_rejected() -> None:
         ax.add_table(object())
     with pytest.raises(TypeError, match=r"use text\(\), imshow\(\)"):
         ax.add_artist(object())
+
+
+def test_line_marker_overlay_is_transformed_exactly_once() -> None:
+    # The marker overlay of ``plot(..., marker=)`` is both a companion entry
+    # and a marker entry of the same Line2D; set_transform must move it once.
+    _fig, ax = plt.subplots()
+    (line,) = ax.plot([0, 1, 2], [0, 1, 4], marker="o")
+    (marker,) = line._marker_entries()
+    line.set_transform(Affine2D().translate(10, 5) + ax.transData)
+    np.testing.assert_allclose(line._entry["x"], [10, 11, 12])
+    np.testing.assert_allclose(line._entry["y"], [5, 6, 9])
+    np.testing.assert_allclose(marker["x"], [10, 11, 12])
+    np.testing.assert_allclose(marker["y"], [5, 6, 9])

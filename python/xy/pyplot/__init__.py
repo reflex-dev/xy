@@ -2859,19 +2859,21 @@ def subplots_adjust(**kwargs: Any) -> None:
     _native_gcf().subplots_adjust(**kwargs)
 
 
-def get_cmap(name: Any = None, lut: int | None = None) -> Any:
+def get_cmap(
+    name: Any = None, lut: int | None = None
+) -> Cmap | ListedColormap | LinearSegmentedColormap:
     """Look up a colormap by name (default viridis).
 
-    ``lut`` resamples it to that many entries. Engine colormaps return a
-    `Cmap`; Matplotlib's qualitative palettes (``tab10``, ``Set2``, ...) return
-    a callable `ListedColormap`. A colormap object passes through.
+    ``lut`` resamples a *named* colormap to that many entries. Engine
+    colormaps return a `Cmap`; Matplotlib's qualitative palettes (``tab10``,
+    ``Set2``, ...) return a callable `ListedColormap`. A colormap object is
+    returned unchanged, ``lut`` included, as ``matplotlib.pyplot.get_cmap``
+    does (resampling would drop its ``set_bad``/``set_under``/``set_over``).
     """
     from ._colors import Cmap, qualitative_colormap
 
     if name is not None and not isinstance(name, str) and callable(name):
-        if lut is None:
-            return name
-        return name.resampled(int(lut)) if hasattr(name, "resampled") else name
+        return name
     listed = qualitative_colormap(name)
     if listed is not None:
         return listed if lut is None else listed.resampled(int(lut))
@@ -2981,7 +2983,9 @@ class _CmapNamespace:
     """
 
     @staticmethod
-    def get_cmap(name: str | None = None, lut: int | None = None) -> Any:
+    def get_cmap(
+        name: Any = None, lut: int | None = None
+    ) -> Cmap | ListedColormap | LinearSegmentedColormap:
         # matplotlib removed cm.get_cmap in 3.9; older scripts still call it.
         return get_cmap(name, lut)
 
@@ -3008,9 +3012,14 @@ cm = _CmapNamespace()
 
 
 class _ColormapRegistry:
-    def __getitem__(self, name: str) -> Cmap:
-        from ._colors import Cmap
+    """``plt.colormaps[name]``: the same objects ``get_cmap(name)`` returns."""
 
+    def __getitem__(self, name: str) -> Cmap | ListedColormap:
+        from ._colors import Cmap, qualitative_colormap
+
+        listed = qualitative_colormap(name)
+        if listed is not None:
+            return listed
         return Cmap(name)
 
     def __iter__(self) -> Iterator[str]:

@@ -37,12 +37,40 @@ def test_log_axis_default_drop_warns_with_axis_count_and_remedy() -> None:
     assert "symlog" in message
 
 
-@pytest.mark.parametrize("mode", ["clip", "mask"])
-def test_log_axis_explicit_nonpositive_policy_is_silent(mode: str) -> None:
+def test_log_axis_mask_policy_is_silent() -> None:
+    """`mask` names exactly what point marks do with non-positive rows (not
+    drawn), so stating it honors the policy and silences the warning."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        spec = _log_payload(nonpositive=mode)
+        spec = _log_payload(nonpositive="mask")
     assert spec["traces"][0]["n_marks"] == 3
+
+
+def test_log_axis_clip_policy_still_warns_for_point_marks() -> None:
+    """`clip` is a per-endpoint rule for the rectangle/segment families; a
+    scatter vertex has nowhere to clip to and is still dropped, so setting
+    the policy must not silence the drop it cannot prevent — and the remedy
+    offered is the one policy that does apply, `mask`."""
+    with pytest.warns(RuntimeWarning, match=r"nonpositive='clip'.*2 of 5") as record:
+        spec = _log_payload(nonpositive="clip")
+    assert spec["traces"][0]["n_marks"] == 3
+    message = str(record[0].message)
+    assert "nonpositive='mask'" in message and "symlog" in message
+    assert "nonpositive='clip')" not in message, "clip must not be offered as the remedy"
+
+
+def test_log_axis_clip_policy_is_silent_for_rectangle_marks() -> None:
+    """Bars ship every row and let the renderer clip per endpoint: nothing
+    is dropped, so nothing is reported under either policy."""
+    for mode in ("clip", "mask", None):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            chart = xy.bar_chart(
+                xy.bar(x=[0, 1, 2], y=[-1, 0, 2]),
+                xy.y_axis(type_="log", **({} if mode is None else {"nonpositive": mode})),
+            )
+            spec = chart.figure().build_payload()[0]
+        assert spec["traces"][0]["n_marks"] == 3
 
 
 def test_log_axis_all_positive_data_is_silent() -> None:
@@ -195,6 +223,75 @@ def test_density_view_and_drill_exclude_nonfinite_channel_rows() -> None:
     assert not np.isin([0, 1], shipped).any(), "an undrawable row was drilled to a point"
 
 
+def test_density_view_finite_row_filter_is_not_a_legend_stamp() -> None:
+    """The `filter` stamp rides masked (legend-predicate) replies only; a
+    reply that merely skipped undrawable rows is not masked and carries no
+    `hidden_categories` the client could compare against its own set."""
+    fig, n = _density_scatter()
+    fig.build_payload()
+    upd, _ = fig.density_view(0, 0.0, 100.0, 0.0, 100.0, 256, 192)
+    trace = upd["traces"][0]
+    assert trace["binning"] == "exact" and trace["visible"] == n - 2
+    assert "filter" not in trace
+
+
+def test_density_no_rescan_decision_is_made_on_canonical_rows(monkeypatch) -> None:
+    """Whether a trace may be rescanned is a property of its columns (size,
+    out-of-core storage), not of how many rows survive the finite-channel
+    mask: the mask must narrow what is binned, never flip a huge trace back
+    into the O(N) rescan regime."""
+    from xy import interaction
+
+    fig, n = _density_scatter()
+    fig.build_payload()
+    monkeypatch.setattr(interaction, "PYRAMID_NO_RESCAN_ROWS", n - 1)
+    upd, bufs = fig.density_view(0, 0.0, 100.0, 0.0, 100.0, 256, 192)
+    trace = upd["traces"][0]
+    assert trace["binning"] == "bin2d-oversized", "the finite mask re-enabled the rescan"
+    assert trace["visible"] == n - 2
+    density = trace["density"]
+    cut = _cols_beyond(density["x_range"], density["w"], 60.0)
+    rgba = np.frombuffer(bufs[density["rgba"]], dtype=np.uint8).reshape(
+        density["h"], density["w"], 4
+    )
+    assert rgba[:, cut:, 3].max() == 0, "an undrawable row fed the mean-color plane"
+
+
+def test_density_oversized_grid_bins_in_scale_space_and_counts_finite_rows(
+    monkeypatch,
+) -> None:
+    """Past the u32 row ceiling the first payload ships grid-only. That grid
+    must be the same grid every other branch builds — scale coordinates on a
+    log axis, finite-channel rows only — and `visible` must count what was
+    binned, not the column."""
+    from xy import _payload
+
+    n = SCATTER_DENSITY_THRESHOLD + 1000
+    rng = np.random.default_rng(5)
+    x = np.exp(rng.uniform(0.0, 10.0, n))
+    y = rng.uniform(0.0, 1.0, n)
+    color = rng.uniform(0.0, 1.0, n)
+    color[3] = np.inf
+
+    def build():
+        chart = xy.scatter_chart(
+            xy.scatter(x=x, y=y, color=color, density=True), xy.x_axis(type_="log")
+        )
+        spec, blob = chart.figure().build_payload()
+        trace = spec["traces"][0]
+        meta = spec["columns"][trace["density"]["buf"]]
+        grid = np.frombuffer(blob, dtype=np.uint8, count=meta["len"], offset=meta["byte_offset"])
+        return trace, grid
+
+    regular, regular_grid = build()
+    monkeypatch.setattr(_payload, "_U32_MAX", 10)
+    oversized, oversized_grid = build()
+    assert oversized["density"]["overlay_omitted"] == "rows_exceed_u32"
+    assert "sample" not in oversized["density"]
+    assert oversized["visible"] == regular["visible"] == n - 1
+    assert np.array_equal(oversized_grid, regular_grid), "oversized branch binned raw values"
+
+
 _BAD_CHANNEL = np.array([1.0, np.nan, 3.0, np.inf, 5.0])
 
 
@@ -267,6 +364,16 @@ def test_sankey_chart_refuses_mark_kwargs_beside_an_explicit_mark() -> None:
         xy.sankey_chart(xy.sankey(LINKS), node_width=0.1)
 
 
+def test_sankey_chart_refuses_links_beside_an_explicit_mark() -> None:
+    """Positional links build an implicit mark; next to an authored one they
+    would lay a second diagram over the same unit box."""
+    with pytest.raises(ValueError, match=r"links alongside an explicit xy\.sankey"):
+        xy.sankey_chart(LINKS, xy.sankey(LINKS))
+    assert len(xy.sankey_chart(xy.sankey(LINKS)).figure().traces) == len(
+        xy.sankey_chart(LINKS).figure().traces
+    )
+
+
 def test_sankey_chart_accepts_chrome_children_first() -> None:
     chart = xy.sankey_chart(xy.legend(show=False), xy.sankey(LINKS))
     spec = _spec(chart)
@@ -308,6 +415,7 @@ _BARE_MARK_RAISES = {
     "contour": "z",
     "error_band": "upper",
     "errorbar": "yerr",
+    "links": "x1",
     "ribbon": "source_lo",
     "sankey": "link",
     "segments": "geometry",
@@ -404,6 +512,29 @@ def test_pyarrow_string_facet_keys(pa) -> None:
     by = pa.array(["a", "a", "b", None])
     grid = xy.facet_chart(xy.scatter(x="x", y="y"), by=by, data=data).figure()
     assert list(grid.labels) == ["a", "b", "(missing)"]
+
+
+def test_pyarrow_integer_facet_keys_with_nulls_keep_integral_labels(pa) -> None:
+    """A numeric Arrow array with nulls materializes as float64/NaN, which
+    would relabel every integer panel `1.0`; integer keys stay `1` and the
+    null still takes `(missing)`, as a null-free integer column does."""
+    data = {"x": [1, 2, 3, 4], "y": [1, 2, 3, 4]}
+    with_nulls = xy.facet_chart(
+        xy.scatter(x="x", y="y"), by=pa.array([1, 1, 3, None]), data=data
+    ).figure()
+    assert list(with_nulls.labels) == ["1", "3", "(missing)"]
+    null_free = xy.facet_chart(
+        xy.scatter(x="x", y="y"), by=pa.array([1, 1, 3, 3]), data=data
+    ).figure()
+    assert list(null_free.labels) == ["1", "3"]
+
+
+def test_pandas_nullable_integer_facet_keys_keep_integral_labels() -> None:
+    pd = pytest.importorskip("pandas")
+    data = {"x": [1, 2, 3, 4], "y": [1, 2, 3, 4]}
+    by = pd.array([1, 1, 3, None], dtype="Int64")
+    grid = xy.facet_chart(xy.scatter(x="x", y="y"), by=by, data=data).figure()
+    assert list(grid.labels) == ["1", "3", "(missing)"]
 
 
 # -- 6. a missing facet column is a ValueError like every other column ---------

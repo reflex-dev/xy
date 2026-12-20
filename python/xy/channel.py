@@ -336,11 +336,16 @@ def handle_message(
                     require_area=False,
                 )
                 pairs = {"x": [x0, x1], "y": [y0, y1]}
-            # Both shapes meet the rules `_validated_state_ranges` applies to a
-            # state patch — finite, ordered, non-zero span — so the durable
-            # cache this feeds (view-state.md §5.1) always round-trips back
-            # through `state_patch_message`. A flipped pair is reordered; a
-            # zero-span pair rejects the whole event.
+            # Entries for axis ids the figure does not declare were dropped
+            # above, before coercion: they can describe nothing in the cache,
+            # so their shape is not this event's concern (wire-protocol §2).
+            # The declared ones are held to what `_validated_state_ranges`
+            # demands of a state patch — finite, non-zero span — plus the
+            # cache's own normalization rule from wire-protocol §2: ascending
+            # storage, a flipped pair reordered rather than rejected. The
+            # durable cache this feeds (view-state.md §5.1) therefore always
+            # round-trips back through `state_patch_message`. A zero-span
+            # pair rejects the whole event.
             ranges: dict[str, list[float]] = {}
             for axis_id, raw_range in pairs.items():
                 if not isinstance(raw_range, (tuple, list)) or len(raw_range) != 2:

@@ -785,8 +785,11 @@ funnel contributes no stages to that walk.
 
 **Bar-family marks have no category rows.** Category rows exist only for a
 trace shipping `color.mode == "categorical"`, and no bar-emitting mark builds
-one: bar colors resolve to per-series constants or direct RGBA (only funnels
-and point series carry categorical color). A grouped or stacked bar chart's
+one: bar colors resolve to per-series constants or direct RGBA. (Categorical
+color is not a point-series privilege — scatter, funnel, segment, link and
+triangle-mesh marks all resolve one, and the client's segment and rectangle
+builders upload its codes — it is the bar marks specifically that never
+do.) A grouped or stacked bar chart's
 legend is therefore whole-trace rows, one per series, which take the
 whole-trace path above — draw, pick and hover all skip the series via
 `_legendHidden`. So no bar trace has a `_visInv`, and `_barHover` carries no

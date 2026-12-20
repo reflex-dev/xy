@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import re
 import warnings
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -166,6 +167,43 @@ def test_scalar_formatter_extreme_labels_keep_their_value():
         warnings.simplefilter("error")
         assert len(sci.format_ticks(np.linspace(0.0, 1e308, 6))) == 6
         assert len(plain.format_ticks(np.linspace(0.0, 1e308, 6))) == 6
+
+
+def test_scalar_formatter_opposite_sign_extremes_do_not_overflow():
+    # ``ptp([-1e308, 1e308])`` overflows to inf; the range check must come
+    # first, and the decimal search must not re-overflow inside ``np.round``.
+    for style in (True, False):
+        formatter = ScalarFormatter()
+        formatter.set_scientific(style)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            labels = formatter.format_ticks([-1e308, 0.0, 1e308])
+        assert len(labels) == 3
+        assert float(labels[0]) < 0.0 < float(labels[2])
+
+
+def test_scalar_formatter_non_finite_ticks_label_as_inf_and_nan():
+    sci = ScalarFormatter()
+    sci.set_powerlimits((0, 3))
+    assert sci.format_ticks([0.0, 1e6, np.inf]) == ["0e6", "1e6", "inf"]
+    assert sci.format_ticks([1e6, 2e6, np.nan]) == ["1e6", "2e6", "nan"]
+    assert sci.format_ticks([np.inf, -np.inf]) == ["inf", "-inf"]
+    sci.set_useMathText(True)
+    assert sci.format_ticks([0.0, 1e6, -np.inf])[-1] == "-inf"
+
+
+def test_scalar_formatter_compares_the_raw_exponent_with_scilimits():
+    # ``1e308`` lies above ``scilimits=(0, 307)``: the ticks go scientific
+    # (with the exponent clamped to the representable ±300) rather than being
+    # printed as 309-digit integers because the clamp ran before the compare.
+    formatter = ScalarFormatter()
+    formatter.set_powerlimits((0, 307))
+    labels = formatter.format_ticks([0.0, 5e307, 1e308])
+    assert all(label.endswith("e300") for label in labels), labels
+    assert max(len(label) for label in labels) < 20
+    inside = ScalarFormatter()
+    inside.set_powerlimits((0, 309))  # the same ticks inside the limits stay plain
+    assert inside.format_ticks([0.0, 1e308])[1].startswith("1000000000000000010979")
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +397,27 @@ def test_locator_with_axis_falls_back_to_calling_it():
     assert _built(ax).axis_options["x"]["tick_values"] == [0.25, 0.5, 0.75]
 
 
-def test_pandas_period_tickers_are_noops_on_both_tiers():
+def test_get_ticks_survive_locators_without_tick_values():
+    """get_xticks()/get_yticks() take the same fallback as rendering: an
+    unusable locator reports the axis kind's own ticks, an axis-bound
+    callable one is called."""
+    fig, ax = plt.subplots()
+    ax.plot([1, 2], [0, 1])
+    ax.xaxis.set_major_locator(_AbstractLocator())
+    ax.yaxis.set_major_locator(_CallableLocator())
+    xticks = ax.get_xticks()
+    assert len(xticks) and xticks.min() >= 1.0 and xticks.max() <= 2.0  # engine's linear ticks
+    assert ax.get_yticks().tolist() == [0.25, 0.5, 0.75]  # inside the (0, 1) view
+    fig2, ax2 = plt.subplots()
+    ax2.plot(np.arange("2012-01-01", "2012-04-01", dtype="datetime64[D]"), np.arange(91))
+    ax2.xaxis.set_major_locator(_AbstractLocator())
+    lo, hi = ax2.get_xlim()
+    ticks = ax2.get_xticks()
+    assert len(ticks) and lo <= ticks.min() and ticks.max() <= hi
+    _export_all(fig2)
+
+
+def test_pandas_period_tickers_are_noops():
     pd = pytest.importorskip("pandas")
     index = pd.date_range("2012-01-01", periods=120, freq="D")
     fig, ax = plt.subplots()
@@ -377,22 +435,23 @@ def test_pandas_period_tickers_are_noops_on_both_tiers():
 _DATES = [dt.datetime(2024, 1, 1) + dt.timedelta(days=i) for i in range(3)]
 
 
-def _datetime_likes(stamp: str):
+def _datetime_like(stamp: str, kind: str):
+    """One datetime-like spelling of ``stamp``; only ``Timestamp`` needs pandas."""
     day = dt.date.fromisoformat(stamp)
-    values = [
-        dt.datetime(day.year, day.month, day.day),
-        day,
-        np.datetime64(stamp),
-    ]
+    if kind == "datetime":
+        return dt.datetime(day.year, day.month, day.day)
+    if kind == "date":
+        return day
+    if kind == "datetime64":
+        return np.datetime64(stamp)
     pd = pytest.importorskip("pandas")
-    values.append(pd.Timestamp(stamp))
-    return values
+    return pd.Timestamp(stamp)
 
 
-@pytest.mark.parametrize("index", range(4))
-def test_set_xlim_accepts_every_datetime_like_plot_accepts(index):
-    left = _datetime_likes("2023-12-31")[index]
-    right = _datetime_likes("2024-01-05")[index]
+@pytest.mark.parametrize("kind", ["datetime", "date", "datetime64", "Timestamp"])
+def test_set_xlim_accepts_every_datetime_like_plot_accepts(kind):
+    left = _datetime_like("2023-12-31", kind)
+    right = _datetime_like("2024-01-05", kind)
     fig, ax = plt.subplots()
     ax.plot(_DATES, [1, 2, 3])
     before = ax.get_xlim()
@@ -436,8 +495,28 @@ def test_set_xticks_accepts_datetime_likes():
     _export_all(fig2)
 
 
-def _svg_x_labels(fig) -> list[bytes]:
-    return re.findall(rb'text-anchor="middle">([^<]*)<', _export_all(fig)["svg"])
+_SVG_TEXT = re.compile(rb"<text\b([^>]*)>([^<]*)</text>")
+_SVG_ATTR = re.compile(rb'([\w:-]+)="([^"]*)"')
+
+
+def _svg_tick_labels(fig, axis: str) -> list[bytes]:
+    """The tick-label texts of one axis in the SVG export.
+
+    Tick labels are the texts that share one baseline: x labels one ``y``
+    (anchored ``middle`` under the plot), y labels one ``x`` (anchored
+    ``end`` beside it). Attribute order is not assumed, and chrome on other
+    baselines (title, axis labels) is left out.
+    """
+    anchor, shared = (b"middle", b"y") if axis == "x" else (b"end", b"x")
+    found = []
+    for attributes, text in _SVG_TEXT.findall(_export_all(fig)["svg"]):
+        parsed = dict(_SVG_ATTR.findall(attributes))
+        if parsed.get(b"text-anchor") == anchor and shared in parsed:
+            found.append((parsed[shared], text))
+    if not found:
+        return []
+    baseline = Counter(position for position, _ in found).most_common(1)[0][0]
+    return [text for position, text in found if position == baseline]
 
 
 def test_datetime_ticks_make_a_date_axis_in_either_order():
@@ -445,26 +524,56 @@ def test_datetime_ticks_make_a_date_axis_in_either_order():
     fig, ax = plt.subplots()
     ax.set_xticks(ticks)  # before any datetime artist: the axis was linear
     ax.plot(_DATES, [1, 2, 3])
-    assert _svg_x_labels(fig) == [b"Jan 01", b"Jan 02"]
+    ax.set_title("title")  # chrome text must not leak into the tick set
+    ax.set_xlabel("when")
+    assert _svg_tick_labels(fig, "x") == [b"Jan 01", b"Jan 02"]
     fig, ax = plt.subplots()
     ax.plot(_DATES, [1, 2, 3])
     ax.set_xticks(ticks)
-    assert _svg_x_labels(fig) == [b"Jan 01", b"Jan 02"]
+    assert _svg_tick_labels(fig, "x") == [b"Jan 01", b"Jan 02"]
     fig, ax = plt.subplots()
     ax.set_xticks(ticks)  # ticks alone are enough
     assert ax._axis_holds_datetimes("x")
-    assert _svg_x_labels(fig) == [b"Jan 01", b"Jan 02"]
+    assert _svg_tick_labels(fig, "x") == [b"Jan 01", b"Jan 02"]
     fig, ax = plt.subplots()
     ax.set_yticks(ticks)
     ax.plot([1, 2], ticks)
-    svg = _export_all(fig)["svg"]
-    assert re.findall(rb'text-anchor="end">([^<]*)<', svg) == [b"Jan 01", b"Jan 02"]
+    assert _svg_tick_labels(fig, "y") == [b"Jan 01", b"Jan 02"]
     # Numeric ticks never pin the axis kind.
     fig, ax = plt.subplots()
     ax.plot([0, 1], [0, 1])
     ax.set_xticks([0, 0.5, 1])
     assert not ax._axis_holds_datetimes("x")
-    assert _svg_x_labels(fig) == [b"0.0", b"0.5", b"1.0"]
+    assert _svg_tick_labels(fig, "x") == [b"0.0", b"0.5", b"1.0"]
+
+
+def test_set_xticks_accepts_date_strings_on_a_date_axis():
+    """Matplotlib's date converter parses ``"2024-01-01"`` once the axis holds
+    dates; before that, or for a non-date string, it stays a loud ValueError."""
+    fig, ax = plt.subplots()
+    ax.plot(_DATES, [1, 2, 3])
+    ax.set_xticks(["2024-01-01", "2024-01-03"])
+    assert ax.get_xticks() == pytest.approx([_ms("2024-01-01"), _ms("2024-01-03")])
+    assert _svg_tick_labels(fig, "x") == [b"Jan 01", b"Jan 03"]
+    fig2, ax2 = plt.subplots()
+    ax2.plot([1, 2, 3], _DATES)
+    ax2.set_yticks(("2024-01-02",))
+    assert ax2.get_yticks() == pytest.approx([_ms("2024-01-02")])
+    with pytest.raises(ValueError):
+        ax2.set_yticks(["not a date"])
+    fig3, ax3 = plt.subplots()
+    ax3.plot([0, 1], [0, 1])
+    with pytest.raises(ValueError):
+        ax3.set_xticks(["2024-01-01"])  # a linear axis reads no date strings
+    mpl = pytest.importorskip("matplotlib")
+    _, mpl_ax = mpl.pyplot.subplots()
+    mpl_ax.plot(_DATES, [1, 2, 3])
+    mpl_ax.set_xticks(["2024-01-01", "2024-01-03"])
+    assert list(mpl_ax.get_xticks()) == [
+        mpl.dates.date2num(dt.datetime(2024, 1, 1)),
+        mpl.dates.date2num(dt.datetime(2024, 1, 3)),
+    ]
+    mpl.pyplot.close("all")
 
 
 def test_fill_between_accepts_datetimes_and_keeps_the_time_axis():

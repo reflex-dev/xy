@@ -118,3 +118,34 @@ def test_density_view_drills_to_crisp_points_then_grids(tmp_path):
     tr2 = spec2["traces"][0]
     assert tr2["mode"] == "density" and tr2["binning"] == "spatial-exact"
     assert tr2["visible"] > 200_000
+
+
+def test_spatial_index_tier_skips_a_trace_with_nonfinite_channel_rows(tmp_path):
+    """The derived index is position-only: it cannot leave out a row whose
+    continuous size is non-finite (§19), so such a trace keeps the row-aware
+    exact tier instead of letting the spatial-exact grid and `visible`
+    count a point that is not drawn."""
+    g, extent = 64, (-10.0, 10.0, -10.0, 10.0)
+    rng = np.random.default_rng(3)
+    n = 400_000
+    lon = np.clip(rng.normal(0, 3, n), -10, 9.999)
+    lat = np.clip(rng.normal(0, 3, n), -10, 9.999)
+    size = rng.uniform(1.0, 6.0, n)
+    size[0] = np.nan
+    idx = SpatialIndex.load(_write_index(tmp_path, g, extent, lon, lat))
+    fig = xy.chart(xy.scatter(x=lon, y=lat, size=size, density=True)).figure()
+    fig.traces[0]._spatial_index = idx
+
+    spec, _ = fig.density_view(0, -10.0, 10.0, -10.0, 10.0, 1000, 800)
+    tr = spec["traces"][0]
+    assert tr["mode"] == "density"
+    assert tr["binning"] != "spatial-exact"
+    assert tr["visible"] == n - 1
+
+    # The all-finite twin takes the spatial tier as before.
+    size[0] = 3.0
+    twin = xy.chart(xy.scatter(x=lon, y=lat, size=size, density=True)).figure()
+    twin.traces[0]._spatial_index = idx
+    spec2, _ = twin.density_view(0, -10.0, 10.0, -10.0, 10.0, 1000, 800)
+    assert spec2["traces"][0]["binning"] == "spatial-exact"
+    assert spec2["traces"][0]["visible"] == n

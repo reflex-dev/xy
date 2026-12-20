@@ -566,13 +566,15 @@ class ScalarFormatter(Formatter):
         finite = locs[np.isfinite(locs)]
         if not self._scientific or finite.size == 0 or not np.any(finite):
             return 0
-        oom = self._bounded_exponent(
-            math.floor(math.log10(float(np.max(np.abs(finite[finite != 0])))))
-        )
+        # Compare the ticks' true exponent against ``powerlimits`` and clamp
+        # only the exponent that scales the labels: clamping first would read
+        # ``1e308`` under ``scilimits=(0, 307)`` as 300 < 307 and print it in
+        # full (309 digits) instead of as a mantissa.
+        oom = math.floor(math.log10(float(np.max(np.abs(finite[finite != 0])))))
         low, high = self._powerlimits
         if low == high != 0:  # fixed exponent, as matplotlib
             return self._bounded_exponent(low)
-        return oom if (oom <= low or oom >= high) else 0
+        return self._bounded_exponent(oom) if (oom <= low or oom >= high) else 0
 
     def _decimals(self, locs: np.ndarray, oom: int) -> Optional[int]:
         # Port of matplotlib ScalarFormatter._set_format over the located
@@ -583,10 +585,18 @@ class ScalarFormatter(Formatter):
         if finite.size == 0:
             return 0
         scaled = finite * 10.0 ** (-oom)  # multiply: never raises, unlike ``/ 10.0**oom``
-        loc_range = float(np.ptp(scaled)) if scaled.size > 1 else 0.0
+        # ``ptp`` of opposite-sign extremes (``-1e308``, ``1e308``) overflows
+        # to inf; the result is checked below, so silence the warning here.
+        with np.errstate(over="ignore"):
+            loc_range = float(np.ptp(scaled)) if scaled.size > 1 else 0.0
         if loc_range == 0:
             loc_range = float(np.max(np.abs(scaled)))
-        if loc_range == 0 or not math.isfinite(loc_range):
+        if not math.isfinite(loc_range):
+            # The ticks span more than a double can hold: their spacing is
+            # astronomically coarse, and ``np.round(scaled, 1+)`` would itself
+            # overflow, so label them as integers.
+            return 0
+        if loc_range == 0:
             loc_range = 1.0
         loc_range_oom = self._bounded_exponent(math.floor(math.log10(loc_range)))
         sigfigs = max(0, 3 - loc_range_oom)
@@ -602,8 +612,8 @@ class ScalarFormatter(Formatter):
 
     def __call__(self, value: float, pos: Optional[int] = None) -> str:
         del pos
-        if not self._configured:
-            return f"{value:g}"
+        if not self._configured or not math.isfinite(float(value)):
+            return f"{float(value):g}"  # ``inf``/``nan`` carry no mantissa or exponent
         locs = self._locs if self._locs.size else np.asarray([float(value)])
         oom = self._order_of_magnitude(locs)
         decimals = self._decimals(locs, oom)

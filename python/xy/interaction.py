@@ -1082,8 +1082,10 @@ def density_view(
         vis_rows = finite_rows
     else:
         vis_rows = np.intersect1d(legend_rows, finite_rows, assume_unique=True)
-    if vis_rows is not None:
-        xv, yv = xv[vis_rows], yv[vis_rows]
+    # The narrowed columns are materialized only by the branches that scan
+    # rows (below the pyramid and spatial-index tiers): `xv[vis_rows]` is a
+    # full-column copy, which on an out-of-core trace would page the whole
+    # memmap into RAM for a reply the pyramid serves without reading a row.
     # Nonlinear axes aggregate in scale coordinates (§28) so grid cells are
     # uniform on screen. The raw-space tile pyramid can't compose such a grid,
     # so those traces always take the exact scan; selection/count queries stay
@@ -1117,6 +1119,8 @@ def density_view(
     # rows, where per-row index kernels overflow u32 and would allocate tens of
     # GB), we forbid the rescan: the pyramid is served upsampled (progressively
     # blurry, floored at its cell size) instead, so every zoom stays O(tiles).
+    # Decided on the canonical columns: a visible-row mask narrows what is
+    # binned, not what a rescan has to read.
     no_rescan = is_memmapped(xv) or len(xv) > PYRAMID_NO_RESCAN_ROWS
     max_upsample = _PYRAMID_UNBOUNDED_UPSAMPLE if no_rescan else 2
     est = None
@@ -1175,6 +1179,9 @@ def density_view(
     # with a points drill nor bin a mean-color plane (LOD doc §2), so a
     # color-channelled trace skips this tier and keeps its upsampled
     # colored-pyramid grid — blurry but truthful, recorded via `binning`.
+    # The index knows positions only, so it cannot skip the rows a non-finite
+    # continuous channel excludes (§19) either: such a trace keeps the
+    # pyramid/exact tiers, which run in visible-row space.
     sidx = getattr(t, "_spatial_index", None)
     # `window_count` is a cheap (offsets-only, no point reads) upper bound —
     # whole overlapping cells, which at tight zoom overshoots the true in-window
@@ -1183,6 +1190,7 @@ def density_view(
     if (
         sidx is not None
         and not mean_colors
+        and finite_rows is None
         and (grid is None or binning.endswith("-upsampled"))
         and sidx.window_count(lo_x, hi_x, lo_y, hi_y) <= SPATIAL_EXACT_MAX_POINTS
     ):
@@ -1210,6 +1218,11 @@ def density_view(
         binning = "spatial-exact"
         density_filter = "nearest"
         lod.exit_drill(t)
+    if grid is None and vis_rows is not None:
+        # Only the row-scanning tiers below read the columns; narrow them to
+        # the visible rows here, not before the pyramid/spatial tiers (see
+        # above: the copy is the whole trace).
+        xv, yv = xv[vis_rows], yv[vis_rows]
     if grid is None and no_rescan:
         # No pyramid (below PYRAMID_MIN_POINTS is impossible here) or compose
         # still declined: bin the window once rather than never rendering. This
@@ -1312,7 +1325,10 @@ def density_view(
         "binning": binning if legend_rows is None else binning + "-masked",
         "density": density,
     }
-    if vis_rows is not None:
+    if legend_rows is not None:
+        # The filter stamp rides masked replies only (wire-protocol §2): a
+        # finite-row exclusion is not a legend predicate the client could
+        # compare against its own hidden set.
         entry["filter"] = _legend_filter_spec(t)
     return {"traces": [entry]}, writer.buffers
 
@@ -1619,7 +1635,16 @@ def append_data(
 
     pyramid = getattr(t, "_pyr_handle", None)
     if t.kind == "scatter" and pyramid:
-        if not kernels.pyramid_append(pyramid, ax, ay):
+        # The pyramid counts drawable rows only (§19, `_ensure_pyramid`): an
+        # appended row whose continuous color/size is non-finite must not be
+        # counted either, or a zoomed-out view reports it. The native append
+        # sees positions alone, so drop those rows from the batch here.
+        drawable = np.ones(len(ax), dtype=bool)
+        for tail in (color_tail, size_tail):
+            if tail is not None and tail.ndim == 1 and len(tail) == len(ax):
+                drawable &= np.isfinite(tail)
+        px, py = (ax, ay) if drawable.all() else (ax[drawable], ay[drawable])
+        if not kernels.pyramid_append(pyramid, px, py):
             _free_pyramid(t)
     elif pyramid == 0 and len(t.x) >= PYRAMID_MIN_POINTS:
         # The trace crossed the lazy-index threshold after an earlier

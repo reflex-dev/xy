@@ -527,11 +527,30 @@ def label_ndarray(values: Any) -> np.ndarray:
     `string[pyarrow]` Series became a categorical axis. Labels need Python
     objects regardless, so the copy is the price of the path, not a regression
     (§29 counts copies on canonical f64 columns, which never come through
-    here). Nulls arrive as `None` and take the usual `(missing)` label.
+    here). Nulls in a string or dictionary array arrive as `None` and take the
+    usual `(missing)` label. A numeric Arrow array with nulls would come back
+    as float64 with NaN — `(missing)` still, but every integer key relabelled
+    `"1.0"` — so integer and boolean arrays with nulls go through Python
+    objects instead and keep their integral labels.
     """
     if _is_pyarrow(values) and hasattr(values, "to_numpy"):
+        kind = str(getattr(values, "type", ""))
+        if getattr(values, "null_count", 0) and (
+            kind.startswith(("int", "uint", "bool")) and hasattr(values, "to_pylist")
+        ):
+            return np.asarray(values.to_pylist(), dtype=object)
         return np.asarray(values.to_numpy(zero_copy_only=False))
     if hasattr(values, "to_numpy"):
+        # pandas nullable integer/boolean arrays (`Int64`, `boolean`) take
+        # the same float64-with-NaN detour; keep them integral as well.
+        kind = getattr(getattr(values, "dtype", None), "kind", "")
+        if kind in ("i", "u", "b") and hasattr(values, "isna"):
+            try:
+                has_null = bool(values.isna().any())
+            except Exception:
+                has_null = False
+            if has_null:
+                return np.asarray(values.to_numpy(dtype=object), dtype=object)
         values = values.to_numpy()
     return np.asarray(values)
 
