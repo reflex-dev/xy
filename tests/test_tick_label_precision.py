@@ -11,6 +11,7 @@ so a PNG never disagrees with the browser.
 from __future__ import annotations
 
 import base64
+import decimal
 import json
 import shutil
 import subprocess
@@ -130,3 +131,36 @@ def test_exported_axis_labels_are_distinct_past_a_million() -> None:
     y_labels = [t for t in texts if t.endswith("e6")]
     assert len(y_labels) >= 3 and len(set(y_labels)) == len(y_labels), texts
     assert np.all(np.diff([float(t.replace("e6", "e+6")) for t in y_labels]) != 0)
+
+
+def test_exported_labels_do_not_depend_on_the_callers_decimal_context() -> None:
+    """`_fmt_exponential` did its Decimal arithmetic under whatever context the
+    caller had active: at `prec=6` the 16-digit quantize raised
+    `InvalidOperation`, so a chart exported inside a narrow money-arithmetic
+    context failed while the browser labels were fine. The formatter owns its
+    context now; the labels are the same under any caller context."""
+    import xml.etree.ElementTree as ET
+
+    import xy
+
+    cases = [
+        (1_000_000.002, 0.001),
+        (1_000_001.0, 1.0),
+        (1.25e6, 2.5e5),
+        (2.5e-7, 5e-8),
+        (-9.995e6, 1e4),
+    ]
+    expected = [_fmt_linear(v, s) for v, s in cases]
+    chart = xy.line_chart(
+        xy.line([0.0, 1.0, 2.0], [1e6, 1e6 + 1.0, 1e6 + 2.0]), width=400, height=300
+    )
+    with decimal.localcontext() as ctx:
+        ctx.prec = 6
+        ctx.rounding = decimal.ROUND_DOWN
+        assert [_fmt_linear(v, s) for v, s in cases] == expected
+        root = ET.fromstring(chart.to_svg())
+    texts = [el.text for el in root.iter("{http://www.w3.org/2000/svg}text") if el.text]
+    y_labels = [t for t in texts if t.endswith("e6")]
+    assert len(y_labels) >= 3 and len(set(y_labels)) == len(y_labels), texts
+    # And the caller's context is untouched afterwards.
+    assert decimal.getcontext().prec == 28

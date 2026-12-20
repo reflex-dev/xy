@@ -84,3 +84,23 @@ def test_axis_and_color_channel_agree_on_object_numeric_input() -> None:
     )
     assert spec["axes"]["x"]["kind"] == "linear"
     assert spec["traces"][0]["color"]["mode"] == "continuous"
+
+
+def test_object_missing_values_are_filled_in_fortran_order_matrices() -> None:
+    """`astype` keeps a Fortran-order matrix's layout, where `reshape(-1)` is a
+    copy: the NaN fill landed on the temporary and a transposed heatmap `z`
+    holding pd.NA kept its hole and failed the float cast."""
+    from xy import columns
+
+    pd = pytest.importorskip("pandas")
+    z = np.asfortranarray(np.array([[1, pd.NA, 3], [4, 5, None]], dtype=object))
+    assert z.flags.f_contiguous
+    out = columns.object_missing_to_nan(z)
+    assert out.shape == z.shape
+    assert np.isnan(out[0, 1]) and np.isnan(out[1, 2]) and out[1, 1] == 5
+    assert z[0, 1] is pd.NA  # the input is never written
+    # Through the public surface: a transposed object matrix renders.
+    grid = np.array([[1.0, pd.NA], [3.0, 4.0], [5.0, None]], dtype=object).T
+    assert grid.flags.f_contiguous and not grid.flags.c_contiguous
+    payload = xy.heatmap_chart(xy.heatmap(grid)).figure().build_payload()
+    assert payload is not None

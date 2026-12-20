@@ -276,9 +276,15 @@ integer, and `gap` a non-negative one.
   (`FacetGrid.rows`, `FacetGrid.panel_width`, `facets.py:146-154`). Each
   panel's chart title is its facet label.
 - **`by=` must cover every row.** A `by=` array whose length differs from the
-  data's row count (chart-level or mark-level `data=`) is a `ValueError`
-  (`facets._subset_data`); it used to pass the table through unsplit, so every
-  panel drew the whole dataset under its own label.
+  data's row count is a `ValueError`; it used to pass the table through
+  unsplit, so every panel drew the whole dataset under its own label. Two
+  places check it, with two rules. A DataFrame (chart-level or mark-level
+  `data=`) is checked whole, against its row count (`facets._subset_data`).
+  A plain mapping has no single row count, so it is checked per column that a
+  mark channel names (`components._facet_check_mark_channels`): a mismatched
+  column no channel reads (`data={"x": [1, 2], "y": [4, 5], "extra": [1, 2,
+  3]}` with a two-row `by=`) still builds, keeping the short-config
+  pass-through that mapping data has always had.
 - **`share_x` / `share_y` are global, not per-panel.** For each shared axis
   id the grid takes every panel's `_range(axis_id)` and applies the merged
   `(min, max)` to all panels (`components.py:3657-3666`). Categorical axes

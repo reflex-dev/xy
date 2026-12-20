@@ -23,7 +23,7 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from itertools import pairwise
 from os import PathLike
 from typing import Any, NamedTuple, Optional, cast
@@ -679,6 +679,13 @@ def _fmt_time(ms: float, step: float) -> str:
 # noise would print.
 _EXP_DIGITS_MAX = 16
 
+# A float's exact decimal expansion has at most 767 significant digits (the
+# smallest subnormal), so arithmetic under this precision never rounds before
+# the one ROUND_HALF_UP quantize below. A fresh Context also brings default
+# traps and rounding: the caller's `decimal` context (a `prec=6` set for
+# money arithmetic, say) must not change, or fail, an exported tick label.
+_TICK_DECIMAL_CONTEXT = Context(prec=800)
+
 
 def _exp_digits(av: float, step: float) -> int:
     """Mantissa digits so exponential tick labels stay distinct at `step`.
@@ -711,15 +718,19 @@ def _fmt_exponential(v: float, digits: int) -> str:
     ECMAScript spec); Python's own `:e` rounds them half-even, so 1.25e6 at
     one digit would read "1.3e6" in the browser and "1.2e6" in the PNG.
     `Decimal(float)` is the exact binary value, so both sides see the same tie.
+    Runs under `_TICK_DECIMAL_CONTEXT`, never the caller's: `scaleb` and
+    `quantize` round to the active precision, and a narrow caller context
+    (`prec=6`) made a 16-digit quantize raise `InvalidOperation` mid-export.
     """
-    exact = Decimal(abs(v))
-    exponent = exact.adjusted()
-    quantum = Decimal(1).scaleb(-digits)
-    mantissa = exact.scaleb(-exponent).quantize(quantum, rounding=ROUND_HALF_UP)
-    if mantissa >= 10:  # 9.99 -> 10.0 carries into the exponent
-        mantissa = mantissa.scaleb(-1).quantize(quantum, rounding=ROUND_HALF_UP)
-        exponent += 1
-    return f"{'-' if v < 0 else ''}{mantissa}e{exponent}"
+    with localcontext(_TICK_DECIMAL_CONTEXT):
+        exact = Decimal(abs(v))
+        exponent = exact.adjusted()
+        quantum = Decimal(1).scaleb(-digits)
+        mantissa = exact.scaleb(-exponent).quantize(quantum, rounding=ROUND_HALF_UP)
+        if mantissa >= 10:  # 9.99 -> 10.0 carries into the exponent
+            mantissa = mantissa.scaleb(-1).quantize(quantum, rounding=ROUND_HALF_UP)
+            exponent += 1
+        return f"{'-' if v < 0 else ''}{mantissa}e{exponent}"
 
 
 def _fmt_linear(v: float, step: float) -> str:

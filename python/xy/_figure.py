@@ -1669,7 +1669,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
         if categories is not None and forced in ("time", "log", "symlog"):
             raise ValueError(
                 f"{axis_id} axis is categorical ({len(categories)} categories from the "
-                f"marks) and cannot be a {forced} axis; drop type_= or pass numeric positions"
+                f"marks) and cannot be a {forced} axis; drop the forced scale (type_=, or "
+                f"set_xscale/set_yscale through pyplot) or pass numeric positions"
             )
 
     def _axis_kind(self, axis_id: str) -> str:

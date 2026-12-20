@@ -643,7 +643,11 @@ def object_missing_to_nan(arr: npt.NDArray[Any]) -> npt.NDArray[Any]:
     if not missing.any():
         return arr
     out = arr.astype(object, copy=True)
-    out.reshape(-1)[missing] = np.nan
+    # `.flat`, not `.reshape(-1)`: astype keeps a Fortran-order matrix's
+    # layout, where the C-order flatten is a copy and the fill went nowhere
+    # (a transposed heatmap `z` with pd.NA kept its hole). The mask above
+    # walks `.flat` in the same C order.
+    out.flat[missing] = np.nan
     return out
 
 
