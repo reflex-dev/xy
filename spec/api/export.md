@@ -31,7 +31,9 @@ adds one behavior the `Figure` methods do not have: omitted
 `export_config` via `_export_defaults` (`components.py:2981`). `FacetChart`
 (`components.py:3740`, `components.py:3767`) and `FacetGrid` (`facets.py:354`,
 `facets.py:430`) mirror the same format matrix but expose no `width`/`height`
-and no `export_config` defaulting — grid geometry is fixed by its panels.
+and no `export_config` defaulting — grid geometry is fixed by its panels. Native
+raster output (PNG/JPEG/WebP) omits the grid title strip; SVG, PDF and Chromium
+output include it.
 
 Legacy per-format surfaces remain: `to_html` (interactive standalone document),
 `Figure.to_png` (`engine=Engine.default` by default), `_svg.to_svg` (carries
