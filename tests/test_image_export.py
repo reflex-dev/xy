@@ -266,6 +266,23 @@ def test_to_png_explicit_engines_keep_their_backend(png_exporter):
         png_exporter.to_png(engine="webgpu")
 
 
+@pytest.mark.parametrize("engine", [export.Engine.auto, export.Engine.default])
+@pytest.mark.parametrize(
+    "option",
+    [{"scale": True}, {"scale": None}, {"scale": 0}, {"sandbox": "no"}, {"gl": "bad"}],
+    ids=str,
+)
+def test_native_to_png_validates_options_like_to_image(png_exporter, engine, option):
+    with pytest.raises(ValueError, match=f"PNG {next(iter(option))} must be"):
+        png_exporter.to_png(engine=engine, **option)
+
+
+@pytest.mark.parametrize("engine", [export.Engine.auto, export.Engine.default])
+def test_facet_grid_to_png_converts_scale(engine):
+    grid = _PNG_EXPORTERS["FacetGrid"]()
+    assert grid.to_png(engine=engine, scale="2") == grid.to_png(engine=engine, scale=2.0)
+
+
 @pytest.mark.parametrize(
     ("engine", "backend"),
     [("native", b"native"), ("chromium", b"browser"), ("browser", b"browser")],

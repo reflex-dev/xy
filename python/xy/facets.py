@@ -319,7 +319,10 @@ for(const p of panels){{
         raster path (native or headless Chromium; ``Engine.auto`` is native
         unless ``custom_css`` is given). Written to ``path`` when given.
         """
+        scale = export._positive_finite_float(scale, "PNG scale")
         optimize = export._bool_option(optimize, "facet PNG optimize")
+        sandbox = export._bool_option(sandbox, "PNG sandbox")
+        gl = export._gl_option(gl)
         resolved_engine = export._resolve_image_engine(engine, "png", custom_css)
         if resolved_engine == "browser":
             data = export.html_to_png(

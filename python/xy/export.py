@@ -892,6 +892,7 @@ def to_png(
     scale = _positive_finite_float(scale, "PNG scale")
     optimize = _bool_option(optimize, "PNG optimize")
     sandbox = _bool_option(sandbox, "PNG sandbox")
+    gl = _gl_option(gl)
     resolved_engine = _resolve_image_engine(engine, "png", custom_css)
     if resolved_engine == "native":
         from . import _raster
