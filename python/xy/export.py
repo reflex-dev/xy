@@ -597,17 +597,19 @@ def _png_engine(engine: object, label: str = "PNG") -> str:
         warnings.warn(
             'engine="native" is deprecated; use engine=Engine.default instead',
             DeprecationWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
         return "native"
     if engine in ("chromium", "browser"):
         warnings.warn(
             "string export engines are deprecated; use engine=Engine.chromium instead",
             DeprecationWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
         return "browser"
-    raise ValueError(f"{label} engine must be Engine.default or Engine.chromium, got {engine!r}")
+    raise ValueError(
+        f"{label} engine must be Engine.auto, Engine.default, or Engine.chromium, got {engine!r}"
+    )
 
 
 def _gl_option(value: object) -> str:
@@ -875,7 +877,8 @@ def to_png(
     `chrome-headless-shell` via `XY_BROWSER`, PATH, and common install locations,
     and honors `sandbox`/`gl` (see `html_to_png`). `custom_css` injects an
     author stylesheet into that browser document and is rejected by the native
-    engine. Former string engine values remain deprecated aliases.
+    engine. `engine=Engine.auto` selects as in `to_image`: native unless
+    `custom_css` is given. Former string engine values remain deprecated aliases.
     Fluid ("100%") sizes fall back to an explicit export size since a raster
     needs concrete dims."""
     w = _positive_pixel_count(
@@ -889,10 +892,9 @@ def to_png(
     scale = _positive_finite_float(scale, "PNG scale")
     optimize = _bool_option(optimize, "PNG optimize")
     sandbox = _bool_option(sandbox, "PNG sandbox")
-    resolved_engine = _png_engine(engine)
+    gl = _gl_option(gl)
+    resolved_engine = _resolve_image_engine(engine, "png", custom_css)
     if resolved_engine == "native":
-        if custom_css is not None:
-            raise ValueError("custom_css requires engine=Engine.chromium")
         from . import _raster
 
         data = _raster.to_png(fig, None, width=w, height=h, scale=scale, fast=not optimize)

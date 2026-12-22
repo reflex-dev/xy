@@ -4607,8 +4607,8 @@ class Chart(Component):
         """A PNG render of the chart, returned as bytes.
 
         ``scale`` multiplies the pixel density; ``engine`` picks the
-        raster path (native or headless Chromium). Written to ``path``
-        when given.
+        raster path (native or headless Chromium; ``Engine.auto`` is native
+        unless ``custom_css`` is given). Written to ``path`` when given.
         """
         return self.figure().to_png(
             path,
