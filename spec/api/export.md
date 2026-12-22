@@ -35,10 +35,10 @@ and no `export_config` defaulting — grid geometry is fixed by its panels.
 
 Legacy per-format surfaces remain: `to_html` (interactive standalone document),
 `Figure.to_png` (`engine=Engine.default` by default), `_svg.to_svg` (carries
-`id_prefix=` for composing several exports into one document). `to_png` routes
-through `_png_engine`, which has no `auto` case — it maps any `Engine` that is
-not `Engine.default` to the browser, so `Engine.auto` there means Chromium, not
-"choose". Use `to_image` when you want the `auto` policy.
+`id_prefix=` for composing several exports into one document). Every `to_png`
+(`Figure`, `Chart`, `FacetChart`, `FacetGrid`) resolves `engine` through the same
+`_resolve_image_engine` as `to_image` (§3), so `Engine.auto` means the same in
+both; only the default differs.
 
 `ExportConfig` is pure description. Beyond seeding the Python defaults above it
 governs the client modebar's download menu (formats and order, filename

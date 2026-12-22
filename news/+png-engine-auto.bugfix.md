@@ -1,0 +1,1 @@
+``to_png(engine=Engine.auto)`` on figures, charts and facet grids now follows the same rule as ``to_image()``: it uses the native renderer unless ``custom_css`` is given, instead of always launching a browser.

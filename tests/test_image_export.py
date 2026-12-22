@@ -218,6 +218,69 @@ class _FakeSession:
         return b"%PDF-1.4 fake"
 
 
+def _table() -> dict[str, list]:
+    return {"x": [1.0, 2.0, 1.0, 2.0], "y": [1.0, 2.0, 3.0, 4.0], "g": ["a", "a", "b", "b"]}
+
+
+_PNG_EXPORTERS = {
+    "Figure": lambda: _fig(),
+    "Chart": lambda: xy.line_chart(xy.line(x="x", y="y", data=_table())),
+    "FacetChart": lambda: xy.facet_chart(xy.line(x="x", y="y"), by="g", data=_table()),
+    "FacetGrid": lambda: xy.facet_chart(xy.line(x="x", y="y"), by="g", data=_table()).figure(),
+}
+
+
+@pytest.fixture
+def stub_png_backends(monkeypatch):
+    """Replace both PNG backends so exports only report which one ran."""
+    from xy import _raster, facets
+
+    session = _FakeSession()
+    monkeypatch.setattr(session, "render_image", lambda *args, **kwargs: b"browser")
+    monkeypatch.setattr(export, "html_to_png", lambda *args, **kwargs: b"browser")
+    monkeypatch.setattr(export, "_browser_session", lambda **kwargs: session)
+    monkeypatch.setattr(_raster, "to_png", lambda *args, **kwargs: b"native")
+    monkeypatch.setattr(facets, "png_truecolor", lambda *args, **kwargs: b"native")
+
+
+@pytest.fixture(params=_PNG_EXPORTERS)
+def png_exporter(request, stub_png_backends):
+    return _PNG_EXPORTERS[request.param]()
+
+
+@pytest.mark.parametrize("engine", [export.Engine.auto, "auto", None])
+@pytest.mark.parametrize(("custom_css", "backend"), [(None, b"native"), (".x{}", b"browser")])
+def test_to_png_auto_engine_matches_to_image(png_exporter, engine, custom_css, backend):
+    assert png_exporter.to_png(engine=engine, custom_css=custom_css) == backend
+    assert png_exporter.to_image("png", engine=engine, custom_css=custom_css) == backend
+
+
+def test_to_png_explicit_engines_keep_their_backend(png_exporter):
+    assert png_exporter.to_png() == b"native"
+    assert png_exporter.to_png(engine=export.Engine.default) == b"native"
+    assert png_exporter.to_png(engine=export.Engine.chromium) == b"browser"
+    assert png_exporter.to_png(engine=export.Engine.chromium, custom_css=".x{}") == b"browser"
+    with pytest.raises(ValueError, match="custom_css requires"):
+        png_exporter.to_png(custom_css=".x{}")
+    with pytest.raises(ValueError, match="PNG engine must be"):
+        png_exporter.to_png(engine="webgpu")
+
+
+@pytest.mark.parametrize(
+    ("engine", "backend"),
+    [("native", b"native"), ("chromium", b"browser"), ("browser", b"browser")],
+)
+def test_to_png_string_engines_warn_at_the_caller(stub_png_backends, engine, backend):
+    fig, grid = _fig(), _PNG_EXPORTERS["FacetGrid"]()
+    for export_png in (
+        lambda: export.to_png(fig, engine=engine),
+        lambda: grid.to_png(engine=engine),
+    ):
+        with pytest.warns(DeprecationWarning, match="deprecated; use engine=") as caught:
+            assert export_png() == backend
+        assert [warning.filename for warning in caught] == [__file__]
+
+
 def test_chromium_engine_routes_formats_through_cdp(monkeypatch):
     session = _FakeSession()
     monkeypatch.setattr(export, "_browser_session", lambda **kw: session)

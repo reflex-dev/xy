@@ -316,11 +316,11 @@ for(const p of panels){{
         """A PNG render of the composed grid, returned as bytes.
 
         ``scale`` multiplies the pixel density; ``engine`` picks the
-        raster path (native or headless Chromium). Written to ``path``
-        when given.
+        raster path (native or headless Chromium; ``Engine.auto`` is native
+        unless ``custom_css`` is given). Written to ``path`` when given.
         """
         optimize = export._bool_option(optimize, "facet PNG optimize")
-        resolved_engine = export._png_engine(engine, "facet PNG")
+        resolved_engine = export._resolve_image_engine(engine, "png", custom_css)
         if resolved_engine == "browser":
             data = export.html_to_png(
                 self.to_html(custom_css=custom_css),
@@ -332,8 +332,6 @@ for(const p of panels){{
                 gl=gl,
             )
         elif resolved_engine == "native":
-            if custom_css is not None:
-                raise ValueError("custom_css requires engine=Engine.chromium")
             canvas = self._compose_rgba(scale)
             data = (
                 encode_png(canvas)
@@ -347,7 +345,7 @@ for(const p of panels){{
                     compression_level=1,
                 )
             )
-        else:  # `_png_engine` returns only these two internal values.
+        else:  # `_resolve_image_engine` returns only these two internal values.
             raise AssertionError(f"unreachable PNG engine {resolved_engine!r}")
         if path is not None:
             Path(path).write_bytes(data)
