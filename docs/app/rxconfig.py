@@ -25,7 +25,7 @@ config = rx.Config(
     frontend_packages=[
         "tailwindcss-animated@2.0.0",
         "tailwindcss-scroll-mask@0.0.3",
-        "es-toolkit@1.46.1",
+        "es-toolkit@1.54.0",
         "@fontsource-variable/instrument-sans@5.2.8",
         "@fontsource-variable/jetbrains-mono@5.2.8",
         "@fontsource-variable/inter@5.3.0",
