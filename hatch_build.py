@@ -5,12 +5,10 @@ Install ergonomics, by audience (design dossier §33):
 - **End users** run `pip install xy` and get a prebuilt platform wheel
   from the CI matrix — the compiled core *and* the JS client are already inside
   it. **No Rust, no Node, no toolchain.** This is the front door.
-- **Source builds** (`pip install .` / `-e .` from a clone) compile the core if
-  a Rust toolchain is present. **If Rust is absent, the build still succeeds**
-  but produces a pure-Python install with no native core — and since there is no
-  NumPy fallback, importing the compute layer then raises a clear, actionable
-  error (see `xy.kernels`). Install a Rust toolchain, or use a published
-  wheel, for a working compute backend.
+- **Source builds** (`pip install .` / `-e .` from a clone or sdist) compile the
+  core, so they need a Rust toolchain. There is no NumPy fallback, so **a wheel
+  without the core is a build error**, not an install that fails on its first
+  chart. `XY_SKIP_CARGO=1` is the opt-out.
 - The JS client (`python/xy/static/*.js`) is a **generated artifact, not
   committed to git** (§33): this hook builds it with `node js/build.mjs` when
   it's missing (running `npm ci` first if needed), and the `artifacts` config in
@@ -20,17 +18,18 @@ Install ergonomics, by audience (design dossier §33):
   building from a raw clone builds it, needing Node just as the core needs Rust.
   An unpacked sdist already carries the bundle, so `pip install <sdist>` stays
   Node-free — this hook sees the bundle present and returns without touching it.
-  Unlike the native core, the client is **required by default**: every wheel and
+  Like the native core, the client is **required by default**: every wheel and
   sdist must ship it (`verify_wheel.py` enforces it even in pure wheels), so a
   build that can neither find nor produce it is a hard error, never a silent
   clientless distribution.
 
 Env switches:
 - `XY_SKIP_CARGO=1` — don't invoke cargo; use an already-built lib if
-  present, else build pure-Python. (Used when an earlier CI step prebuilt it.)
-- `XY_REQUIRE_CARGO=1` — the native core MUST end up in the wheel; a
-  missing toolchain or failed build is an error. CI wheel builds set this so a
-  published wheel never silently ships without the core.
+  present, else build a coreless `py3-none-any` wheel. (Used when an earlier CI
+  step prebuilt the lib, and to test the coreless package.)
+- `XY_REQUIRE_CARGO=1` — the native core MUST end up in the wheel, even with
+  `XY_SKIP_CARGO=1`. CI wheel builds set both when an earlier step prebuilt the
+  lib, so a published wheel never ships without the core.
 - `XY_SKIP_NODE=1` — don't invoke node and don't require the client; use an
   already-built JS bundle if present, else ship without it. The opt-out from the
   default "client is required" rule, for a step that prebuilt the bundle (or a
@@ -140,6 +139,15 @@ def _bundles_present(static_dir: Path) -> bool:
     return all((static_dir / name).exists() for name in _JS_BUNDLES)
 
 
+_NO_CORE_HELP = (
+    "xy needs its native Rust core and has no fallback. Prebuilt wheels cover "
+    "Linux glibc and musl (x86-64, aarch64, armv7), macOS (x86-64, Apple Silicon), "
+    "and Windows (x86, x64, arm64): `pip install xy` needs no toolchain there. To "
+    "build from source, install Rust (https://rustup.rs) and try again. "
+    "XY_SKIP_CARGO=1 builds a package without the core, which cannot draw charts."
+)
+
+
 class CustomBuildHook(BuildHookInterface):
     """Wheel build hook: builds (or reuses) the Rust core cdylib and ships it
     inside the wheel as a platform artifact."""
@@ -155,8 +163,8 @@ class CustomBuildHook(BuildHookInterface):
         # the wheel and the sdist. Build them onto disk here; the `artifacts`
         # config in pyproject.toml is what carries the git-ignored bundles past
         # the VCS-ignore filter into both distributions. The client is REQUIRED
-        # by default — every wheel/sdist must ship it (unlike the optional
-        # native core; `verify_wheel.py` enforces the client in pure wheels too)
+        # by default — every wheel/sdist must ship it
+        # (`verify_wheel.py` enforces the client in pure wheels too)
         # — so a build that can't produce it fails loudly instead of shipping a
         # broken distribution. XY_SKIP_NODE=1 opts out (prebuilt-bundle steps).
         self._provision_js(root, require=os.environ.get("XY_SKIP_NODE") != "1")
@@ -181,16 +189,13 @@ class CustomBuildHook(BuildHookInterface):
                 f"xy/_native_lib/{lib_name}"
             )
         else:
-            # No toolchain / build skipped: ship a pure-Python wheel (the JS
-            # client is included via committed package data). There is no NumPy
-            # fallback, so this install imports fine but raises a clear error the
-            # moment compute is needed (xy.kernels).
+            # XY_SKIP_CARGO=1 and no prebuilt lib: ship a pure-Python wheel.
+            # There is no NumPy fallback, so this install imports fine but raises
+            # a clear error the moment compute is needed (xy.kernels).
             print(
-                "xy: building WITHOUT the native Rust core (cargo not "
-                "found or build skipped). This install has no compute backend "
-                "and will raise a clear error on first use. Install a prebuilt "
-                "wheel or a Rust toolchain (https://rustup.rs) for a working "
-                "install.",
+                "xy: building WITHOUT the native Rust core (XY_SKIP_CARGO=1 and "
+                "no prebuilt library). This install has no compute backend and "
+                "will raise a clear error on first use.",
                 file=sys.stderr,
             )
             build_data["pure_python"] = True
@@ -304,12 +309,7 @@ class CustomBuildHook(BuildHookInterface):
             return None
 
         if shutil.which("cargo") is None:
-            if require:
-                raise RuntimeError(
-                    "XY_REQUIRE_CARGO=1 but cargo is not on PATH — a "
-                    "published wheel must contain the native core."
-                )
-            return None  # graceful: pure-Python wheel
+            raise RuntimeError(f"cargo is not on PATH. {_NO_CORE_HELP}")
 
         cmd = ["cargo", "build", "--release"]
         if target:
@@ -317,16 +317,12 @@ class CustomBuildHook(BuildHookInterface):
         try:
             subprocess.run(cmd, cwd=root, check=True)
         except (subprocess.CalledProcessError, OSError) as e:
-            if require:
-                raise RuntimeError(f"cargo build failed: {e}") from e
-            return None
+            raise RuntimeError(f"cargo build failed: {e}. {_NO_CORE_HELP}") from e
 
         resolved = _resolve_built(built, target)
         if resolved is None:
-            if require:
-                raise RuntimeError(
-                    f"cargo build succeeded but {built} is missing, and no "
-                    f"xy_core.* artifact was found in {built.parent}"
-                )
-            return None
+            raise RuntimeError(
+                f"cargo build succeeded but {built} is missing, and no "
+                f"xy_core.* artifact was found in {built.parent}"
+            )
         return resolved

@@ -1303,10 +1303,21 @@ jobs:
           done
           if command -v cargo; then echo "cargo still present"; exit 1; fi
           echo "cargo is gone"
-      - name: Build wheel with no toolchain
+      - name: Default wheel build fails without a toolchain
+        shell: bash
+        run: |
+          if uv build --wheel 2>&1 | tee build.log; then
+            echo "expected the build to fail without cargo"; exit 1
+          fi
+          grep -F "cargo is not on PATH" build.log
+          grep -F "rustup.rs" build.log
+          if compgen -G "dist/*.whl"; then echo "a wheel was built anyway"; exit 1; fi
+      - name: Build coreless wheel on request
         # No Rust (pure-Python wheel), but the render client is required by
         # default and must still ship — this job exercises exactly that split
         # (verify_wheel.py --expect-pure below asserts the client is present).
+        env:
+          XY_SKIP_CARGO: "1"
         run: uv build --wheel
       - name: Wheel is pure-Python (py3-none-any)
         shell: bash
@@ -1331,7 +1342,7 @@ jobs:
               msg = str(err)
               assert "native Rust core" in msg, msg
               assert "rustup.rs" in msg, msg
-              print("no-Rust install errors clearly on import; OK")
+              print("coreless install errors clearly on import; OK")
           else:
               raise SystemExit("expected ImportError without the native core")
           PY

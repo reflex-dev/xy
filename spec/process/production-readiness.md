@@ -27,14 +27,14 @@ screen-bounded performance core, but the stable commitments today are narrower:
   and examples are excluded. Installing from an sdist therefore needs no Node.
 - Building from a raw source checkout (`pip install` from a clone, or the dev
   workflow) requires a Rust toolchain for the native core and Node/npm for the
-  render client — the same two toolchains CI uses. The two differ in strictness:
-  the native core degrades gracefully (no Rust → pure-Python wheel, and importing
-  the compute layer then raises a clear, actionable error naming the supported
-  platforms — there is no NumPy fallback), whereas the render client is **required
-  by default** — a from-source build that can neither find nor build the bundle
-  fails loudly rather than producing a client-less distribution. `XY_SKIP_NODE=1`
-  opts out for a deliberately client-less build (the widget and HTML export then
-  raise a clear error on first use).
+  render client — the same two toolchains CI uses. Both are **required by
+  default**: a from-source build that can neither find nor build one of them fails
+  loudly, with the supported platforms and the toolchain to install, rather than
+  producing a distribution without it. `XY_SKIP_CARGO=1` opts out for a
+  deliberately coreless `py3-none-any` wheel (importing the compute layer then
+  raises a clear error — there is no NumPy fallback), and `XY_SKIP_NODE=1` for a
+  deliberately client-less build (the widget and HTML export then raise a clear
+  error on first use).
 - Standalone HTML exports embed the same render client and data payloads used
   by notebooks.
 - Benchmark reports must label rendering modes explicitly: `direct`,
@@ -454,7 +454,7 @@ These must pass before publishing.
 | Dashboard reliability | Attempts 10/20/50/60 charts, hard-gates the 10-chart row as loss-free and nonblank, retains partial larger rows, and applies the production shader-cache oracle to a complete, fully nonblank, loss-free 60-chart row | `python benchmarks/bench_dashboard.py --chart-counts 10,20,50,60 --chromium <chromium> --json dashboard-smoke.json` then `python scripts/verify_benchmark_report.py dashboard-smoke.json --kind dashboard-browser` |
 | sdist | Build-input-only source archive contains the `xy` and bundled `reflex_xy` packages, JSX/render-client bundles, complete JS/Rust build sources, and `PKG-INFO` version/dependencies (including the `matplotlib` and `reflex` extras with their supported ranges) matching the archive's own `xy-<version>` root; repository-only material, duplicate/unsafe members, native binaries, and generated junk are absent | `python scripts/verify_sdist.py dist/*.tar.gz` |
 | Native wheel | Platform wheel contains package-only `xy` and `reflex_xy` files, exactly one native library, the JSX wrapper but no duplicate render client, `METADATA` version/base dependencies and `matplotlib`/`reflex` extras matching the wheel's own filename and `.dist-info` (numeric local versions compare without leading zeros), complete hash-checked `RECORD`, public export-surface markers, matching filename/`WHEEL` tags, and is tagged non-pure | `python scripts/verify_wheel.py dist/*.whl --expect-native` |
-| Fallback wheel | No-toolchain wheel contains package-only `xy` and `reflex_xy` files, `METADATA` version/base dependencies and `matplotlib`/`reflex` extras matching the wheel's own filename and `.dist-info`, complete hash-checked `RECORD`, public export-surface markers, matching filename/`WHEEL` tags, is pure, and contains no native library | `python scripts/verify_wheel.py dist/*.whl --expect-pure` |
+| Coreless wheel | `XY_SKIP_CARGO=1` wheel contains package-only `xy` and `reflex_xy` files, `METADATA` version/base dependencies and `matplotlib`/`reflex` extras matching the wheel's own filename and `.dist-info`, complete hash-checked `RECORD`, public export-surface markers, matching filename/`WHEEL` tags, is pure, and contains no native library | `python scripts/verify_wheel.py dist/*.whl --expect-pure` |
 | Wheel size | Platform wheel remains small enough for notebook installs | CI budget: 15 MB |
 | Benchmark artifact | JSON benchmark reports carry schema, environment, categories, row status, and finite non-negative metrics; native reports must declare the native backend | `python scripts/verify_benchmark_report.py benchmark.json --kind scatter-vs`; repeat for line, install, core-2D, pyplot-vs-matplotlib, native, interaction, dashboard, and workflow artifacts |
 
@@ -961,7 +961,8 @@ Before merging a release pull request:
   as the native wheels and sdist; Pyodide 314 users can install it with
   `await micropip.install("xy")`. The wasm job is release-blocking so an ABI or
   toolchain drift cannot silently ship a build-only, unloadable artifact.
-- Confirm the no-Rust install job passed (it must build, install, and then
+- Confirm the no-Rust install job passed (the default build must fail and name
+  the missing toolchain; the `XY_SKIP_CARGO=1` wheel must build, install, and then
   raise a clear ImportError on first compute — never a silent fallback).
 - Confirm the sdist verifier passed and the build-input-only source archive
   contains `xy`, bundled `reflex_xy`, the JSX/render-client bundles, complete
@@ -971,7 +972,7 @@ Before merging a release pull request:
   native binaries, generated caches, unsafe paths, and duplicate members.
 - Confirm each platform wheel passes `scripts/verify_wheel.py --expect-native`
   and its install smoke loads `xy.kernels.BACKEND == "native"`. Confirm the
-  fallback `py3-none-any` wheel passes `--expect-pure` and fails compute with
+  coreless `py3-none-any` wheel passes `--expect-pure` and fails compute with
   the documented native-core error. Wheel
   `METADATA` must keep `Name: xy`, `Requires-Python: >=3.11`,
   `anywidget>=0.9`, and `numpy>=1.24` as base requirements, plus
