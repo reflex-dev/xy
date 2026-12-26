@@ -85,9 +85,8 @@ Or install the same tagged source with pip:
 python -m pip install "xy @ git+https://github.com/reflex-dev/xy.git@v0.0.1"
 ~~~
 
-A source build without Rust can finish installing, but it has no compute
-backend and fails with an actionable error when a chart first needs native
-compute. XY does not silently switch to a slower implementation. Building for
+A source build without Rust fails during installation and says what to install.
+XY does not silently switch to a slower implementation. Building for
 an unsupported operating system or architecture may also require target-specific
 Rust tooling beyond the commands above.
 

@@ -8,6 +8,9 @@ modes bit us in a real release dry-run and are guarded here:
   scanned for whatever `xy_core.*` artifact cargo actually produced.
 - A scan must not grab the wrong file (an `.rlib`, or an unrelated `.wasm`).
 
+It also must not turn a missing toolchain or a failed build into a wheel without
+the core: that install looks fine and fails on the first chart.
+
 `hatch_build.py` imports hatchling (a build-time-only dependency absent from the
 runtime venv), so we stub it before loading the module to test the pure helpers.
 """
@@ -97,3 +100,65 @@ def test_resolve_accepts_every_cdylib_suffix(tmp_path: Path, suffix: str) -> Non
     lib = rel / f"libxy_core{suffix}"
     lib.write_bytes(b"x")
     assert hb._resolve_built(rel / "libxy_core.so", "some-cross-triple") == lib
+
+
+def _wheel_hook(root: Path, monkeypatch, *, cargo: str | None = None, **env: str):
+    for name in ("XY_SKIP_CARGO", "XY_REQUIRE_CARGO", "XY_CARGO_TARGET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XY_SKIP_NODE", "1")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(hb.shutil, "which", lambda name: cargo if name == "cargo" else None)
+    hook = hb.CustomBuildHook.__new__(hb.CustomBuildHook)
+    monkeypatch.setattr(hb.CustomBuildHook, "root", str(root), raising=False)
+    monkeypatch.setattr(hb.CustomBuildHook, "target_name", "wheel", raising=False)
+    return hook
+
+
+def test_wheel_without_cargo_fails_with_remediation(tmp_path: Path, monkeypatch) -> None:
+    hook = _wheel_hook(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match="cargo is not on PATH") as err:
+        hook.initialize("standard", {})
+    assert "rustup.rs" in str(err.value)
+    assert "Prebuilt wheels" in str(err.value)
+
+
+def test_wheel_with_failed_cargo_build_fails(tmp_path: Path, monkeypatch) -> None:
+    hook = _wheel_hook(tmp_path, monkeypatch, cargo="cargo")
+
+    def fail(cmd, **kwargs):
+        raise hb.subprocess.CalledProcessError(101, cmd)
+
+    monkeypatch.setattr(hb.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="cargo build failed"):
+        hook.initialize("standard", {})
+
+
+def test_wheel_fails_when_cargo_produces_no_library(tmp_path: Path, monkeypatch) -> None:
+    hook = _wheel_hook(tmp_path, monkeypatch, cargo="cargo")
+    monkeypatch.setattr(hb.subprocess, "run", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="cargo build succeeded but"):
+        hook.initialize("standard", {})
+
+
+def test_skip_cargo_is_the_explicit_coreless_opt_out(tmp_path: Path, monkeypatch) -> None:
+    build_data: dict = {}
+    _wheel_hook(tmp_path, monkeypatch, XY_SKIP_CARGO="1").initialize("standard", build_data)
+    assert build_data == {"pure_python": True, "tag": "py3-none-any"}
+
+
+def test_require_cargo_wins_over_skip_cargo(tmp_path: Path, monkeypatch) -> None:
+    hook = _wheel_hook(tmp_path, monkeypatch, XY_SKIP_CARGO="1", XY_REQUIRE_CARGO="1")
+    with pytest.raises(RuntimeError, match="prebuild the core"):
+        hook.initialize("standard", {})
+
+
+def test_skip_cargo_reuses_a_prebuilt_library(tmp_path: Path, monkeypatch) -> None:
+    hook = _wheel_hook(tmp_path, monkeypatch, XY_SKIP_CARGO="1")
+    lib = tmp_path / "target" / "release" / hb._lib_filename()
+    lib.parent.mkdir(parents=True)
+    lib.write_bytes(b"x")
+    build_data: dict = {}
+    hook.initialize("standard", build_data)
+    assert build_data["pure_python"] is False
+    assert str(lib) in build_data["force_include"]

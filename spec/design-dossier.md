@@ -1312,10 +1312,10 @@ hits a source build requiring a Rust toolchain — an instant adoption cliff.
   happens once, at first paint, before any request is possible
   (`spec/design/wire-protocol.md` §7).
 - **No-wheel behavior is defined:** the native Rust core is required and there is no
-  pure-Python fallback. A source install compiles the core (Rust toolchain required);
-  if the core cannot be loaded — an unsupported platform with no wheel and no local
-  build — importing the compute layer raises a clear, actionable ImportError naming
-  the supported platforms, never a silent degrade. Published platform wheels require
+  pure-Python fallback. A source install compiles the core (Rust toolchain required)
+  and fails the build if it can't; `XY_SKIP_CARGO=1` is the explicit opt-out. If the
+  core cannot be loaded, importing the compute layer raises a clear, actionable
+  ImportError naming the supported platforms, never a silent degrade. Published platform wheels require
   the native core and fail the build if it is absent.
 - **Binder builds are source builds, not wheel installs.** Binder is linux-64,
   where published wheels already exist — the source build is a deliberate

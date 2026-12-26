@@ -1,0 +1,1 @@
+Installing `xy` from source without a Rust toolchain, or when the Rust build fails, now stops the installation with a message that names the prebuilt platforms and the toolchain to install. Previously it finished and the first chart failed. `XY_SKIP_CARGO=1` still builds a package without the native core on purpose.
