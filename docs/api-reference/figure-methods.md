@@ -56,7 +56,8 @@ from `0.0` through `1.0`; leave it unset for normal live standalone HTML.
 
 `Engine.default` uses the browser-free native PNG renderer.
 `Engine.chromium` uses an automatically discovered Chromium-family browser for
-browser CSS/WebGL fidelity. `custom_css` works for HTML and Chromium PNG;
+browser CSS/WebGL fidelity. `Engine.auto` picks the native renderer unless
+`custom_css` is passed. `custom_css` works for HTML and Chromium PNG;
 native PNG rejects author CSS because it has no browser cascade.
 
 ## Unified Image Export

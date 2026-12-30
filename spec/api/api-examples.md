@@ -39,7 +39,8 @@ browser-free native rasterizer; `to_svg(...)` takes no `engine` argument at all
 and is always native. The unified `to_image(...)` / `write_image(...)` entry
 points default to `Engine.auto`, which resolves deterministically per request:
 native for every format, chromium only when `custom_css=` is passed, since
-author CSS needs a real CSS engine. `to_png(..., engine=Engine.chromium)` uses
+author CSS needs a real CSS engine. `to_png(..., engine=Engine.auto)` follows
+the same rule. `to_png(..., engine=Engine.chromium)` uses
 an installed Chrome, Chromium, Edge, or `chrome-headless-shell` executable
 because it screenshots
 the same standalone HTML document for browser CSS/WebGL fidelity. Automatic

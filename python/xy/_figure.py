@@ -2345,7 +2345,8 @@ class Figure(AnnotationsMixin, PayloadMixin):
         CSS/WebGL fidelity (see export.find_browser); `gl` selects its WebGL
         backend — "software" (default, deterministic SwiftShader) or
         "hardware" (real GPU). `custom_css` is Chromium-only and injects an
-        author stylesheet into the captured document."""
+        author stylesheet into the captured document. `engine=Engine.auto`
+        selects as in `to_image`: native unless `custom_css` is given."""
         return export.to_png(
             self,
             path,
