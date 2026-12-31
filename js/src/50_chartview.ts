@@ -19,6 +19,10 @@ export interface ChartView {
   [key: string]: any;
 }
 
+// Longest OS double-click interval worth honouring; an automatic legend is
+// held still this long after a legend click so the burst's second press
+// lands on the same row (§10). A single click's relocation waits as long.
+const LEGEND_BEST_CLICK_HOLD_MS = 700;
 const MARGIN = { l: 62, r: 14, t: 10, b: 42 };
 // Subdivisions across one polar bar's angular span. Mirrored by
 // POLAR_BAR_SEGMENTS in python/xy/config.py so the raster exporter flattens the
@@ -2312,6 +2316,9 @@ export class ChartView {
       clearTimeout(this._wheelZoomEndTimer);
       this._wheelZoomEndTimer = null;
       this._wheelGesture = null;
+      clearTimeout(this._legendBestHoldTimer);
+      this._legendBestHoldTimer = null;
+      this._legendBestHoldUntil = 0; // a restore inside the hold must score again
       if (this._dataAnimRaf) cancelAnimationFrame(this._dataAnimRaf);
       this._dataAnimRaf = null;
       if (this._dataAnim) {
@@ -2760,6 +2767,13 @@ export class ChartView {
     // entry — visibility alone can't distinguish it from its neighbors, and
     // touching a chart is the interaction signal that it needs to be live.
     this._listen(this.root, "pointerenter", () => {
+      if (this._glLost && !this._destroyed) this._recoverContext();
+    });
+    // Keyboard users reach the legend rows (and the canvas) without a pointer
+    // ever entering the root: focus moving into the chart must wake a
+    // released one too, or Enter on a row changes state the snapshot never
+    // shows (§10).
+    this._listen(this.root, "focusin", () => {
       if (this._glLost && !this._destroyed) this._recoverContext();
     });
     // A background tab can lose contexts without changing any element's
@@ -3594,9 +3608,60 @@ export class ChartView {
       }
       // Click-to-toggle (interaction spec §10): hide/show what the row
       // stands for. Same trace-linkage rule keeps extra_legends rows inert.
-      if (options.toggle !== false && it.traces && it.traces.length) {
+      const linked = !!(it.traces && it.traces.length);
+      const toggle = linked && options.toggle !== false;
+      const isolate = linked && options.isolate !== false;
+      if (toggle || isolate) {
         row.style.cursor = "pointer";
-        row.addEventListener("click", () => this._legendToggle(it, row));
+        // A double-click would also select the label text. Suppress only the
+        // second press, so a single click keeps native focus/selection rules.
+        row.addEventListener("mousedown", (e) => {
+          if (e.detail > 1) e.preventDefault();
+        });
+        // Keyboard access (§10): a focusable button whose Enter/Space is the
+        // click and whose Shift+Enter/Space is the double-click. The isolate
+        // is told no toggle preceded it, so it decides against the live state.
+        row.tabIndex = 0;
+        row.setAttribute("role", "button");
+        // A button needs a name; an empty category label would leave none.
+        if (!row.hasAttribute("aria-label")) {
+          row.setAttribute("aria-label", it.cat != null ? "Empty category" : "Unnamed legend entry");
+        }
+        row.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          // Space on a button must never scroll the page, held or not.
+          e.preventDefault();
+          // One press, one action: an auto-repeating key must not flip the
+          // row back and forth or alternate isolate and restore.
+          if (e.repeat) return;
+          const act = e.shiftKey ? isolate : toggle;
+          if (!act) return;
+          // A row focused before another chart released this one's context
+          // gets no second focusin: wake here too, so the action is drawn.
+          // Only for a gesture that acts; an inert one must not spend a
+          // context on a released chart.
+          if (this._glLost && !this._destroyed) this._recoverContext();
+          if (e.shiftKey) this._legendIsolate(it, row, false);
+          else this._legendToggle(it, row);
+        });
+      }
+      if (toggle) {
+        row.addEventListener("click", (e) => {
+          // An automatic (`loc="best"`) box must not move between the two
+          // presses of a double-click: the first press's toggle can hand a
+          // newly shown series the legend's corner, and a re-scored box
+          // slides out from under the second press, which then misses the
+          // row and `dblclick` never fires (§10).
+          if (isolate) this._holdBestLegends(LEGEND_BEST_CLICK_HOLD_MS);
+          // The second click of a double-click belongs to the isolate gesture
+          // (§10): the first click already committed its toggle, and the
+          // dblclick handler decides against the pre-gesture state.
+          if (isolate && e.detail >= 2) return;
+          this._legendToggle(it, row);
+        });
+      }
+      if (isolate) {
+        row.addEventListener("dblclick", () => this._legendIsolate(it, row, toggle));
       }
       this._syncLegendRow(row, it);
       rows.push({ row, it });
@@ -3944,6 +4009,7 @@ export class ChartView {
     row.style.filter = off ? "grayscale(1)" : "";
     if (off) row.dataset.xyLegendOff = "";
     else delete row.dataset.xyLegendOff;
+    if (row.hasAttribute("role")) row.setAttribute("aria-pressed", off ? "false" : "true");
   }
 
   // Legend click-to-toggle (interaction spec §10). Whole-trace rows hide
@@ -3954,11 +4020,80 @@ export class ChartView {
   // aggregates and re-request a kernel re-bin computed under the mask.
   // Either way the kernel records the state so selections stay truthful.
   _legendToggle(it, row) {
-    const off = !it.off;
-    it.off = off;
     this._clearLegendHover();
-    this._syncLegendRow(row, it);
     this._hideTooltip?.();
+    const batch = { cats: new Set(), traces: false };
+    this._legendSetOff(it, row, !it.off, batch);
+    this._legendApplyBatch(batch);
+    this._dispatchLegendToggle(it);
+    this._markBestLegendsDirty();
+    this.draw();
+  }
+
+  // Legend double-click isolate (interaction spec §10, Plotly's
+  // `legenddoubleclick` model): show only the double-clicked entry, or —
+  // when it is already the only entry showing — bring everything back.
+  // Single clicks commit immediately (no disambiguation delay), so by the
+  // time `dblclick` fires the gesture's first click has already toggled
+  // this row; the decision is therefore made against the PRE-gesture state,
+  // and the end state is exactly what a fresh isolate would have produced.
+  // Rows change through the same per-row path as a single toggle (kernel
+  // notified per row, `xy:legendtoggle` per changed row), then one
+  // `xy:legendisolate` names the gesture. Per-trace category re-filtering
+  // runs once per affected trace after the whole batch, not once per row.
+  _legendIsolate(it, row, toggleEnabled) {
+    const rows = this._legendLinkedRows();
+    if (!rows.length) return;
+    const preOff = toggleEnabled ? !it.off : !!it.off;
+    const othersOff = rows.every((r) => r.it === it || r.it.off);
+    const restoreAll = !preOff && othersOff;
+    this._clearLegendHover();
+    this._hideTooltip?.();
+    const batch = { cats: new Set(), traces: false };
+    const changed = [];
+    for (const r of rows) {
+      const off = restoreAll ? false : r.it !== it;
+      if (off === !!r.it.off) continue;
+      this._legendSetOff(r.it, r.row, off, batch);
+      changed.push(r.it);
+    }
+    // With toggle on, the gesture's first click may already have produced the
+    // isolate: double-clicking a hidden row while every other row is hidden
+    // shows it and leaves nothing for this pass to change. The outcome is
+    // still an isolate the user asked for, so the event names it; only a
+    // toggle-less gesture that changed nothing stays silent.
+    if (!changed.length && !toggleEnabled) return;
+    this._legendApplyBatch(batch);
+    for (const c of changed) this._dispatchLegendToggle(c);
+    this._dispatchChartEvent("legendisolate", {
+      name: it.name,
+      isolated: !restoreAll,
+      traces: it.traces.map((ti) => this.spec.traces[ti].id),
+      ...(it.cat != null ? { category: it.cat } : {}),
+    });
+    this._markBestLegendsDirty();
+    this.draw();
+  }
+
+  // Every legend row that stands for live traces, across all legend boxes.
+  // extra_legends rows carry no trace linkage and never take part.
+  _legendLinkedRows() {
+    const out = [];
+    for (const lg of this._legends || []) {
+      for (const r of lg._xyItemRows || []) {
+        if (r.it.traces && r.it.traces.length) out.push(r);
+      }
+    }
+    return out;
+  }
+
+  // One row's visibility: row chrome, the view-held off-sets (survive chrome
+  // and GPU rebuilds), the per-trace draw/pick flag, and the fire-and-forget
+  // kernel notification. Category rows only record which trace's predicate
+  // changed in `batch.cats`; `_legendApplyBatch` re-filters each once.
+  _legendSetOff(it, row, off, batch) {
+    it.off = off;
+    this._syncLegendRow(row, it);
     if (it.cat != null) {
       const ti = it.traces[0];
       let set = this._legendOffCats.get(ti);
@@ -3970,7 +4105,7 @@ export class ChartView {
           type: "legend_toggle", trace: this.spec.traces[ti].id, category: it.cat, hidden: off,
         });
       }
-      this._applyCategoryVisibility(ti);
+      batch.cats.add(ti);
     } else {
       for (const ti of it.traces) {
         if (off) this._legendOffTraces.add(ti);
@@ -3981,18 +4116,24 @@ export class ChartView {
           this.comm.send({ type: "legend_toggle", trace: this.spec.traces[ti].id, hidden: off });
         }
       }
-      this._refreshReductionBadges();
+      batch.traces = true;
     }
+  }
+
+  _legendApplyBatch(batch) {
+    for (const ti of batch.cats) this._applyCategoryVisibility(ti);
+    if (batch.traces) this._refreshReductionBadges();
     this._pickDirty = true;
     this._updatePickable();
+  }
+
+  _dispatchLegendToggle(it) {
     this._dispatchChartEvent("legendtoggle", {
       name: it.name,
-      hidden: off,
+      hidden: !!it.off,
       traces: it.traces.map((ti) => this.spec.traces[ti].id),
       ...(it.cat != null ? { category: it.cat } : {}),
     });
-    this._markBestLegendsDirty();
-    this.draw();
   }
 
   _applyCategoryVisibility(ti) {
@@ -4215,6 +4356,18 @@ export class ChartView {
         this._filterScatterRows(g, cats);
       }
     }
+  }
+
+  // Keep every automatic legend where it is for `ms`: scoring stays dirty
+  // and resumes with one draw once the hold lapses (a click burst, §10).
+  _holdBestLegends(ms) {
+    if (!(this._legends || []).some((lg) => lg.dataset.xyLegendAutoLoc === "best")) return;
+    this._legendBestHoldUntil = performance.now() + ms;
+    clearTimeout(this._legendBestHoldTimer);
+    this._legendBestHoldTimer = setTimeout(() => {
+      this._legendBestHoldTimer = null;
+      if (!this._destroyed && this._legendBestDirty) this.draw();
+    }, ms + 16);
   }
 
   _markBestLegendsDirty() {
@@ -4600,6 +4753,7 @@ export class ChartView {
       return;
     }
     if (!this._legendBestDirty || this._legendBestInteractionActive) return;
+    if (this._legendBestHoldUntil && performance.now() < this._legendBestHoldUntil) return;
     // Visibility measurement reads layout/computed style, so keep it behind
     // both settled-state gates. Clean hover frames and animation/gesture frames
     // must not pay for geometry that cannot produce a new placement anyway.
@@ -10572,6 +10726,8 @@ export class ChartView {
     }
     this._ctxIo?.disconnect();
     this._ctxIo = null;
+    clearTimeout(this._legendBestHoldTimer);
+    this._legendBestHoldTimer = null;
     clearTimeout(this._ctxRecoveryTimer);
     this._ctxRecoveryTimer = null;
     clearTimeout(this._glHostRecoveryTimer);
