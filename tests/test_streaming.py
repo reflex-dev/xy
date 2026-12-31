@@ -420,3 +420,25 @@ def test_memory_report_itemizes_pyramid_bytes():
     assert fig.memory_report()["pyramid_bytes"] == 0  # not built yet
     assert _ensure_pyramid(fig.traces[0]) is not None
     assert fig.memory_report()["pyramid_bytes"] == _pyramid_resident_bytes()
+
+
+def test_append_with_nonfinite_size_does_not_count_in_the_pyramid():
+    """The pyramid counts drawable rows only (`_ensure_pyramid` excludes rows
+    whose continuous color/size is non-finite, §19). An appended row with a
+    NaN size is not drawn either, so the in-place pyramid update must not
+    count it — or a zoomed-out `density_view` reports a point that is not
+    there."""
+    from xy.config import PYRAMID_MIN_POINTS
+    from xy.interaction import _ensure_pyramid
+
+    n = max(PYRAMID_MIN_POINTS, SCATTER_DENSITY_THRESHOLD + 1)
+    rng = np.random.default_rng(33)
+    fig = Figure().scatter(
+        rng.uniform(0, 100, n), rng.uniform(0, 100, n), size=rng.uniform(1, 10, n)
+    )
+    t = fig.traces[0]
+    handle = _ensure_pyramid(t)
+    assert handle is not None
+    fig.append(0, [50.0, 50.0, 50.0], [50.0, 50.0, 50.0], size=[np.nan, 4.0, np.inf])
+    assert t._pyr_handle == handle, "a finite in-domain append keeps the pyramid"
+    assert kernels.pyramid_count(handle, 0.0, 100.0, 0.0, 100.0) == n + 1

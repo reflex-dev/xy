@@ -10136,11 +10136,18 @@ export class ChartView {
     const xMeta = cpu.xMeta || g.xMeta;
     const yMeta = cpu.yMeta || g.yMeta;
     const progress = g._transitionPositionProgress;
-    const limit = Math.min(cpu.x.length, cpu.y.length, g.n || cpu.x.length);
     const geom = this._polarGeometry();
     let best = -1;
     let bestDist = Infinity;
-    for (let i = 0; i < limit; i++) {
+    // Same visibility rule as `_nearestCpuIndexAlong`: a category-filtered
+    // trace draws the subset `_visMap` names, so walk its source indices
+    // rather than a `g.n` prefix of the unfiltered columns (§10).
+    const visible = g._visMap;
+    const columns = Math.min(cpu.x.length, cpu.y.length);
+    const limit = visible ? visible.length : Math.min(columns, g.n || columns);
+    for (let k = 0; k < limit; k++) {
+      const i = visible ? visible[k] : k;
+      if (i < 0 || i >= columns) continue;
       const xEncoded = g._transitionPrevXValues && Number.isFinite(progress)
         ? g._transitionPrevXValues[i] + (cpu.x[i] - g._transitionPrevXValues[i]) * progress
         : cpu.x[i];
@@ -10282,6 +10289,11 @@ export class ChartView {
     const width = this._displayedBarWidth(g);
     const horizontal = g.orientation === 1;
     const geom = this._polarGeometry();
+    // No hidden-row test here: a bar trace cannot carry a categorical color
+    // channel (only funnels and point series build one), so it never has
+    // category legend rows to toggle and never reaches `_filterScatterRows`.
+    // Bar legends are whole-trace rows, which `_hoverAt` skips via
+    // `_legendHidden` before it gets here. Recorded in interaction spec §10.
     const limit = Math.min(cpu.x.length, cpu.y.length, g.n || cpu.x.length);
     for (let i = 0; i < limit; i++) {
       const x = this._decodeValue(cpu.x, cpu.xMeta, i);

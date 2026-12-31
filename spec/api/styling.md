@@ -212,9 +212,22 @@ and minor-grid tier. `minor_tick_values=[...]` supplies its positions without
 labels. Major and minor tick values must convert to finite numbers. Booleans
 and conversion failures, including overflow, raise `ValueError` with the axis,
 argument and element index. On log axes,
-`nonpositive="clip"` maps non-positive mark coordinates below the visible
-range, while `"mask"` makes those endpoints non-renderable in the browser,
-SVG, and native raster paths.
+the `nonpositive=` policy applies per mark family. The rectangle and segment
+families (`bar`, `rect`, `errorbar`, `stem`, …) ship every row and let the
+renderer apply it per endpoint: `"clip"` (the default) maps a non-positive
+endpoint below the visible range, `"mask"` makes it non-renderable, in the
+browser, SVG, and native raster paths alike — so they neither drop rows nor
+warn. Point and polyline marks (`scatter`, `line`, `area`, `error_band`)
+never ship a non-positive coordinate on a log axis at all: the kernel drops
+those rows before the wire, under every policy, because a vertex has nowhere
+to clip to. That drop is allowed but never silent (dossier §28), and the
+policy setting does not get to hide it: with no `nonpositive=` set, or with
+`nonpositive="clip"` (which these marks cannot honor), the payload build
+emits a `RuntimeWarning` naming the axis, the number of points dropped, and
+the remedies — `nonpositive="mask"`, which states exactly the behaviour
+these marks have (masked rows are not drawn) and is therefore the one policy
+that silences the warning, or `type_="symlog"` to show zero and negative
+values.
 
 | Axis style key | Value |
 | --- | --- |
@@ -1469,6 +1482,20 @@ with, so what validates is exactly what renders:
   string is a `data=` column name. The full named-color table counts, so
   `color="rebeccapurple"` is a color, and a color-shaped typo reports its
   CSS reason instead of a misleading column-lookup error.
+- **A non-finite continuous `color=`/`size=` value is not drawn.** NaN and
+  ±inf in a per-point numeric channel have no position on the ramp, so the
+  row is excluded on every tier: direct point marks and the rectangle family
+  (`_finite_sel`, `_rect_finite_sel`), the density tier's count grid,
+  mean-colour plane, sample overlay and tile pyramid, and drill-in point
+  views (`channels.finite_channel_rows`). It leaves the shipped geometry,
+  the pick/selection mapping, and the static exports together — the same
+  exclusion an x/y NaN gets (dossier §19), and matplotlib's transparent
+  "bad" colour. It is never painted as the domain floor (the old behaviour,
+  which drew a `+inf` point in the *minimum* colour). The normalizers' floor
+  for non-finite input remains only as a vertex-safety net behind that
+  exclusion; the per-channel finite verdict is probed once and cached, so
+  the all-finite common case pays no per-request scan. Missing-column names
+  raise `ValueError` on every surface, `facet_chart(by=...)` included.
 
 ## What CSS cannot restyle
 
@@ -1523,13 +1550,18 @@ carry a defined subset of their declarations into SVG, PNG and PDF:
 | --- | --- |
 | Slots | `title`, `axis_title`, `tick_label`, `legend`, `legend_title`, `legend_label`, `colorbar`, `colorbar_title`, `colorbar_tick` (`_svg.STATIC_STYLED_SLOTS`) |
 | Vector — SVG, PDF | `font-size`, `font-weight`, `font-style`, `font-family`, `letter-spacing`, `opacity`, and the text paint — `fill`, or `color` (`_svg.SLOT_TEXT_PROPS`) |
-| Raster — PNG, JPEG, WebP | `font-size` and the text paint only (`_svg.SLOT_RASTER_PROPS`) |
+| Raster — PNG, JPEG, WebP | `font-size`, the text paint, and — on `title` and `axis_title` — `font-weight` and `font-style` (`_svg.SLOT_RASTER_PROPS`) |
 
-The raster writer's glyph primitive takes a size and one RGBA paint and nothing
-else, so `font-weight`, `font-style`, `font-family`, `letter-spacing` and
-`opacity` are **vector-only**. They are not approximated: the atlas is a single
-baked face, and a silently substituted weight would be exactly the kind of
-invisible decision §28 forbids.
+The raster atlas carries a regular, a bold and an italic face, so the two
+slots whose writers select a face (`title`, `axis_title`;
+`_raster._native_font_emphasis`) honor `font-weight` (600 and above, or a
+bold keyword, takes the bold face) and `font-style` (`italic`/`oblique`). The
+tick-label, legend and colorbar text runs are drawn with the regular face at
+a size and one RGBA paint, so there `font-weight` and `font-style` are
+vector-only. `font-family`, `letter-spacing` and `opacity` are vector-only on
+every slot: the atlas has no family axis, no per-glyph advance control, and
+no alpha on the blit. None of these is approximated — a silently substituted
+family or weight would be exactly the kind of invisible decision §28 forbids.
 
 ```python
 xy.chart(

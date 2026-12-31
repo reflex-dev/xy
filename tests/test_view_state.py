@@ -221,6 +221,19 @@ def test_view_state_ignores_malformed_view_events() -> None:
     assert fig.view_state()["ranges"] == home
 
 
+def test_view_state_ignores_undeclared_axes_and_commits_the_rest() -> None:
+    # An entry for an axis the figure does not declare names nothing in the
+    # cache, so it is discarded before coercion (wire-protocol §2): its shape
+    # neither validates nor invalidates the event, and the declared range
+    # beside it still commits.
+    fig = _figure()
+    home = fig.view_state()["ranges"]
+    handle_message(fig, {"type": "view_change", "ranges": {"x": [2.0, 4.0], "zz": [1.0, math.nan]}})
+    state = fig.view_state()["ranges"]
+    assert state["x"] == [2.0, 4.0]
+    assert "zz" not in state and state["y"] == home["y"]
+
+
 def test_view_state_tracks_selection_lifecycle() -> None:
     fig = _figure()
     handle_message(fig, {"type": "select", "x0": 1.0, "x1": 4.0, "y0": 1.0, "y1": 4.0})

@@ -43,6 +43,7 @@ _COMPAT_SUBMODULE_OBJECTS: dict[str, tuple[str, str | None]] = {
     "ErrorbarContainer": ("matplotlib.container", "ErrorbarContainer"),
     "Legend": ("matplotlib.legend", "Legend"),
     "PathCollection": ("matplotlib.collections", "PathCollection"),
+    "Patch": ("matplotlib.patches", "Patch"),
     "PieContainer": ("matplotlib.container", "PieContainer"),
     "PolyCollection": ("matplotlib.collections", "PolyCollection"),
     "StemContainer": ("matplotlib.container", "StemContainer"),

@@ -128,3 +128,40 @@ def test_the_matrix_names_every_property_and_slot() -> None:
         assert f"`{prop.id}`" in text
     for slot in caps.CHART_SLOTS:
         assert f"`{slot.id}`" in text
+
+
+def test_slot_notes_tell_the_truth_about_raster_weight_and_style() -> None:
+    # The generated matrix told PNG users that font-weight and font-style are
+    # vector-only on every slot, while the raster writer selects its bold and
+    # italic atlas faces for the title and the axis titles. Pin each slot's
+    # note to what the pixels do, so neither direction can drift again.
+    import hashlib
+
+    import xy
+    from xy._svg import STATIC_STYLED_SLOTS
+
+    def png(slot: str, **declaration) -> str:
+        chart = xy.chart(
+            xy.scatter(x=[1.0, 2.0, 3.0], y=[1.0, 3.0, 2.0], color=[1.0, 2.0, 3.0], name="a"),
+            xy.line(x=[1.0, 2.0, 3.0], y=[2.0, 2.0, 2.0], name="b"),
+            xy.x_axis(label="Months"),
+            xy.legend(),
+            title="Quarterly",
+            styles={slot: {"font_size": 14, **declaration}},
+        )
+        return hashlib.sha1(xy.export.to_png(chart.figure(), width=400, height=300)).hexdigest()
+
+    notes = {slot.id: slot.notes for slot in caps.CHART_SLOTS}
+    text_slots = [s for s in STATIC_STYLED_SLOTS if s != "legend"]
+    assert text_slots
+    for slot in text_slots:
+        plain = png(slot)
+        honored = png(slot, font_weight=800) != plain and png(slot, font_style="italic") != plain
+        claims_honored = "honors font-size, font-weight, font-style and the paint" in notes[slot]
+        claims_vector_only = "honors font-size and the paint only" in notes[slot]
+        assert claims_honored != claims_vector_only, notes[slot]
+        assert honored == claims_honored, (
+            f"{slot}: pixels say {honored}, note says {claims_honored}"
+        )
+        # Neither face selection nor the plain run has a family axis.
+        assert png(slot, font_family="serif") == plain
