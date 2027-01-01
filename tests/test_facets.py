@@ -380,3 +380,102 @@ def test_stairs_tooltip_channels_are_not_mislabeled() -> None:
     assert tooltip["aliases"] == {"v": "y", "e": "x"}
     assert tooltip["sources"]["v"] == [{"trace": 0, "channel": "y"}]
     assert tooltip["sources"]["e"] == [{"trace": 0, "channel": "x"}]
+
+
+@pytest.mark.parametrize("on_mark", [True, False])
+def test_panel_membership_and_identity_follow_sequence_columns(on_mark):
+    rows = {"x": range(4), "y": range(10, 14), "id": list("abcd"), "group": list("abab")}
+    grid = xy.facet_chart(
+        xy.scatter(
+            "x", "y", key="id", animation=False, event_fields=["id"], data=rows if on_mark else None
+        ),
+        xy.animation(match="key"),
+        data=None if on_mark else rows,
+        by=rows["group"],
+    ).figure()
+    for index, panel in enumerate(grid.figures):
+        assert panel.traces[0].x.values.tolist() == [index, index + 2]
+        assert panel.traces[0].animation["enabled"] is False
+        row = panel.pick(0, 1)
+        assert row["key"] == row["fields"]["id"] == rows["id"][index + 2]
+
+
+def test_panel_widget_dispatches_once_to_the_right_facet():
+    pytest.importorskip("anywidget")
+    clicks, selections, brushes, views, starts = [], [], [], [], []
+    grid = xy.facet_chart(
+        xy.scatter("x", "y", key="id", animation=xy.animation(on_start=starts.append)),
+        by="g",
+        data={**_table(), "id": list("abcdef")},
+        on_click=clicks.append,
+        on_brush=brushes.append,
+        on_select=selections.append,
+        on_view_change=views.append,
+    ).figure()
+    widgets = grid.widget()
+    try:
+        panel = widgets[1]
+        for msg in (
+            dict(type="click", trace=0, index=1),
+            dict(type="select", x0=1, x1=2, y0=1, y1=3),
+            dict(type="view_change", x0=1, x1=2, y0=1, y1=3),
+            dict(type="animation_start"),
+        ):
+            panel._on_custom_msg(panel, msg, [])
+        assert [(e["facet"], e["key"]) for e in clicks] == [("b", "e")]
+        assert [selection.facet for selection in selections] == ["b"]
+        assert selections[0].index.tolist() == [0, 1]
+        for events in (brushes, views, starts):
+            assert [e["facet"] for e in events] == ["b"]
+    finally:
+        for widget in widgets:
+            widget.close()
+
+
+@pytest.mark.parametrize("link", [None, False])
+def test_selection_only_facet_links_have_no_axis_policy(link):
+    grid = xy.facet_chart(
+        xy.scatter("x", "y"), by="g", data=_table(), link=link, link_select=True
+    ).figure()
+    policies = [fig.build_payload()[0]["interaction"] for fig in grid.figures]
+    assert len({opts["link_group"] for opts in policies}) == 1
+    assert all(opts["link_axes"] == [] and opts["link_select"] for opts in policies)
+
+
+def test_mapping_facets_preserve_timezone_and_missing_dates() -> None:
+    pd = pytest.importorskip("pandas")
+    dates = pd.Series(
+        pd.DatetimeIndex(
+            ["2026-01-01", "2026-01-02", None, "2026-01-04"], tz="America/Los_Angeles"
+        ),
+        index=[11, 12, 13, 14],
+    )
+    chart = xy.facet_chart(
+        xy.scatter("x", "y"),
+        data=dict(x=dates, y=[1, 2, 3, 4], g=["A", "B", "A", "B"]),
+        by="g",
+    )
+    first, second = chart.figure().figures
+    assert first.build_payload()[0]["traces"][0]["n_marks"] == 1
+    assert second.build_payload()[0]["traces"][0]["n_marks"] == 2
+    utc = np.array(["2026-01-01T08", "2026-01-02T08", "2026-01-04T08"], dtype="datetime64[ms]")
+    a, b, c = utc.astype(np.int64)
+    np.testing.assert_equal(first.traces[0].x.values, [a, np.nan])
+    np.testing.assert_equal(second.traces[0].x.values, [b, c])
+
+
+def test_facet_timestamp_identity_retains_timezone_and_precision() -> None:
+    pd = pytest.importorskip("pandas")
+    ids = pd.Series(
+        pd.date_range("2026-01-01", periods=4, freq="us", tz="America/Los_Angeles"),
+        index=[11, 12, 13, 14],
+    )
+    grid = xy.facet_chart(
+        xy.scatter("x", "y", key="id", event_fields=["id"]),
+        data=dict(x=[1, 2, 3, 4], y=[1, 2, 3, 4], id=ids, g=["a", "b", "a", "b"]),
+        by="g",
+    ).figure()
+    for i, panel in enumerate(grid.figures):
+        for j in range(2):
+            row = panel.pick(0, j)
+            assert row["key"] == row["fields"]["id"] == ids.iloc[i + 2 * j].isoformat()

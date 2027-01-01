@@ -1636,6 +1636,9 @@ export class ChartView {
 
   _axisPolicy(name) {
     const configured = this.interaction?.[name];
+    // A selection-only facet group has an explicit empty link policy. Only
+    // an omitted policy defaults to synchronizing all declared axes.
+    if (name === "link_axes" && Array.isArray(configured) && !configured.length) return [];
     const ids = (!Array.isArray(configured) || !configured.length)
       ? this._axisIds()
       : (() => {
@@ -2036,7 +2039,7 @@ export class ChartView {
         }
         return;
       }
-      if (!msg.view || msg.source === this._linkedSource) return;
+      if (!msg.view || !this._linkAxes.length || msg.source === this._linkedSource) return;
       const incoming = msg.view.ranges || {};
       const ranges = Object.fromEntries(
         this._axisIds().map((axisId) => [axisId, [...this._axisRange(axisId)]])
