@@ -155,6 +155,11 @@ class FigureTree:
             parent.children.append(node)
         return node
 
+    @property
+    def nodes(self) -> tuple[FigureTreeNode, ...]:
+        """Live owners in creation order, including composited twin axes."""
+        return tuple(self._by_owner.values())
+
     def node_for(self, owner: Any) -> FigureTreeNode | None:
         return self._by_owner.get(id(owner))
 

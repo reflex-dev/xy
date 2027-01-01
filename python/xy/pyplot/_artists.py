@@ -19,6 +19,14 @@ from ._colors import resolve_color, resolve_rgba_array, scalar_float
 from ._rc import rcParams
 from ._transforms import Bbox, IdentityTransform
 
+_LINE_MARKER = "_line_marker"
+
+
+def _attach_line_marker(entry: dict[str, Any], overlay: dict[str, Any]) -> None:
+    """A Line2D and its scatter overlay share one handle and one legend slot."""
+    overlay["_legend_skip"] = True
+    entry[_LINE_MARKER] = overlay
+
 
 class _PatchFacade:
     """Stable facecolor facade for the figure and axes background patches."""
@@ -138,7 +146,10 @@ class Artist:
             self._visible_opacity = float(self._entry["kwargs"].get("opacity", 1.0))
         self._visible = visible
         for entry in self._owned_entries():
-            entry["kwargs"]["opacity"] = self._visible_opacity if visible else 0.0
+            opacity = self._visible_opacity if visible else 0.0
+            entry["kwargs"]["opacity"] = opacity
+            if _LINE_MARKER in entry:
+                entry[_LINE_MARKER]["kwargs"]["opacity"] = opacity
         self._touch()
 
     def get_visible(self) -> bool:
@@ -254,32 +265,11 @@ class Artist:
         return self._entry["kwargs"].get("color")
 
     def _marker_entries(self) -> list[dict[str, Any]]:
-        """Return marker specs controlled by this matplotlib-style handle.
-
-        ``plot(..., marker=...)`` is represented internally as a line entry
-        followed by a scatter overlay.  Matplotlib exposes one ``Line2D`` for
-        both, so visible marker mutations need to follow that adjacent overlay.
-        Marker-only plots are already backed directly by a scatter entry.
-        """
-
+        """A marker-only line is itself a scatter. A marked line owns its overlay."""
         if self._entry.get("kind") == "scatter":
             return [self._entry]
-
-        entries = getattr(self._axes, "_entries", [])
-        try:
-            index = next(i for i, entry in enumerate(entries) if entry is self._entry)
-        except StopIteration:
-            return []
-        if index + 1 >= len(entries):
-            return []
-
-        candidate = entries[index + 1]
-        if candidate.get("kind") != "scatter":
-            return []
-        kwargs = candidate.get("kwargs", {})
-        if "symbol" not in kwargs:
-            return []
-        return [candidate]
+        overlay = self._entry.get(_LINE_MARKER)
+        return [] if overlay is None else [overlay]
 
     def set_markerfacecolor(self, color: Any) -> None:
         for entry in self._marker_entries():
@@ -320,6 +310,18 @@ class Artist:
 
 class Line2D(Artist):
     """Handle for plt.plot lines (and their marker overlays)."""
+
+    def remove(self) -> None:
+        overlay = self._entry.get(_LINE_MARKER)
+        if overlay is not None:
+            self._axes._remove_entry(overlay)
+        super().remove()
+
+    def set_zorder(self, level: float) -> None:
+        overlay = self._entry.get(_LINE_MARKER)
+        if overlay is not None:
+            overlay["_zorder"] = float(level)
+        super().set_zorder(level)
 
     @staticmethod
     def _segment_args_from_xy(x: Any, y: Any) -> tuple[Any, Any, Any, Any]:
@@ -437,6 +439,27 @@ class _LegendElementHandle:
         self._entry = entry
 
 
+def _collection_rows(values: Any, n: int) -> Any:
+    """Cycle per-point properties for the current offsets, keeping colors intact."""
+    if not isinstance(values, np.ndarray) or not values.ndim or len(values) == n:
+        return values
+    if n < len(values):
+        return values[:n]
+    return np.resize(values, (n, *values.shape[1:]))
+
+
+def _set_collection_size_range(kwargs: dict[str, Any], count: int | None = None) -> None:
+    """Keep converted scatter diameters absolute, including a constant series."""
+    kwargs.pop("size_range", None)
+    sizes = kwargs.get("size")
+    if isinstance(sizes, np.ndarray) and sizes.ndim:
+        # Cycling may repeat rows but cannot add new extrema.
+        visible = sizes[:count]
+        finite = visible[np.isfinite(visible)]
+        if finite.size:
+            kwargs["size_range"] = (float(finite.min()), float(finite.max()))
+
+
 class PathCollection(Artist):
     """Handle for plt.scatter marks."""
 
@@ -450,19 +473,23 @@ class PathCollection(Artist):
         import numpy as np
 
         arr = np.asarray(xy, dtype=np.float64)
-        self._entry["x"] = arr[:, 0]
-        self._entry["y"] = arr[:, 1]
+        if arr.shape == (2,):
+            arr = arr[None, :]
+        if arr.ndim != 2 or arr.shape[1] != 2:
+            raise ValueError("offsets must have shape (N, 2) or (2,)")
+        if len(arr) != len(self._entry["x"]):
+            _set_collection_size_range(self._entry["kwargs"], len(arr))
+        self._entry["x"], self._entry["y"] = arr.T.copy()
+        self._entry["_offset_count"] = len(arr)
         self._touch()
 
     def _count(self) -> int:
         return len(np.asarray(self._entry.get("x", [])).reshape(-1))
 
     def get_facecolors(self) -> np.ndarray:
-        return resolve_rgba_array(
-            self._entry["kwargs"].get("color", "transparent"),
-            self._count(),
-            "collection facecolors",
-        )
+        n = self._count()
+        color = self._entry["kwargs"].get("color", "transparent")
+        return resolve_rgba_array(_collection_rows(color, n), n, "collection facecolors")
 
     get_facecolor = get_facecolors
 
@@ -476,7 +503,8 @@ class PathCollection(Artist):
 
     def get_edgecolors(self) -> np.ndarray:
         stroke = self._entry["kwargs"].get("stroke", self._entry["kwargs"].get("color"))
-        return resolve_rgba_array(stroke, self._count(), "collection edgecolors")
+        n = self._count()
+        return resolve_rgba_array(_collection_rows(stroke, n), n, "collection edgecolors")
 
     get_edgecolor = get_edgecolors
 
@@ -532,6 +560,7 @@ class PathCollection(Artist):
             default=6.0 * self._axes._point_scale(),
             point_scale=self._axes._point_scale(),
         )
+        _set_collection_size_range(self._entry["kwargs"], self._entry.get("_offset_count"))
         self._touch()
 
     def get_sizes(self) -> np.ndarray:
@@ -1775,7 +1804,7 @@ class Legend:
     def _set_frame_option(self, name: str, value: Any) -> None:
         self._kwargs[name] = value
         self._attach(self._parent)
-        host = self._parent._y2_of or self._parent
+        host = self._parent
         if host._legend_handle is self:
             host._legend_options = dict(self._options)
             if host._legend_items is not None:

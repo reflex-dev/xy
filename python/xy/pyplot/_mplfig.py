@@ -380,7 +380,6 @@ class Figure:
         self._applying_layout = False
         self._subplot_adjust: dict[str, float] = {}
         self._label = ""
-        self._gci: Any = None  # last color-mapped artist, for plt.colorbar()/clim()
 
     def _show_toolbar(self) -> bool:
         """Whether panels render the interactive modebar controls.
@@ -530,9 +529,11 @@ class Figure:
     def _share_subplot_axes(ax: Axes, *, sharex: Any = None, sharey: Any = None) -> None:
         """Wire construction-only subplot sharing without routing it through ``Axes.set``."""
         if sharex is not None:
-            ax._axis["x"] = sharex._axis_props("x")  # static share, as in twiny()
+            ax._axis["x"] = sharex._axis_props("x")
+            ax._shared_axis_sources["x"] = sharex._shared_ticker_source("x")
         if sharey is not None:
             ax._axis["y"] = sharey._axis_props("y")
+            ax._shared_axis_sources["y"] = sharey._shared_ticker_source("y")
         if sharex is not None or sharey is not None:
             ax._invalidate()
 
@@ -764,21 +765,70 @@ class Figure:
         """Figure-owned text artists, without manufacturing an Axes."""
         return list(self._figure_text_handles)
 
+    @property
+    def _gci(self) -> Any:
+        """Prefer the active axes, then search surviving axes in reverse order."""
+        if self._current_ax is not None and self._current_ax._current_image is not None:
+            return self._current_ax._current_image
+        for ax in reversed(self._axes):
+            if ax._twin is not None and ax._twin._current_image is not None:
+                return ax._twin._current_image
+            if ax._current_image is not None:
+                return ax._current_image
+        return None
+
     def gca(self) -> Axes:
-        if self._current_ax is not None and self._current_ax in self._axes:
+        if self._current_ax is not None:
             return self._current_ax
         return self._axes_at(0)
 
     def sca(self, ax: Axes) -> Axes:
-        if ax not in self._axes:
+        if (ax._y2_of or ax) not in self._axes:
             raise ValueError("Axes must belong to this figure")
         self._current_ax = ax
         return ax
 
+    def _detach_shared_axes(self, removed: set[Axes]) -> None:
+        """Preserve each shared ticker group when its source panel disappears."""
+        for dim in ("x", "y"):
+            replacements: dict[Axes, Axes] = {}
+            for ax in self._axes:
+                source = ax._shared_ticker_source(dim)
+                if source not in removed:
+                    continue
+                if source._scale_specs[dim] != ax._scale_specs[dim]:
+                    ax._apply_scale(dim, source._scale_specs[dim].copy())
+                if source not in replacements:
+                    if source._cleared_shared_views and dim in source._cleared_shared_views:
+                        source._cleared_shared_views[dim].previous = None
+                    ax._inherit_shared_axis_state(dim, ax._axis[dim])
+                    if dim in source._explicit_domains:
+                        ax._explicit_domains.add(dim)
+                    if dim in source._tick_expanded_domains:
+                        ax._tick_expanded_domains.add(dim)
+                    ax._tickers.update(
+                        (key, ticker) for key, ticker in source._tickers.items() if key[0] == dim
+                    )
+                    replacements[source] = ax
+                ax._shared_axis_sources[dim] = replacements[source]
+        for ax in removed:
+            ax._cleared_shared_views = None
+            ax._shared_axis_sources.clear()
+            # Explicit sharex=other/sharey=other also alias the property store.
+            ax._axis = {key: props.copy() for key, props in ax._axis.items()}
+        for ax in self._axes:
+            ax._chart = None
+            ax.__dict__.pop("_shared_render_domains", None)
+
     def delaxes(self, ax: Axes) -> None:
-        if ax not in self._axes:
+        host = ax._y2_of
+        if (host or ax) not in self._axes:
             raise ValueError("Axes must belong to this figure")
-        index = self._axes.index(ax)
+        index = self._axes.index(host or ax)
+        if host is not None:
+            host._clear_right_axis()
+            host._twin = None
+            ax._y2_of = ax._twin_parent = None
         node = self._tree.node_for(ax)
         owned_axes: list[Axes] = []
         if node is not None:
@@ -788,12 +838,13 @@ class Figure:
                 pending.extend(child.children)
                 if isinstance(child.owner, Axes):
                     owned_axes.append(child.owner)
-        removed = {id(candidate) for candidate in (ax, *owned_axes)}
-        self._axes = [candidate for candidate in self._axes if id(candidate) not in removed]
-        for candidate in (ax, *owned_axes):
+        removed = {ax, *owned_axes}
+        self._axes = [candidate for candidate in self._axes if candidate not in removed]
+        self._detach_shared_axes(removed)
+        for candidate in removed:
             candidate.figure = None
         self._tree.detach(ax)
-        if self._current_ax is not None and id(self._current_ax) in removed:
+        if self._current_ax in removed:
             self._current_ax = self._axes[min(index, len(self._axes) - 1)] if self._axes else None
         if not self._axes:
             self._nrows, self._ncols = 1, 1
@@ -801,10 +852,19 @@ class Figure:
 
     def clear(self, keep_observers: bool = False) -> None:
         del keep_observers  # compat-noop: the shim has no observer registry
-        for ax in self._axes:
+        self._detach_panels(self._axes)
+        self._reset_contents()
+
+    @staticmethod
+    def _detach_panels(axes: list[Axes]) -> None:
+        for ax in axes:
             ax.figure = None
+            if ax._twin is not None:
+                ax._twin.figure = None
+
+    def _reset_contents(self) -> None:
         self._axes = []
-        self._tree.clear()
+        self._tree = FigureTree(self)
         self.subfigs = []
         self._current_ax = None
         self._nrows, self._ncols = 1, 1
@@ -818,7 +878,7 @@ class Figure:
         self._figure_legend = None
         self._figure_legend_handle = None
         self._shared_colorbar = None
-        self._gci = None
+        self._sharex = self._sharey = False
         self._width_ratios = None
         self._height_ratios = None
         self._layout_options = {}
@@ -1063,7 +1123,10 @@ class Figure:
         axes = self.axes or [self.gca()]
         detected_handles: list[Any] = []
         detected_labels: list[str] = []
-        for ax in axes:
+        for node in self._tree.nodes:
+            ax = node.owner
+            if not isinstance(ax, Axes):
+                continue
             handles, labels = ax.get_legend_handles_labels()
             detected_handles.extend(handles)
             detected_labels.extend(labels)
@@ -1940,7 +2003,8 @@ class Figure:
         elif (
             all(ax._figure_rect is None for ax in self._axes)
             and not self._subplot_adjust
-            and len(self._axes) <= 1
+            and len(self._axes) == 1
+            and self._nrows == self._ncols == 1
             and self._supxlabel_entry is None
             and self._supylabel_entry is None
             and not self._figure_text_entries
@@ -1960,7 +2024,7 @@ class Figure:
 
         A figure is free-form when any axes carries an explicit rect (the
         add_axes path), when subplots_adjust() moved the SubplotParams frame,
-        or when it holds more than one panel: multi-panel grids place every
+        or when its grid has more than one cell. Multi-panel grids place every
         plot box at its matplotlib gridspec rectangle so the whole figure
         occupies exactly figsize — the CSS-grid composition floored panels at
         120 px, blowing a 6-inch 8x8 grid up to ~1000 px of scrollbars.
@@ -2198,8 +2262,10 @@ class Figure:
                 for group in self._share_groups(shared, len(figures)):
                     members = [figures[i] for i in group]
                     source_ax = self._axes[group[0]]
-                    if dim in source_ax._explicit_domains:
-                        raw_domain = source_ax._axis[dim]["domain"]
+                    if dim in source_ax._explicit_domains or (
+                        source_ax._cleared_shared_views and dim in source_ax._cleared_shared_views
+                    ):
+                        raw_domain = source_ax._view_limits(source_ax, dim)
                         domain = float(raw_domain[0]), float(raw_domain[1])
                     else:
                         # Matplotlib shared limits autoscale over the group's
@@ -2247,16 +2313,13 @@ class Figure:
 
     def _share_groups(self, mode: Any, count: int) -> list[list[int]]:
         """Panel-index groups whose data domains union under a share mode."""
-        if mode == "col":
-            return [
-                [r * self._ncols + c for r in range(self._nrows) if r * self._ncols + c < count]
-                for c in range(self._ncols)
-            ]
-        if mode == "row":
-            return [
-                [r * self._ncols + c for c in range(self._ncols) if r * self._ncols + c < count]
-                for r in range(self._nrows)
-            ]
+        if mode in ("col", "row"):
+            groups: dict[int, list[int]] = {}
+            for i, ax in enumerate(self._axes[:count]):
+                cell = ax._subplot_index
+                row, col = divmod(i if cell is None else cell, self._ncols)
+                groups.setdefault(col if mode == "col" else row, []).append(i)
+            return list(groups.values())
         return [list(range(count))]
 
     def _single(
@@ -2849,7 +2912,7 @@ class SubFigure:
             groups = self._share_groups(mode, len(axes))
             for group in groups:
                 source = axes[group[0]]
-                for index in group:
+                for index in group[1:]:
                     axes[index]._axis[axis] = source._axis_props(axis)
                     axes[index]._shared_axis_sources[axis] = source
         for index, ax in enumerate(axes):
@@ -3232,5 +3295,7 @@ def apply_sharing(fig: Figure, sharex: Any, sharey: Any) -> None:
             if not group:
                 continue
             source = fig._axes[group[0]]
-            for index in group:
+            # Only followers need a source. A self-reference later identifies
+            # a follower that inherited the source state after delaxes.
+            for index in group[1:]:
                 fig._axes[index]._shared_axis_sources[axis] = source
