@@ -482,21 +482,21 @@ def test_histogram_late_append_failure_rolls_back_state(monkeypatch):
     assert _figure_state(fig) == before
 
 
-def test_sorted_line_late_ingest_failure_preserves_existing_figure_state(monkeypatch):
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_sorted_line_late_ingest_failure_preserves_existing_figure_state(monkeypatch, fail_at):
     fig = Figure().line([0.0, 1.0], [1.0, 2.0], name="existing")
     before = _figure_state(fig)
-    original = fig.store.ingest
-    calls = {"count": 0}
+    original = fig.store.reordered
+    calls = 0
 
-    def flaky_ingest(values):
-        calls["count"] += 1
-        # x/y now ingest through the paired kernel; this first scalar ingest is
-        # the later sorted-column replacement that must still roll back.
-        if calls["count"] == 1:
+    def flaky_reorder(column, order):
+        nonlocal calls
+        calls += 1
+        if calls == fail_at:
             raise ValueError("synthetic sorted line ingest failure")
-        return original(values)
+        return original(column, order)
 
-    monkeypatch.setattr(fig.store, "ingest", flaky_ingest)
+    monkeypatch.setattr(fig.store, "reordered", flaky_reorder)
 
     with pytest.raises(ValueError, match="synthetic sorted line ingest failure"):
         fig.line([2.0, 0.0, 1.0], [20.0, 0.0, 10.0], name="new")

@@ -7210,6 +7210,13 @@ export class ChartView {
     // A band move deferred while the context was lost resizes it the same way.
     this._healStaleTheme();
     this._flushOutsideLegendSync();
+    // Refresh tick labels, positions and the title on the first drawable
+    // frame of a new domain, including after GL context restoration.
+    if (this._colorbarDirty) {
+      this._colorbarDirty = false;
+      this._colorbar?.remove();
+      this._buildColorbar(this.root);
+    }
     let rendered;
     if (this._glHost) {
       // Printing: start the presented layer from a fresh recording and

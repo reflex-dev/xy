@@ -177,6 +177,7 @@ class ColorChannel:
     # normalized RGBA8, while keeping the canonical values here lets pyplot
     # getters and post-hoc artist mutation retain Matplotlib semantics.
     rgba: Optional[npt.NDArray[np.float64]] = None
+    domain_pinned: bool = False
     # Append-only backing storage for streaming continuous channels. Kept out
     # of the wire/spec surface; values remains the exact-length view.
     _buffer: Optional[npt.NDArray[np.float64]] = field(
@@ -498,7 +499,7 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
     """Append a continuous channel in amortized O(tail) time.
 
     Geometry columns already use a capacity-doubling buffer for streaming;
-    channel arrays need the same contract. The domain expands monotonically so
+    channel arrays need the same contract. An inferred domain expands monotonically so
     a newly appended value is not silently clamped to the old color/size scale.
     Non-finite values remain valid channel inputs and are handled by the
     existing normalization policy; they do not expand the domain.
@@ -532,7 +533,7 @@ def append_continuous(channel: Any, values: npt.NDArray[np.float64], label: str)
     channel.values = buffer[:n_new]
 
     finite = tail[np.isfinite(tail)]
-    if len(finite):
+    if len(finite) and not getattr(channel, "domain_pinned", False):
         lo, hi = channel.domain or _continuous_domain(current)
         channel.domain = (min(lo, float(finite.min())), max(hi, float(finite.max())))
 
@@ -697,6 +698,7 @@ def resolve_color(
         mode="continuous",
         values=vals,
         domain=domain if domain is not None else _continuous_domain(vals),
+        domain_pinned=domain is not None,
         colormap=colormap,
     )
 

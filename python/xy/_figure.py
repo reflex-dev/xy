@@ -109,6 +109,57 @@ class Selection:
         return rows
 
 
+def _covered_bytes(arrays: list[np.ndarray]) -> int:
+    """Count the union of column and channel bytes, including partial views."""
+    import heapq
+
+    dense: list[tuple[int, int]] = []
+    sparse: set[tuple[range, int]] = set()
+    for array in arrays:
+        if not array.size:
+            continue
+        start = int(array.ctypes.data)
+        if array.flags.c_contiguous:
+            dense.append((start, start + array.nbytes))
+            continue
+        # Only 1-D continuous channels can retain a strided input. Normalize
+        # reversed views so the same samples in either order count once.
+        (stride,) = array.strides
+        last = start + (array.size - 1) * stride
+        lo, hi = sorted((start, last))
+        if abs(stride) <= array.itemsize:
+            dense.append((lo, hi + array.itemsize))
+        else:
+            sparse.add((range(lo, hi + 1, abs(stride)), array.itemsize))
+
+    def runs(starts: range, width: int):
+        for address in starts:
+            yield address, address + width
+
+    # An isolated strided array costs its logical byte count. Only interleaved
+    # ranges need an element sweep, which never allocates a per-row mask.
+    total = 0
+    overlapping = []
+    for starts, width in sparse:
+        left, right = starts[0], starts[-1] + width
+        if any(a <= left and right <= b for a, b in dense):
+            continue
+        if any(a < right and left < b for a, b in dense) or any(
+            other[0] < right and left < other[-1] + size
+            for other, size in sparse
+            if (other, size) != (starts, width)
+        ):
+            overlapping.append(runs(starts, width))
+        else:
+            total += len(starts) * width
+
+    end = 0
+    for lo, hi in heapq.merge(sorted(dense), *overlapping):
+        total += max(0, hi - max(lo, end))
+        end = max(end, hi)
+    return total
+
+
 class Figure(AnnotationsMixin, PayloadMixin):
     """Build with `line()` / `scatter()`, display with `show()` (notebook) or
     `to_html()` (standalone file, no kernel round-trips)."""
@@ -168,6 +219,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
         # pyplot sets an explicit Matplotlib-style spine list.
         self.frame_sides: Optional[list[str]] = None
         self.colorbar_options: Optional[dict[str, Any]] = None
+        self._colorbar_trace: Optional[int] = None
         # Declarative export defaults (xy.export_config): governs the client
         # modebar's format menu + filename and the Python export defaults.
         self.export_options: Optional[dict[str, Any]] = None
@@ -2436,33 +2488,37 @@ class Figure(AnnotationsMixin, PayloadMixin):
         spec, blob = self.build_payload()
         report = self.store.memory_report()
         channel_arrays: list[np.ndarray] = []
-        store_arrays = [column.values for column in self.store.columns]
-        seen_channels: set[tuple[int, int]] = set()
         for trace in self.traces:
-            for channel in (trace.color_ch, trace.size_ch):
+            for channel in (
+                trace.color_ch,
+                trace.size_ch,
+                trace.stroke_ch,
+                trace.color2_ch,
+                *trace.style_channels.values(),
+            ):
                 if channel is None:
                     continue
-                values = (
-                    getattr(channel, "codes", None)
-                    if channel.mode == "categorical"
-                    else channel.values
-                )
+                mode = getattr(channel, "mode", None)
+                if mode == "categorical":
+                    values = getattr(channel, "codes", None)
+                elif mode == "direct_rgba":
+                    values = getattr(channel, "rgba", None)
+                else:
+                    values = channel.values
                 if values is None:
                     continue
                 capacity = getattr(channel, "_buffer", None)
-                arrays = [capacity if capacity is not None else values]
+                channel_arrays.append(capacity if capacity is not None else values)
                 counts = getattr(channel, "counts", None)
                 if counts is not None:
-                    arrays.append(counts)
-                for array in arrays:
-                    key = (int(array.__array_interface__["data"][0]), int(array.nbytes))
-                    if key in seen_channels or any(
-                        np.shares_memory(array, item) for item in store_arrays
-                    ):
-                        continue
-                    seen_channels.add(key)
-                    channel_arrays.append(array)
-        report["channel_bytes"] = int(sum(array.nbytes for array in channel_arrays))
+                    channel_arrays.append(counts)
+        # Subtract only the bytes the column store already accounts for (§27).
+        store_arrays = [getattr(c, "_grow", c.values) for c in self.store.columns]
+        report["channel_bytes"] = (
+            _covered_bytes(store_arrays + channel_arrays) - _covered_bytes(store_arrays)
+            if channel_arrays
+            else 0
+        )
         report["transport_bytes_first_paint"] = len(blob)
         n_total = sum(t.n_points for t in self.traces) or 1
         report["transport_bytes_per_point"] = len(blob) / n_total

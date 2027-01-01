@@ -43,6 +43,19 @@ def _write_index(tmp_path, g, extent, lon, lat):
     return prefix
 
 
+def test_indexed_zoom_includes_appended_rows(tmp_path):
+    x, y = np.array([0.125, 0.875]), np.array([0.25, 0.75])
+    index = SpatialIndex.load(_write_index(tmp_path, 2, (0, 1, 0, 1), x, y))
+    chart = xy.chart(xy.scatter(x, y, density=True))
+    fig = chart.figure()
+    fig.traces[0]._spatial_index = index
+    before, _ = fig.density_view(0, 0, 1, 0, 1, 128, 128)
+    assert before["traces"][0]["binning"] == "spatial-points"
+    chart.append(0, [0.5], [0.5])
+    after, _ = fig.density_view(0, 0, 1, 0, 1, 128, 128)
+    assert after["traces"][0]["visible"] == 3
+
+
 def test_load_and_cell_grouping(tmp_path):
     g, extent = 4, (0.0, 4.0, 0.0, 4.0)
     rng = np.random.default_rng(0)

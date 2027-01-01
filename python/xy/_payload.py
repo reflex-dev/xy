@@ -460,6 +460,11 @@ class PayloadMixin(_Host):
             entry["animation_fallback"] = "snap:aggregate"
             return entry
         if keys is not None:
+            # Append supplies no new keys. Check canonical lengths before
+            # filtering, since sel may already reference an unkeyed tail row.
+            if t.kind in {"line", "scatter"} and len(keys) != t.n_points:
+                entry["animation_fallback"] = "index:key-count-mismatch"
+                return entry
             values = keys if key_values is not None or sel is None else keys[sel]
             if len(values) == int(entry.get("n_marks", len(values))):
                 if len(values) > MAX_ANIMATION_MATCH_ROWS:
