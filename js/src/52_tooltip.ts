@@ -68,8 +68,8 @@ Object.assign(ChartView.prototype, {
     if (hit.heatmap && g.heatmap && g._cpuHeatmap) {
       const h = g.heatmap;
       const { row: heatRow, col } = hit.heatmap;
-      const rawX = h.xRange[0] + (col + 0.5) * ((h.xRange[1] - h.xRange[0]) / h.w);
-      const rawY = h.yRange[0] + (heatRow + 0.5) * ((h.yRange[1] - h.yRange[0]) / h.h);
+      const rawX = h.xCenters?.[col] ?? h.xRange[0] + (col + 0.5) * ((h.xRange[1] - h.xRange[0]) / h.w);
+      const rawY = h.yCenters?.[heatRow] ?? h.yRange[0] + (heatRow + 0.5) * ((h.yRange[1] - h.yRange[0]) / h.h);
       const [x, xKind] = this._sourceDisplayValue(g, "x", rawX, "float");
       const [y, yKind] = this._sourceDisplayValue(g, "y", rawY, "float");
       row.x = x;

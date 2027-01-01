@@ -6385,7 +6385,15 @@ def _rect_marks(
     return "".join(out)
 
 
-def warp_axis_indices(scale: _Scale, lo: float, hi: float, n_src: int) -> Optional[np.ndarray]:
+def _grid_indices(values: np.ndarray, centers: list[float]) -> np.ndarray:
+    positions = np.asarray(centers, dtype=np.float64)
+    edges = (positions[:-1] + positions[1:]) * 0.5
+    return np.searchsorted(edges, values, side="right")
+
+
+def warp_axis_indices(
+    scale: _Scale, lo: float, hi: float, n_src: int, positions: Optional[list[float]] = None
+) -> Optional[np.ndarray]:
     """Source-cell index per output cell for a *data-uniform* grid shown on a
     nonlinear axis, or None when no warp is needed (affine axis).
 
@@ -6397,7 +6405,7 @@ def warp_axis_indices(scale: _Scale, lo: float, hi: float, n_src: int) -> Option
     so no cell is lost and no image explodes. Shared by the SVG and native
     raster exporters. Density grids are already uniform in scale coordinates
     (§28) and must NOT be warped."""
-    if scale.affine:
+    if scale.affine and positions is None:
         return None
     c0, c1 = float(scale.coord(lo)), float(scale.coord(hi))
     if not (np.isfinite(c0) and np.isfinite(c1)) or c0 == c1:
@@ -6406,18 +6414,26 @@ def warp_axis_indices(scale: _Scale, lo: float, hi: float, n_src: int) -> Option
     n_out = int(np.clip(round(px_span), n_src, 4096))
     centers = c0 + (np.arange(n_out, dtype=np.float64) + 0.5) * ((c1 - c0) / n_out)
     values = np.asarray(scale.value(centers), dtype=np.float64)
+    if positions is not None:
+        return _grid_indices(values, positions)
     idx = np.floor((values - lo) / (hi - lo) * n_src).astype(np.int64)
     return np.clip(idx, 0, n_src - 1)
 
 
 def warp_grid_rgba(
-    rgba: np.ndarray, x_range: list, y_range: list, sx: _Scale, sy: _Scale
+    rgba: np.ndarray,
+    x_range: list,
+    y_range: list,
+    sx: _Scale,
+    sy: _Scale,
+    grid: Optional[dict] = None,
 ) -> np.ndarray:
     """Resample a data-uniform (h, w, 4) grid so it is uniform in scale
-    coordinates; identity on affine axes. Row 0 stays the y_range bottom."""
+    coordinates; identity on uniform affine axes. Row 0 stays the y_range bottom."""
     h, w = rgba.shape[:2]
-    cols = warp_axis_indices(sx, float(x_range[0]), float(x_range[1]), w)
-    rows = warp_axis_indices(sy, float(y_range[0]), float(y_range[1]), h)
+    grid = grid or {}
+    cols = warp_axis_indices(sx, float(x_range[0]), float(x_range[1]), w, grid.get("x_centers"))
+    rows = warp_axis_indices(sy, float(y_range[0]), float(y_range[1]), h, grid.get("y_centers"))
     if cols is not None:
         rgba = rgba[:, cols]
     if rows is not None:
@@ -6632,6 +6648,10 @@ def polar_heatmap_rgba(
             0,
             source_h - 1,
         )
+        if "x_centers" in hm:
+            source_x = _grid_indices(theta[visible], hm["x_centers"])
+        if "y_centers" in hm:
+            source_y = _grid_indices(radial[visible], hm["y_centers"])
         source_indices = source_y * source_w + source_x
         out[row_start + target_rows, target_cols] = _heatmap_rgba_samples(
             hm,
@@ -6682,9 +6702,26 @@ def _physical_density_alpha(counts: Any, mean_alpha_u8: Any, style_opacity: floa
     return alpha
 
 
+def _grid_pixels(rgba: np.ndarray, grid: dict, sx: _Scale, sy: _Scale) -> bytes:
+    """Convert bottom-up data cells to the actual top-first display order."""
+    x0, x1 = grid["x_range"]
+    y0, y1 = grid["y_range"]
+    if sx(x0) > sx(x1):
+        rgba = rgba[:, ::-1]
+    if sy(y0) > sy(y1):
+        rgba = rgba[::-1]
+    return np.ascontiguousarray(rgba).tobytes()
+
+
 def _density_image(
     d: dict, blob: bytes, cols: list, sx: _Scale, sy: _Scale, style: dict, svg: _Svg
 ) -> str:
+    rgba = _density_rgba(d, blob, cols, style)
+    h, w = rgba.shape[:2]
+    return _grid_image(w, h, _grid_pixels(rgba, d, sx, sy), d["x_range"], d["y_range"], sx, sy)
+
+
+def _density_rgba(d: dict, blob: bytes, cols: list, style: dict) -> np.ndarray:
     w, h = int(d["w"]), int(d["h"])
     grid = _density_column(blob, cols[d["buf"]], d).reshape(h, w)
     gmax = float(d.get("max") or 1.0) or 1.0
@@ -6702,8 +6739,7 @@ def _density_image(
         ).reshape(h, w, 4)
         rgb = mean[..., :3]
         alpha = _physical_density_alpha(grid, mean[..., 3], _fill_opacity(style, 0.85))
-        rgba = np.dstack([rgb, alpha])[::-1].tobytes()  # flip: PNG rows are top-first
-        return _grid_image(w, h, rgba, d["x_range"], d["y_range"], sx, sy)
+        return np.dstack([rgb, alpha])
     paint_alpha: float = 1.0
     if d.get("color") is not None:
         red, green, blue, alpha8 = _paint_rgba8(d["color"])
@@ -6716,8 +6752,7 @@ def _density_image(
         np.uint8
     )
     alpha[tnorm <= 0] = 0
-    rgba = np.dstack([rgb, alpha])[::-1].tobytes()  # flip: PNG rows are top-first
-    return _grid_image(w, h, rgba, d["x_range"], d["y_range"], sx, sy)
+    return np.dstack([rgb, alpha])
 
 
 def _heatmap_image(
@@ -6744,9 +6779,9 @@ def _heatmap_image(
     # Heatmap cells are uniform in *data* space; on a nonlinear axis the image
     # must be resampled so internal cell edges land at their transformed
     # positions, not on a linear stretch between the endpoints.
-    grid_rgba = warp_grid_rgba(grid_rgba, hm["x_range"], hm["y_range"], sx, sy)
+    grid_rgba = warp_grid_rgba(grid_rgba, hm["x_range"], hm["y_range"], sx, sy, hm)
     out_h, out_w = grid_rgba.shape[:2]
-    rgba = grid_rgba[::-1].tobytes()
+    rgba = _grid_pixels(grid_rgba, hm, sx, sy)
     return _grid_image(out_w, out_h, rgba, hm["x_range"], hm["y_range"], sx, sy)
 
 

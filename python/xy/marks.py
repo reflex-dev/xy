@@ -3745,9 +3745,17 @@ def heatmap(
     if not truecolor and arr.ndim != 2:
         raise ValueError(f"heatmap z must be 2-D or RGB(A), got shape {arr.shape}")
     if truecolor:
-        rgba = np.asarray(arr, dtype=np.float64)
-        if np.nanmax(rgba[..., :3]) > 1.0:
-            rgba[..., :3] /= 255.0
+        # Preserve caller storage, including read-only floating point inputs.
+        # Byte images use the same encoding in all four planes. Floating
+        # images may combine legacy byte RGB with unit alpha.
+        rgba = np.array(arr, dtype=np.float64, copy=True)
+        if np.issubdtype(arr.dtype, np.integer):
+            rgba /= 255.0
+        else:
+            if np.any(rgba[..., :3] > 1.0):
+                rgba[..., :3] /= 255.0
+            if rgba.shape[-1] == 4 and np.any(rgba[..., 3] > 1.0):
+                rgba[..., 3] /= 255.0
         if rgba.shape[-1] == 3:
             rgba = np.dstack((rgba, np.ones(rgba.shape[:2], dtype=np.float64)))
         rgba = np.clip(rgba, 0.0, 1.0)
@@ -3758,8 +3766,13 @@ def heatmap(
         rows, cols = zv.shape
     xpos = self._heatmap_axis_positions(x, cols, "x")
     ypos = self._heatmap_axis_positions(y, rows, "y")
-    x_edges = self._cell_edges(xpos, "heatmap x")
-    y_edges = self._cell_edges(ypos, "heatmap y")
+    x_edges, irregular_x = self._cell_bounds(xpos, "heatmap x")
+    y_edges, irregular_y = self._cell_bounds(ypos, "heatmap y")
+    grid_centers = {}
+    if irregular_x:
+        grid_centers["x_centers"] = xpos.tolist()
+    if irregular_y:
+        grid_centers["y_centers"] = ypos.tolist()
     z_flat = zv.reshape(-1)
     if not truecolor:
         colormap = channels.resolve_colormap(colormap)
@@ -3788,8 +3801,8 @@ def heatmap(
             Trace(
                 id=len(self.traces),
                 kind="heatmap",
-                x=self.store.ingest(np.array([x_edges[0], x_edges[-1]], dtype=np.float64)),
-                y=self.store.ingest(np.array([y_edges[0], y_edges[-1]], dtype=np.float64)),
+                x=self.store.ingest(x_edges),
+                y=self.store.ingest(y_edges),
                 grid=grid,
                 rgba_grid=(
                     (
@@ -3808,6 +3821,7 @@ def heatmap(
                     else None
                 ),
                 grid_shape=(rows, cols),
+                grid_centers=grid_centers,
                 count=int(z_flat.size),
                 name=name,
                 style={

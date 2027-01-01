@@ -1407,13 +1407,13 @@ def test_shared_glhost_texture_unit_reset_contract() -> None:
     """`_resetPass` unbinds exactly ``XY_TEXTURE_UNITS`` texture units.
 
     The host constant is a reviewed state contract: a renderer change that
-    starts activating a third unit must bump it in the same commit, or one
+    starts activating a fourth unit must bump it in the same commit, or one
     chart's binding leaks into the next client's pass. Computed
     ``TEXTURE0 + n`` forms would evade this grep — use literals in client
     modules (the host's own reset loop is the one sanctioned computed use).
     """
     host = (ROOT / "js/src/42_glhost.ts").read_text(encoding="utf-8")
-    assert "const XY_TEXTURE_UNITS = 2;" in host, "shared-host texture-unit constant missing"
+    assert "const XY_TEXTURE_UNITS = 3;" in host, "shared-host texture-unit constant missing"
     used: set[int] = set()
     for path in sorted((ROOT / "js/src").glob("*.ts")):
         if path.name == "42_glhost.ts":
@@ -1423,9 +1423,9 @@ def test_shared_glhost_texture_unit_reset_contract() -> None:
             path.read_text(encoding="utf-8"),
         ):
             used.add(int(match.group(1)))
-    assert used == {0, 1}, (
+    assert used == {0, 1, 2}, (
         f"renderer modules activate texture units {sorted(used)} but the shared "
-        "GLHost resets XY_TEXTURE_UNITS = 2 between clients; change both together"
+        "GLHost resets XY_TEXTURE_UNITS = 3 between clients; change both together"
     )
 
 

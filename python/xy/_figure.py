@@ -1350,21 +1350,24 @@ class Figure(AnnotationsMixin, PayloadMixin):
         return pos
 
     @staticmethod
-    def _cell_edges(centers: np.ndarray, label: str) -> np.ndarray:
+    def _cell_bounds(centers: np.ndarray, label: str) -> tuple[np.ndarray, bool]:
+        """Return the outer edges and whether the spacing requires explicit centers."""
         centers = np.asarray(centers, dtype=np.float64)
         if centers.ndim != 1:
             raise ValueError(f"{label} centers must be 1-D")
         if len(centers) == 0:
             raise ValueError(f"{label} needs at least one center")
         if len(centers) == 1:
-            return np.array([centers[0] - 0.5, centers[0] + 0.5], dtype=np.float64)
+            return np.array([centers[0] - 0.5, centers[0] + 0.5], dtype=np.float64), False
         diffs = np.diff(centers)
-        if not np.all(np.isfinite(diffs)) or np.any(diffs <= 0):
+        smallest, largest = float(diffs.min()), float(diffs.max())
+        if not (smallest > 0 and np.isfinite(largest)):
             raise ValueError(f"{label} centers must be finite and strictly increasing")
-        mids = (centers[:-1] + centers[1:]) / 2.0
+        gap = float(diffs[0])
+        irregular = max(largest - gap, gap - smallest) > 1e-10 * gap
         first = centers[0] - diffs[0] / 2.0
         last = centers[-1] + diffs[-1] / 2.0
-        return np.concatenate(([first], mids, [last])).astype(np.float64, copy=False)
+        return np.array([first, last], dtype=np.float64), irregular
 
     def _append_rect_trace(
         self,

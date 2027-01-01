@@ -1,0 +1,1 @@
+Place irregular heatmap cells at their supplied centers, preserve caller RGB(A) data and byte alpha, clip out-of-range integer colors once, reset shared GPU bindings, and honor reversed heatmap and density axes in exports. Honor the latest image origin on autoscaled axes and keep heatmap cells visible at epoch-sized offsets in the browser.

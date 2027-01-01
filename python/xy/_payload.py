@@ -864,6 +864,7 @@ class PayloadMixin(_Host):
                 "x_axis": t.x_axis,
                 "y_axis": t.y_axis,
                 "heatmap": {
+                    **t.grid_centers,
                     "rgba_bufs": [pw.ship_scalar(column.values) for column in t.rgba_grid],
                     "w": int(cols),
                     "h": int(rows),
@@ -891,6 +892,7 @@ class PayloadMixin(_Host):
             "x_axis": t.x_axis,
             "y_axis": t.y_axis,
             "heatmap": {
+                **t.grid_centers,
                 "buf": buffer_index,
                 "w": int(cols),
                 "h": int(rows),

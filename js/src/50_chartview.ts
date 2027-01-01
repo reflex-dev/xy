@@ -6480,6 +6480,29 @@ export class ChartView {
     this._rectMarkStyleGpu(g, t);
   }
 
+  _heatmapEdges(h) {
+    const nx = h.x_centers ? h.w - 1 : 0;
+    const ny = h.y_centers ? h.h - 1 : 0;
+    const width = Math.max(nx, ny);
+    if (!width) return null;
+    const values = new Float32Array(width * 2);
+    const fill = (axis, centers, [lo, hi]) => {
+      if (!centers) return;
+      for (let i = 0; i < centers.length - 1; i++) {
+        values[2 * i + axis] = ((centers[i] + centers[i + 1]) / 2 - lo) / (hi - lo);
+      }
+    };
+    fill(0, h.x_centers, h.x_range);
+    fill(1, h.y_centers, h.y_range);
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, width, 1, 0, gl.RG, gl.FLOAT, values);
+    return { tex, nx, ny };
+  }
+
   _buildHeatmapMark(g, t, buffer) {
     const h = t.heatmap;
     const truecolor = Array.isArray(h.rgba_bufs);
@@ -6487,6 +6510,9 @@ export class ChartView {
       ? h.rgba_bufs.map((index) => this._columnView(buffer, this.spec.columns[index]))
       : this._columnView(buffer, this.spec.columns[h.buf]);
     g.heatmap = {
+      xCenters: h.x_centers,
+      yCenters: h.y_centers,
+      edges: this._heatmapEdges(h),
       w: h.w,
       h: h.h,
       xRange: h.x_range,
@@ -7718,25 +7744,31 @@ export class ChartView {
     const { x0, x1, y0, y1 } = this.view;
     const [vx0, vx1] = this._axisRange(g.xAxis);
     const [vy0, vy1] = this._axisRange(g.yAxis);
-    gl.uniform4f(u("u_view"), vx0 ?? x0, vx1 ?? x1, vy0 ?? y0, vy1 ?? y1);
-    gl.uniform1i(u("u_xmode"), this._axisMode(g.xAxis));
+    // Keep epoch-sized linear coordinates in f64 until both the viewport
+    // and the grid share a local origin (§16). Polar and log-family axes
+    // require absolute data values for the inverse transform in HEATMAP_FS.
+    const xm = this._axisMode(g.xAxis), ym = this._axisMode(g.yAxis);
+    const cartesian = this.spec?.coords !== "polar";
+    const ox = cartesian && xm === 0 ? h.xRange[0] : 0;
+    const oy = cartesian && ym === 0 ? h.yRange[0] : 0;
+    gl.uniform4f(u("u_view"), (vx0 ?? x0) - ox, (vx1 ?? x1) - ox,
+      (vy0 ?? y0) - oy, (vy1 ?? y1) - oy);
+    gl.uniform1i(u("u_xmode"), xm);
     gl.uniform1f(u("u_xconstant"), this._axisConstant(g.xAxis));
-    gl.uniform1i(u("u_ymode"), this._axisMode(g.yAxis));
+    gl.uniform1i(u("u_ymode"), ym);
     gl.uniform1f(u("u_yconstant"), this._axisConstant(g.yAxis));
     this._setPolarUniforms(prog);
-    // Grid row/column 0 anchors to the bottom/left edge of the grid rect in
-    // *display* orientation — the raster/SVG exporters' convention (the shim's
-    // imshow pre-flips rows for origin='upper' assuming it). A reversed axis
-    // flips the data direction, not the buffer, so swap the sampled range to
-    // keep the anchoring; without this an inverted-y imshow rendered upside
-    // down on canvas while every export of the same spec was upright.
-    const xrev = (vx0 ?? x0) > (vx1 ?? x1);
-    const yrev = (vy0 ?? y0) > (vy1 ?? y1);
-    gl.uniform4f(
-      u("u_gridRange"),
-      h.xRange[xrev ? 1 : 0], h.xRange[xrev ? 0 : 1],
-      h.yRange[yrev ? 1 : 0], h.yRange[yrev ? 0 : 1],
-    );
+    // View direction already reverses data coordinates in GRID_VS.
+    gl.uniform4f(u("u_gridRange"), h.xRange[0] - ox, h.xRange[1] - ox,
+      h.yRange[0] - oy, h.yRange[1] - oy);
+    gl.uniform2i(u("u_edgeCount"), h.edges?.nx ?? 0, h.edges?.ny ?? 0);
+    if (h.edges) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, h.edges.tex);
+      gl.uniform1i(u("u_edges"), 2);
+    } else {
+      gl.uniform1i(u("u_edges"), 0);
+    }
     gl.uniform1f(u("u_opacity"), this._fillOpacity(g.trace.style) * (g._transitionOpacity ?? 1) * (g._legendDim ?? 1));
     gl.uniform1i(u("u_truecolor"), h.truecolor ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
@@ -10351,15 +10383,18 @@ export class ChartView {
       : dataX;
     if (sampleX < Math.min(x0, x1) || sampleX > Math.max(x0, x1)
         || dataY < Math.min(y0, y1) || dataY > Math.max(y0, y1)) return null;
-    // Mirror _drawHeatmap's display-orientation anchoring: on a reversed axis
-    // buffer row/column 0 sits at the opposite end of the data range.
-    const [ax0, ax1] = this._axisRange(g.xAxis) ?? [this.view.x0, this.view.x1];
-    const [ay0, ay1] = this._axisRange(g.yAxis) ?? [this.view.y0, this.view.y1];
-    const fx = ((ax0 ?? this.view.x0) > (ax1 ?? this.view.x1))
-      ? (x1 - sampleX) : (sampleX - x0);
-    const fy = ((ay0 ?? this.view.y0) > (ay1 ?? this.view.y1)) ? (y1 - dataY) : (dataY - y0);
-    const col = Math.min(h.w - 1, Math.max(0, Math.floor((fx / (x1 - x0)) * h.w)));
-    const row = Math.min(h.h - 1, Math.max(0, Math.floor((fy / (y1 - y0)) * h.h)));
+    const cell = (value, start, stop, n, centers) => {
+      if (!centers) return Math.min(n - 1, Math.floor((value - start) / (stop - start) * n));
+      let lo = 0, hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (value < (centers[mid] + centers[mid + 1]) / 2) hi = mid;
+        else lo = mid + 1;
+      }
+      return lo;
+    };
+    const col = cell(sampleX, x0, x1, h.w, h.xCenters);
+    const row = cell(dataY, y0, y1, h.h, h.yCenters);
     return { trace: g.trace.id, index: row * h.w + col, g, heatmap: { row, col }, synthetic: true };
   }
 
@@ -10675,6 +10710,7 @@ export class ChartView {
     this._deleteBuffers(g.drill, TRACE_GPU_BUFFERS);
     const textures = [];
     if (g.heatmap) textures.push(g.heatmap.tex);
+    if (g.heatmap?.edges) textures.push(g.heatmap.edges.tex);
     for (const d of g.densityCache || []) textures.push(d && d.tex);
     if (g.density) textures.push(g.density.tex);
     if (g._shownDensity) textures.push(g._shownDensity.tex);
