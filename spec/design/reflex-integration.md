@@ -99,6 +99,9 @@ live `App` at backend-worker startup (after the socket server exists, before
 any client connects), or an explicit `reflex_xy.setup(app)` for people who
 prefer it in `app.py`. A lifespan task captures the serving loop (for
 thread-safe fan-out from sync handlers) and runs the registry TTL sweep.
+The registry has one namespace and one serving loop per process. Repeating
+`setup` on the same app is idempotent. Passing a different app raises
+`RuntimeError` so it cannot silently reuse a namespace wired to the first one.
 
 **Frontend.** socket.io-client caches managers by
 `(protocol, host, port, engine.io path)`. The wrapper connects to namespace
@@ -200,16 +203,16 @@ emits more than 10 attachments per packet (`_MAX_WIRE_ATTACHMENTS`):
 payloads whose split layout would exceed the cap fall back to the joined
 single-blob `build_payload()` form (no `buffer_layout: "split"` in the spec;
 the wrapper's `toSpans` already dispatches on that flag), trading the join
-copy for staying inside the parser's budget. `msg` replies are bounded by
-channel construction; the namespace enforces the same cap as a contract
-check and answers `err` instead of emitting an unparseable packet — on both
-the reply path and the room-wide push path (`broadcast_message`, the
-`reflex_xy.append` fan-out, where one oversized packet would close every
-subscriber's connection at once). Regression:
-`tests/reflex_adapter/test_socket_data_plane.py::`
-`test_sub_over_attachment_limit_ships_single_blob`,
-`::test_msg_reply_over_attachment_limit_answers_err_not_msg`, and
-`::test_broadcast_over_attachment_limit_answers_err_not_msg`.
+copy for staying inside the parser's budget. When a `tier_update`, `density_update`, `selection` or `selection_rows` with
+trace references exceeds the cap, the namespace packs its logical buffers in
+order in a single XYBF frame. The envelope adds `buffer_layout: "xybf"`.
+JSON metadata stays in `message` and the frame metadata is empty. The wrapper
+decodes that one attachment to aligned spans before dispatch or deferral,
+preserving all `buf` indices. This costs one assembly copy off the event loop.
+Unknown shapes, over-budget frames and oversized appends still return
+`err`, with a resync for a missed versioned append. See
+`test_socket_data_plane.py::test_line_refinement_preserves_every_column_across_attachment_cap`
+and `test_generation_ownership.py::test_large_selection_reply_and_push_pack_all_traces`.
 
 The envelope is below; the `m` payload it carries is specified field by field
 in `spec/design/wire-protocol.md`.
@@ -218,11 +221,11 @@ in `spec/design/wire-protocol.md`.
 client -> server (namespace /_xy)
   sub     {fig, px?, mid?, token?}  subscribe; join figure room; reply `payload`
   unsub   {fig}                 leave the room
-  msg     {fig, v?, mid?, m}    one xy.channel.handle_message dispatch
+  msg     {fig, v?, mid?, hidden?, m}    one xy.channel.handle_message dispatch
 
 server -> client
   payload {fig, version, spec, buffers, mid?}   first paint / full refresh
-  msg     {fig, version?, mid?, message, buffers}   reply or push (no mid)
+  msg     {fig, version?, mid?, message, buffers, buffer_layout?}   reply or push (no mid)
   err     {fig, error, resync?}           failure; resync requests a new `sub`
 ```
 
@@ -242,15 +245,30 @@ there is no reverse acquisition. Thus payload emitter updates such as
 row-mask construction cannot overlap for one generation, while unrelated
 figures remain independent.
 
+A legend toggle belongs to the view. The wrapper sends the current exclusions
+in `hidden`, a list of `{trace, category?}` objects omitted when empty. The
+namespace applies them only while holding the figure lock for that request
+and restores the original visibility on every exit. A retired mount therefore
+cannot leave another viewer with visible points excluded from selection.
+The same optional field on `selection` and the emitted `select_end.selection`
+lets `resolve_selection()` reproduce the requesting view’s filter. This is
+a Reflex transport detail. The notebook still sends `legend_toggle` directly.
+
 Each successful `sub` starts a client version epoch. The wrapper resets its
 comparison state, ignores `msg` events until the authoritative `payload`
 arrives, and then compares versions within that epoch. This permits a
 reconnect to land on a fresh worker whose rebuilt cache starts at version 1.
 Interaction replies, append pushes, and view-state pushes carry `version`.
 View-state pushes stamp the figure generation they were built against without
-advancing it. Resetting an epoch also cancels pending hover/view throttles, and
+advancing it. Each accepted payload replacement cancels pending hover and
+view throttles, including addressed pixel-width refinements at the same version.
+Resetting an epoch also cancels pending hover/view throttles, and
 the still-mounted old view cannot emit new semantic callbacks while the
-replacement payload is in flight. Generation-stamped programmatic
+replacement payload is in flight. Once the wrapper accepts a payload,
+it forwards animation events immediately. Mounting starts the entrance
+animation synchronously. A refresh can cancel a running animation and start
+its replacement before the renderer returns. Wire requests still wait until
+the wrapper restores the view and selection. Generation-stamped programmatic
 view/selection pushes that arrive before the payload mounts are buffered in
 wire order and replayed only after a matching-generation payload or append;
 newer generations remain queued while addressed and older-generation messages
@@ -483,14 +501,25 @@ independently derives the same token when it imports the app module, so the
 token baked into the compiled frontend resolves on any worker with no state
 and no rebuild hook. Module scope is the load-bearing requirement — page
 bodies only run where the frontend compiles, module bodies run everywhere.
-Entries are **pinned** (exempt from the TTL sweep) because no rebuild
+The digest includes the rendered payload, exact numeric columns, continuous
+and categorical channels, canonical keys and event fields. Distinct f64 rows
+can otherwise collapse to the same displayed coordinates and return another
+chart’s event fields. The digest changes require recompiling the frontend
+when upgrading. Both fixed-data registration functions snapshot the caller’s
+figure without native pyramid handles, a notebook widget or prior drill
+sequence IDs. Each registration copies the canonical arrays to compute a
+stable snapshot. For an inline token, the registry atomically keeps the
+first snapshot until release. A repeated registration leaves its version,
+in-flight operations and subscribers intact. Entries are **pinned**
+(exempt from the TTL sweep) because no rebuild
 recipe exists. Shared by design: one figure serves every viewer, so
 kernel-side drill state is shared too — same shape as N notebook views of
 one widget. Per-viewer data or isolation belongs in `@reflex_xy.figure`.
 
 **`register()` — the dev tier.** `reflex_xy.register(chart) ->
 "xyfig-<uuid>"` / `release(token)` keep the old draft's explicit API for
-ad-hoc exploration and tests. Opaque uuid tokens rely on unguessability
+ad-hoc exploration and tests. Multiple registrations of one input have
+independent storage, locks and versions. Opaque uuid tokens rely on unguessability
 (same trust model as the client token itself), are **not** rebuildable and
 not stable across workers — documented as dev-only, not deployment-safe.
 
@@ -728,7 +757,9 @@ concrete xy Chart on the static tier).
 **Column entries.** Published columns are registry entries in their own
 right, keyed by the data token: pure rebuildable caches of Reflex state
 (the `@reflex_xy.data` method is the recipe), so they carry none of the
-figure entry's kernel machinery — no locks (a republish replaces the whole
+figure entry's kernel machinery. Publication snapshots mutable input columns
+outside the registry lock before assigning the generation. No per-column
+locks are needed (a republish replaces the whole
 immutable generation and bumps its version), no pins, always sweepable
 under the same TTL. The registry also keeps the `data token → {digests}`
 index that lets a column republish rebuild every mounted dependent plan,
@@ -750,7 +781,9 @@ independently recoverable on any worker, which is what keeps §3.2's
 promise intact for this tier. Session affinity reads the embedded data
 token, so a composite belonging to another session is refused exactly like
 a figure token; a *bare* `xyd1` token names columns, never a figure, and is
-refused as a subscription outright.
+refused as a subscription outright. The namespace accepts the complete
+state and composite grammar (up to 1,101 characters for a composite). Other
+opaque strings retain the 512-character limit.
 
 **Republish fan-out.** A data var recompute publishes new columns and
 re-binds every mounted dependent through the `data token → {digests}`
@@ -779,14 +812,18 @@ publish, and the failure path's release + `err {resync}` frame — is gated
 on that generation still being current, *atomically with the registry
 mutation*. An older generation that finishes late is dropped whole:
 subscribers can never observe a newer generation's pixels replaced by an
-older one's, and a superseded failure raises no stale error. Pinned by
+older one's. A deferred error rechecks its column generation and the absence
+of a recovered figure immediately before delivery. Failed binds also prune
+the plan index if no subscriber remains. Pinned by
 `test_data_var.py::test_stale_column_generation_cannot_overwrite_a_newer_publish`.
 
 **Plan immutability.** `build_plan` hashes — and registers — a deep
 snapshot of the node tree and chart props, not the caller's objects.
 Page code that reuses and later mutates a mark node (or the props dict)
 cannot change binding behavior behind an unchanged digest/columns record;
-the canonical representation is the source of truth. Pinned by
+the canonical representation is the source of truth. Each bind also copies
+the node tree and chart props to isolate later edits on the returned chart.
+Pinned by
 `test_plan.py::test_plan_is_a_snapshot_immune_to_later_node_mutation`.
 
 **Plan format stability.** `plan_version: 1` is part of the canonical
@@ -820,7 +857,10 @@ exists to catch *accidental* churn, and an intentional change bumps
   view expands with it instead of clamping to the previous, smaller home
   (`ChartView.updatePayload`, `js/src/56_animation.ts`).
 - **Streaming**: `reflex_xy.append(token, x=..., y=...)` from any handler,
-  background task, or thread → `Figure.append` under the figure lock (worker
+  background task, or thread captures the target entry and snapshots all
+  queued tails at submission. A replaced entry drops that pending append.
+  Consecutive appends for the same entry keep their order as the version
+  advances. `Figure.append` runs under the figure lock (worker
   thread) → the same `append` message the kernel builds for the notebook
   widget (which delivers it as its spec/buffers trait update, wire-protocol
   §4), pushed room-wide as a `msg` event with split-layout buffers. The

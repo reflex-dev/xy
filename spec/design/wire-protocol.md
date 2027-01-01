@@ -500,7 +500,9 @@ that progress and starts no animation clock.
 ## 6. Chunked base64 (standalone export only)
 
 The comm and socket.io transports carry binary attachments natively and never
-base64. Standalone HTML export has no binary channel, so `xy.export` embeds
+base64. Over the Socket.IO attachment limit, the Reflex adapter may transport
+a logical attachment list in a single XYBF frame. The wrapper restores
+the original spans before channel dispatch (see [Reflex integration §2](reflex-integration.md#2-transport-a-second-namespace-on-the-apps-socket)). Standalone HTML export has no binary channel, so `xy.export` embeds
 the packed blob as chunked base64:
 
 - The blob is sliced into `_B64_CHUNK_BYTES` = 48 MiB pieces. That size is

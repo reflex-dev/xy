@@ -19,7 +19,7 @@ The JS side is the single producer; keep this module in sync with
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional, TypedDict
+from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 __all__ = [
     "CanonicalRowIdGroup",
@@ -147,6 +147,7 @@ class CanonicalRowIdGroup(TypedDict):
 
 
 class SelectionPayload(TypedDict):
+    hidden: NotRequired[list[dict[str, int]]]  # mount-local legend exclusions
     kind: Literal["box", "lasso", "clear"]
     mode: Literal["replace"]
     data_bounds: Optional[DataBounds]  # box selections; None for lasso/clear
@@ -175,6 +176,7 @@ class SelectEndEvent(TypedDict):
                 "mode": "replace",
                 "data_bounds": {"x0", "x1", "y0", "y1"} | None,  # box only
                 "polygon": [[x, y], ...] | None,                 # lasso only
+                "hidden": [{"trace": int, "category": int}, ...],  # optional exclusions
                 "canonical_row_ids": [{"trace": int, "ids": [int, ...]}, ...],
                 "rows": [{column: value, ...}, ...],  # bounded projection
                 "total_count": int,

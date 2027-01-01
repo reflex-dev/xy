@@ -35,6 +35,7 @@ from reflex_xy.plan import build_plan
 from reflex_xy.registry import registry
 from reflex_xy.state_bridge import make_rebuild_hook
 from reflex_xy.tokens import build_data_token, build_plan_token, build_state_token
+from xy.channel import decode_frame
 
 CLIENT_TOKEN = "11111111-2222-4333-8444-555566667777"
 OTHER_TOKEN = "99999999-8888-4777-8666-555544443333"
@@ -303,6 +304,43 @@ def test_sub_delivers_spec_and_binary_columns(_fresh_registry):
         assert all(isinstance(b, (bytes, bytearray)) for b in buffers)
         xcol = np.frombuffer(buffers[0], dtype=np.float32)
         assert len(xcol) == 64
+
+    run(main())
+
+
+@pytest.mark.parametrize("count", [5, 6])
+def test_line_refinement_preserves_every_column_across_attachment_cap(count):
+    async def main():
+        x = np.arange(20000.0)
+        chart = xy.line_chart(*(xy.line(x, x + j) for j in range(count)))
+        token = registry.register(chart.figure())
+        async with data_plane_server() as (url, _):
+            client = await connect_client(url)
+            collector = Collector(client)
+            await client.emit("sub", {"fig": token, "mid": "m1"}, namespace="/_xy")
+            await collector.next(collector.payloads)
+            msg = dict(type="view", x0=1, x1=100.5, px=500, seq=2)
+            await client.emit("msg", {"fig": token, "mid": "m1", "m": msg}, namespace="/_xy")
+            update = await collector.next(collector.messages)
+            await client.disconnect()
+        assert update["mid"] == "m1" and update["version"] == 1
+        assert update["message"]["type"] == "tier_update" and update["message"]["seq"] == 2
+        buffers = update["buffers"]
+        if count == 6:
+            assert len(buffers) == 1 and update["buffer_layout"] == "xybf"
+            buffers = decode_frame(buffers[0]).buffers
+        else:
+            assert "buffer_layout" not in update
+        assert len(buffers) == count * 2
+        assert len(update["message"]["traces"]) == count
+        for trace in update["message"]["traces"]:
+            for key, delta in [("x", 0), ("y", trace["id"])]:
+                col = trace[key]
+                values = np.frombuffer(buffers[col["buf"]], np.float32)
+                assert len(values) == col["len"]
+                np.testing.assert_allclose(
+                    values / col["scale"] + col["offset"], np.arange(1, 101) + delta
+                )
 
     run(main())
 
