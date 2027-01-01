@@ -225,7 +225,7 @@ def chart_example_demo(
                 _chart_legend(component_id),
                 rx.el.div(
                     preview,
-                    class_name="flex w-full items-center overflow-hidden",
+                    class_name="xy-example-viewport flex w-full items-center overflow-auto",
                 ),
                 class_name="flex w-full flex-col gap-2 overflow-hidden px-2 pb-2 pt-4",
             ),

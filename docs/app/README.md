@@ -85,12 +85,20 @@ replace the earlier warm palette, capsule controls, and opal artwork. Use the
 marketing light canvas (#FDFCFC), ink (#0A0A0A), neutral gray surfaces and
 borders, and charcoal primary actions. Dark mode remains available with neutral
 dark counterparts. Chart colors and syntax themes retain their own contracts.
-Geist 400 supplies article text and headings. Inter remains the compact
+Geist 400 supplies article text and Geist 500 supplies headings. Inter remains the compact
 navigation and internal UI font. Actions use Geist 525 with 8px corners. The docs
 radius token keeps live example settings isolated. Feedback fields use 12px
 corners, a 2px `--ring` halo for keyboard focus, and a system-color outline in
 forced-colors mode. Preserve the docs' 64px navigation and
 compact reading, sidebar, and table of contents layout.
+
+Two component stylesheets load after the brand layer. `docs-guides.css`
+styles the opt-in guide blocks in `xy_docs/guide_elements.py`.
+`docs-api.css` styles HTML produced from the same parameter groups as the
+Markdown generator in `xy_docs/api_reference.py`. Keep page text, code,
+heading fragments and links in the authored source. Put presentation changes
+in the renderer. The agent export tests compare every public example with its
+source and check both Markdown aliases against the combined document.
 
 The shared announcement keeps its native link and close event, with a flat black
 background and white text in both modes. Its visible contribution is 40px at

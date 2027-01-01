@@ -81,7 +81,11 @@ def test_production_announcement_matches_marketing_and_persists_dismissal() -> N
 
         # A second open tab receives marketing's same-origin storage event.
         other = context.new_page()
-        other.goto(base_url, wait_until="networkidle")
+        # The chart streams can stay active while the second tab is open.
+        # Assert the listener and initial state before dispatching a storage event.
+        other.goto(base_url, wait_until="domcontentloaded")
+        other.wait_for_function("window.__xyAnnouncementVisibilityInstalled === true")
+        expect(other.locator("[data-announcement]")).to_be_visible()
         page.get_by_role("button", name="Dismiss announcement").click()
         for current in (page, other):
             expect(current.locator("[data-announcement]")).to_be_hidden()

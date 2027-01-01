@@ -52,7 +52,12 @@ def test_xy_code_blocks_name_copy_actions_and_announce_success() -> None:
     assert '() => settleCopy(button, attempt, "copied", "Copied"),' in feedback
     assert '() => settleCopy(button, attempt, "failed", "Copy failed"),' in feedback
     assert feedback.count("window.setTimeout") == 1
-    assert 'renderCopyStatus(button, "idle", "Copy code", "");' in feedback
+    assert (
+        feedback.count(
+            'renderCopyStatus(button, "idle", button.dataset.xyCodeCopyLabel || "Copy code", "");'
+        )
+        == 2
+    )
 
 
 def test_xy_docs_install_copy_feedback_on_mount() -> None:

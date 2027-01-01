@@ -4,6 +4,7 @@ import re
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
 
 from reflex_site_shared.docs import discover_docs
 from xy_docs.config import DOCS_CONFIG, DOCS_REDIRECTS
@@ -26,6 +27,12 @@ class _ElementIdParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.ids: list[str] = []
+        self.links: set[str] = set()
+
+    @property
+    def duplicates(self) -> tuple[str, ...]:
+        """Return IDs that occur more than once on this page."""
+        return tuple(key for key, count in Counter(self.ids).items() if count > 1)
 
     def _collect_ids(self, attrs: list[tuple[str, str | None]]) -> None:
         """Record non-empty IDs from one start tag."""
@@ -33,11 +40,13 @@ class _ElementIdParser(HTMLParser):
 
     def handle_starttag(
         self,
-        _tag: str,
+        tag: str,
         attrs: list[tuple[str, str | None]],
     ) -> None:
         """Collect IDs from a normal start tag."""
         self._collect_ids(attrs)
+        if tag == "a" and (href := dict(attrs).get("href")) and "#" in href:
+            self.links.add(href)
 
     def handle_startendtag(
         self,
@@ -48,22 +57,45 @@ class _ElementIdParser(HTMLParser):
         self._collect_ids(attrs)
 
 
-def duplicate_html_ids(source: str) -> tuple[str, ...]:
-    """Return duplicate element IDs from a complete prerendered document."""
+def _parse_html(source: str) -> _ElementIdParser:
     parser = _ElementIdParser()
     parser.feed(source)
     parser.close()
-    return tuple(element_id for element_id, count in Counter(parser.ids).items() if count > 1)
+    return parser
 
 
-def validate_unique_html_ids(page_route: str, html_path: Path, source: str) -> None:
+def duplicate_html_ids(source: str) -> tuple[str, ...]:
+    """Return duplicate element IDs from a complete prerendered document."""
+    return _parse_html(source).duplicates
+
+
+def validate_unique_html_ids(page_route: str, html_path: Path, source: str) -> _ElementIdParser:
     """Reject repeated IDs anywhere in a complete prerendered route."""
-    duplicates = duplicate_html_ids(source)
-    if duplicates:
+    parser = _parse_html(source)
+    if duplicates := parser.duplicates:
         msg = (
             f"Prerendered route has duplicate element IDs {duplicates}: {page_route} ({html_path})"
         )
         raise RuntimeError(msg)
+    return parser
+
+
+def validate_route_anchors(pages: dict[str, _ElementIdParser]) -> None:
+    """Resolve local and cross-page fragments against actual prerendered IDs."""
+    root = "https://reflex.dev/docs/xy"
+    for route, page in pages.items():
+        for href in sorted(page.links):
+            url = urlsplit(urljoin(root + route, href))
+            if (
+                url.netloc != "reflex.dev"
+                or not url.path.startswith("/docs/xy/")
+                or not url.fragment
+            ):
+                continue
+            target = url.path.removeprefix("/docs/xy").rstrip("/") + "/"
+            if target not in pages or unquote(url.fragment) not in pages[target].ids:
+                msg = f"Broken documentation anchor on {route}: {href}"
+                raise RuntimeError(msg)
 
 
 def route_html_paths(route: str) -> tuple[Path, ...]:
@@ -170,6 +202,7 @@ def main() -> None:
     layout_index = prerender_layout_index()
 
     pages = discover_docs(DOCS_CONFIG)
+    documents = {}
     for page in pages:
         module_path = route_module_path(page.route)
         if not module_path.is_file():
@@ -184,14 +217,12 @@ def main() -> None:
         if not html_path.is_file():
             msg = f"Missing prerendered documentation route: {html_path}"
             raise RuntimeError(msg)
-        if LLMS_DIRECTIVE not in html_path.read_text(encoding="utf-8"):
+        html = html_path.read_text(encoding="utf-8")
+        if LLMS_DIRECTIVE not in html:
             msg = f"Prerendered route omits the llms.txt directive: {html_path}"
             raise RuntimeError(msg)
-        validate_unique_html_ids(
-            page.route,
-            html_path,
-            html_path.read_text(encoding="utf-8"),
-        )
+        documents[page.route] = validate_unique_html_ids(page.route, html_path, html)
+    validate_route_anchors(documents)
 
     for route in DOCS_REDIRECTS:
         module_path = route_module_path(route)

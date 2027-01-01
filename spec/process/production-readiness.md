@@ -348,8 +348,8 @@ and the docs-only brand layer that follows the
 [docs theme contract](../../docs/app/README.md#working-on-the-shared-reflex-theme).
 It must not vendor shared base CSS, search/buttons, or the navbar frame and
 announcement.
-The local layer follows the current marketing finish: Geist 400 article text
-and headings, Inter compact navigation/internal UI, Geist 525 actions, 8px control
+The local layer follows the current marketing finish: Geist 400 article text,
+Geist 500 headings, Inter compact navigation/internal UI, Geist 525 actions, 8px control
 corners, 12px fields, and neutral light/dark tokens. The app-owned
 `--docs-control-radius` isolates chrome from Radix live-example radius settings;
 footer actions retain 8px corners and Geist 525 in the rendered production DOM.
@@ -388,6 +388,41 @@ matching their accessible name.
 Authored in-page links must
 resolve to rendered IDs, including the parentheses retained by the shared
 heading slug convention (lowercase text with spaces replaced by hyphens).
+The HTML route validator checks internal fragments against IDs on the target
+page. Keep published IDs when adding a missing alias. Sidebar, article and
+table of contents scroll independently beneath the visible header. Reserve
+the search trigger width before hydration. The guide and reference columns
+have maximum widths of 816px and 920px including gutters. Gallery and example
+grids can use the wider layout. On narrow screens, demo controls stay in the
+article, code and comparison tables scroll locally, and the navigation drawer
+remains keyboard accessible.
+
+Guide presentation decorates existing Markdown blocks without changing the
+authored text, link destinations or code. Only procedural lists and consecutive
+instructions in the first script example get connected steps. Discoverable
+links, callouts, diagrams, FAQs and the issue checklist use their respective
+components. Render each executable fence once per pass and keep its position
+relative to other examples.
+
+Use one ordered set of signature and docstring records for HTML, per-page
+Markdown and the combined export. Show prop, type, default and description,
+with separate event rows and grouped shared options. Preserve complete types
+in native disclosures and expose them in full in Markdown. Below a 38rem
+reference width, keep each row's labels beside its values. Distinguish
+factory-supplied constructor arguments and fixed polar coordinates from
+caller options. Facet construction requires `by` even though its Python
+signature uses a sentinel. Link factory keywords in Markdown to the public
+factory inventory so repeated headings in the combined file stay unambiguous.
+
+Every public route has two identical Markdown aliases, a titled and described
+link in `llms.txt`, and a section in `llms-full.txt`. The combined file has
+one H1 and one H2 per page. Nest section headings below it without editing
+code fences. Publish the visible examples, gallery links and generated API
+tables without site-only directives, preview setup or rendering helpers.
+The docs tests compare visible samples against the source and verify the
+combined text and both aliases. Production checks validate the built assets,
+links, scroll behavior, mobile navigation, tabs and expandable types.
+
 Unpublished shared changes are previewed with the editable-package
 workflow in `docs/app/README.md`, followed by production compilation and the docs
 validators below. The portable Git lock includes the merged design's shared

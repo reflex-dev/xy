@@ -29,6 +29,7 @@ from xy_docs.api_reference import (
 )
 from xy_docs.code import code_block
 from xy_docs.examples import chart_example_demo
+from xy_docs.guide_elements import render_guide_blocks
 
 # A demo fence may split its hardcoded data from the chart code with this
 # divider on its own line. Everything above is shown in the "Data" tab, the rest
@@ -153,6 +154,11 @@ def _heading_link(text: str, level: int) -> rx.Component:
             ),
         ),
         underline="none",
+        # The uncertainty guide also links to this punctuation-free fragment.
+        # Preserve the original heading ID and its copy-link destination.
+        id="combine-a-sector-hole-and-error-bars"
+        if slug == "combine-a-sector,-hole,-and-error-bars"
+        else None,
         href=fragment,
         on_click=rx.call_script(copy_href),
         class_name=(
@@ -298,7 +304,11 @@ def render_xy_markdown_page(page: DocsPage) -> rx.Component:
             filename=str(source_path),
             fence_occurrences=fence_occurrences,
         )
-        return transformer.transform(parse_document(markdown_text))
+        # Page metadata has already been extracted during discovery.
+        document = parse_document(markdown_text)
+        if document.frontmatter is not None:
+            return transformer.transform(document)
+        return rx.fragment(*render_guide_blocks(transformer, document.blocks))
 
     component_paths = component_api_paths(page.metadata)
     if not component_paths:

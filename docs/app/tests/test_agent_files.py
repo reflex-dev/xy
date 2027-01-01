@@ -73,7 +73,10 @@ def test_llms_txt_indexes_every_page_under_the_public_url() -> None:
     )[0]
     assert f"({PUBLIC_DOCS_URL}/overview/gallery.md)" in chart_gallery
     for page in discover_docs(DOCS_CONFIG):
-        assert f"({PUBLIC_DOCS_URL}/{markdown_asset_path(page)})" in content
+        title = page.content.lstrip().splitlines()[0].removeprefix("# ")
+        assert page.description
+        line = f"- [{title}]({PUBLIC_DOCS_URL}/{markdown_asset_path(page)}): {page.description}"
+        assert line in content.splitlines(), page.route
         assert content.count(f"({PUBLIC_DOCS_URL}/{markdown_asset_path(page)})") == 1
 
 
@@ -82,8 +85,10 @@ def test_llms_full_txt_keeps_section_headers_above_page_content() -> None:
     content = build_llms_full_txt(DOCS_CONFIG)
     assert _headings(content, level=1) == ["# XY Documentation"]
     section_headers = _headings(content, level=2)
+    assert len(section_headers) == len(discover_docs(DOCS_CONFIG))
     for page in discover_docs(DOCS_CONFIG):
-        assert f"## {page.title}" in section_headers
+        title = page.content.lstrip().splitlines()[0].removeprefix("# ")
+        assert f"## {title}" in section_headers
 
 
 def test_component_api_is_present_in_every_agent_markdown_export() -> None:
@@ -102,13 +107,14 @@ def test_component_api_is_present_in_every_agent_markdown_export() -> None:
     )
     llms_full = build_llms_full_txt(DOCS_CONFIG)
 
-    for content in (page_markdown, published_markdown, llms_full):
-        assert f"## {API_REFERENCE_HEADING}" in content
-        assert "### xy.x_axis" in content
-        assert "### xy.y_axis" in content
-        assert "| Prop | Type | Description |" in content
+    for content, prefix in ((page_markdown, ""), (published_markdown, ""), (llms_full, "#")):
+        assert f"\n{prefix}## {API_REFERENCE_HEADING}\n" in content
+        assert f"\n{prefix}### xy.x_axis\n" in content
+        assert f"\n{prefix}### xy.y_axis\n" in content
+        assert "| Prop | Type | Default | Description |" in content
 
-    assert published_markdown.startswith(f"{_markdown_directive()}\n\n---\n")
+    assert published_markdown == page_markdown
+    assert published_markdown.startswith(f"{_markdown_directive()}\n\n# ")
 
 
 def test_every_page_markdown_has_the_agent_discovery_directive() -> None:

@@ -35,10 +35,7 @@ def main() -> None:
     """Check every Markdown URL against its authored and generated content."""
     pages = discover_docs(DOCS_CONFIG)
     for page in pages:
-        expected = page_markdown_with_api_reference(
-            page,
-            include_frontmatter=True,
-        ).encode()
+        expected = page_markdown_with_api_reference(page).encode()
         paths = markdown_paths(
             page.route,
             is_index=page.relative_path.stem.lower() == "index",

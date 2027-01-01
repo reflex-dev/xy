@@ -11,6 +11,7 @@ from reflex_site_shared.templates.docs import docs_layout
 from reflex_site_shared.utils.docpage import right_sidebar_item_highlight
 
 from xy_docs.announcement import announcement_visibility_script
+from xy_docs.api_reference import component_api_paths
 from xy_docs.breadcrumb import xy_docs_breadcrumb
 from xy_docs.code import CODE_COPY_STYLE, code_copy_feedback_script
 from xy_docs.config import DOCS_CONFIG, DOCS_REDIRECTS
@@ -49,7 +50,13 @@ def _llms_txt_directive() -> rx.Component:
 
 app = rx.App(
     style={**styles.BASE_STYLE, **_CHART_STYLE},
-    stylesheets=["/docs-theme.css", "/docs-header-theme.css", "/docs-overlays-theme.css"],
+    stylesheets=[
+        "/docs-theme.css",
+        "/docs-header-theme.css",
+        "/docs-overlays-theme.css",
+        "/docs-guides.css",
+        "/docs-api.css",
+    ],
     app_wraps={(0, "CookieBanner"): lambda _: rx.fragment(CookieBanner.create())},
     theme=rx.theme(
         has_background=True,
@@ -105,7 +112,13 @@ def xy_docs_layout(page, content, navigation) -> rx.Component:
     main = layout.children[1]
     main.class_name = "docs-reading-layout " + main.class_name
     column = main.children[1]
-    column.class_name = "docs-reading-column " + column.class_name
+    wide = (
+        component_api_paths(page.metadata)
+        or page.route.startswith("/api-reference/")
+        or page.route == "/overview/gallery/"
+    )
+    kind = "docs-reference" if wide else "docs-guide"
+    column.class_name = f"docs-reading-column {kind} " + column.class_name
     article = column.children[1]
     article.class_name = "docs-article " + article.class_name
     pager = column.children[2]

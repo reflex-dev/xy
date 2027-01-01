@@ -1,0 +1,125 @@
+/* Generated references only. Respond to the article width between the sidebars. */
+.xy-api-list {
+  min-width: 0;
+  max-width: 100%;
+  container: xy-api / inline-size;
+}
+.xy-api {
+  color: var(--text-primary, var(--foreground));
+  overflow-wrap: anywhere;
+}
+.xy-api .xy-api-name {
+  margin-bottom: 8px;
+  scroll-margin-top: 7rem;
+}
+.xy-api .xy-api-summary {
+  font-size: 15px;
+  line-height: 1.65;
+}
+.xy-api .xy-api-label {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -.01em;
+}
+.xy-api-frame {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.xy-api table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.xy-api :is(th, td) {
+  padding: 9px 12px;
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+}
+.xy-api th { font-weight: 500; }
+.xy-api thead {
+  background: var(--muted);
+  font-size: 12px;
+}
+.xy-api thead th:first-child { width: 21%; }
+.xy-api thead th:nth-child(2) { width: 24%; }
+.xy-api thead th:nth-child(3) { width: 15%; }
+.xy-api tbody tr { border-top: 1px solid var(--border); }
+.xy-api tbody tr:focus-within { background: var(--subtle); }
+.xy-api :is(.xy-api-summary, .xy-api-description) {
+  color: color-mix(in srgb, currentColor 80%, var(--background));
+}
+.xy-api :is(.xy-api-summary, .xy-api-description) p { margin: 0; font: inherit; }
+.xy-api code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xy-api .xy-api-default {
+  font-size: 12px;
+  color: var(--text-secondary, var(--muted-foreground));
+}
+.xy-api .xy-api-type,
+.xy-api .xy-api-disclosure summary {
+  max-width: 100%;
+  width: fit-content;
+  background: var(--muted);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.xy-api .xy-api-type { display: inline-block; }
+.xy-api-disclosure summary { cursor: pointer; }
+.xy-api-disclosure summary code { font-size: inherit; }
+.xy-api-disclosure summary::marker { color: var(--muted-foreground); }
+.xy-api-disclosure .xy-api-full-type {
+  display: block;
+  margin-top: 6px;
+}
+.xy-api th a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.xy-api :is(summary, a):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .xy-api tbody tr:hover { background: var(--subtle); }
+  .xy-api .xy-api-disclosure summary:hover { background: var(--accent-hover); }
+}
+
+/* Keep the column headers available to assistive technology on small screens. */
+@container xy-api (max-width: 38rem) {
+  .xy-api thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .xy-api tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 6px 12px;
+    padding: 12px 14px;
+  }
+  .xy-api tbody tr:first-child { border-top: 0; }
+  .xy-api :is(th, td) { min-width: 0; padding: 0; }
+  .xy-api th, .xy-api-description { grid-column: 1 / -1; }
+  .xy-api th code { font-size: 13px; }
+  .xy-api td:nth-child(2)::before,
+  .xy-api .xy-api-default::before {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--text-secondary, var(--muted-foreground));
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .xy-api td:nth-child(2)::before { content: "Type"; }
+  .xy-api .xy-api-default::before { content: "Default"; }
+}
