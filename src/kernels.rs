@@ -12,6 +12,7 @@
 //!   al., VLDB 2014). NaN-aware: buckets never span invalid values silently (§19).
 
 use std::collections::{BinaryHeap, HashMap};
+use std::mem::MaybeUninit;
 
 const MAX_ROW_THREADS: usize = 18;
 
@@ -757,37 +758,104 @@ fn zone_map_threads_for(n: usize, chunk_size: usize, cores: usize, codspeed: boo
 fn zone_map_one(chunk: &[f64]) -> ZoneMap {
     let mut zm = ZoneMap::empty();
     for &v in chunk {
-        zone_map_update(&mut zm, v);
+        zm.observe(v);
     }
-    zm
+    zm.finish(chunk.len())
 }
 
-#[inline(always)]
-fn zone_map_update(zm: &mut ZoneMap, value: f64) {
-    if !value.is_finite() {
-        zm.null_count += 1;
-    } else {
-        zm.count += 1;
-        zm.min = zm.min.min(value);
-        zm.max = zm.max.max(value);
-        if value > 0.0 {
-            zm.positive_min = zm.positive_min.min(value);
-            zm.positive_max = zm.positive_max.max(value);
+impl ZoneMap {
+    #[inline(always)]
+    fn observe(&mut self, value: f64) {
+        if !value.is_finite() {
+            self.null_count += 1;
+            return;
         }
-        zm.sum += value;
-        zm.sum_sq += value * value;
+        // Both bounds start at infinities and never see a NaN. Plain ordered
+        // comparisons suffice, except that signed zero needs the original
+        // platform's min/max tie behavior.
+        if value == 0.0 {
+            self.min = self.min.min(value);
+            self.max = self.max.max(value);
+        } else {
+            self.min = if self.min < value { self.min } else { value };
+            self.max = if self.max > value { self.max } else { value };
+        }
+        let positive = if value > 0.0 { value } else { f64::INFINITY };
+        self.positive_min = if self.positive_min < positive {
+            self.positive_min
+        } else {
+            positive
+        };
+        self.sum += value;
+        self.sum_sq += value * value;
+    }
+
+    fn finish(mut self, rows: usize) -> Self {
+        self.count = rows as u64 - self.null_count;
+        // When any positive value exists, it also wins the overall maximum.
+        if self.max > 0.0 {
+            self.positive_max = self.max;
+        }
+        self
     }
 }
 
-fn zone_map_pair_one(x: &[f64], y: &[f64]) -> (ZoneMap, ZoneMap) {
-    debug_assert_eq!(x.len(), y.len());
-    let mut x_map = ZoneMap::empty();
-    let mut y_map = ZoneMap::empty();
-    for (&x_value, &y_value) in x.iter().zip(y) {
-        zone_map_update(&mut x_map, x_value);
-        zone_map_update(&mut y_map, y_value);
+type Snapshot<'a> = Option<&'a mut [MaybeUninit<f64>]>;
+
+/// Give each worker (and then each chunk) exclusive output for its rows.
+fn take_snapshot<'a>(remaining: &mut Snapshot<'a>, count: usize) -> Snapshot<'a> {
+    let (head, tail) = remaining.take()?.split_at_mut(count);
+    *remaining = Some(tail);
+    Some(head)
+}
+
+fn zone_map_pairs<'a>(
+    x: &'a [f64],
+    y: &'a [f64],
+    chunk_size: usize,
+    mut x_out: Snapshot<'a>,
+    mut y_out: Snapshot<'a>,
+) -> impl Iterator<Item = (ZoneMap, ZoneMap)> + 'a {
+    fn fold(
+        x: impl ExactSizeIterator<Item = f64>,
+        y: impl ExactSizeIterator<Item = f64>,
+    ) -> (ZoneMap, ZoneMap) {
+        let n = x.len();
+        debug_assert_eq!(n, y.len());
+        let mut x_map = ZoneMap::empty();
+        let mut y_map = ZoneMap::empty();
+        for (x_value, y_value) in x.zip(y) {
+            x_map.observe(x_value);
+            y_map.observe(y_value);
+        }
+        (x_map.finish(n), y_map.finish(n))
     }
-    (x_map, y_map)
+    // Select the copy policy per chunk, outside the reduction loop. The
+    // exact same value feeds each destination and its statistics.
+    x.chunks(chunk_size)
+        .zip(y.chunks(chunk_size))
+        .map(move |(x, y)| {
+            let sx = take_snapshot(&mut x_out, x.len());
+            let sy = take_snapshot(&mut y_out, y.len());
+            let x = x.iter().copied();
+            let y = y.iter().copied();
+            match (sx, sy) {
+                (None, None) => fold(x, y),
+                (Some(sx), None) => fold(snapshot_values(x, sx), y),
+                (None, Some(sy)) => fold(x, snapshot_values(y, sy)),
+                (Some(sx), Some(sy)) => fold(snapshot_values(x, sx), snapshot_values(y, sy)),
+            }
+        })
+}
+
+fn snapshot_values<'a>(
+    input: impl ExactSizeIterator<Item = f64> + 'a,
+    output: &'a mut [MaybeUninit<f64>],
+) -> impl ExactSizeIterator<Item = f64> + 'a {
+    input.zip(output).map(|(value, slot)| {
+        slot.write(value);
+        value
+    })
 }
 
 /// Compute two equal-length columns' independent zone maps in one scoped
@@ -799,18 +867,29 @@ pub fn zone_maps_pair(
     y: &[f64],
     chunk_size: usize,
 ) -> Option<(Vec<ZoneMap>, Vec<ZoneMap>)> {
-    if x.len() != y.len() || chunk_size == 0 {
+    zone_maps_pair_snapshot(x, y, chunk_size, None, None)
+}
+
+/// Compute paired maps and fill either or both caller-owned snapshots in
+/// row order. A successful call initializes every requested output element.
+pub fn zone_maps_pair_snapshot(
+    x: &[f64],
+    y: &[f64],
+    chunk_size: usize,
+    mut x_out: Snapshot<'_>,
+    mut y_out: Snapshot<'_>,
+) -> Option<(Vec<ZoneMap>, Vec<ZoneMap>)> {
+    if x.len() != y.len()
+        || chunk_size == 0
+        || x_out.as_ref().is_some_and(|dst| dst.len() != x.len())
+        || y_out.as_ref().is_some_and(|dst| dst.len() != y.len())
+    {
         return None;
     }
     let n_chunks = x.len().div_ceil(chunk_size);
     let threads = zone_map_threads(x.len(), chunk_size);
     if threads <= 1 || n_chunks < 2 {
-        let (x_maps, y_maps): (Vec<_>, Vec<_>) = x
-            .chunks(chunk_size)
-            .zip(y.chunks(chunk_size))
-            .map(|(x_chunk, y_chunk)| zone_map_pair_one(x_chunk, y_chunk))
-            .unzip();
-        return Some((x_maps, y_maps));
+        return Some(zone_map_pairs(x, y, chunk_size, x_out, y_out).unzip());
     }
     let per = n_chunks.div_ceil(threads);
     let parts = std::thread::scope(|scope| {
@@ -820,12 +899,10 @@ pub fn zone_maps_pair(
                 let hi = ((thread + 1) * per * chunk_size).min(x.len());
                 let x_segment = &x[lo..hi];
                 let y_segment = &y[lo..hi];
+                let sx = take_snapshot(&mut x_out, hi - lo);
+                let sy = take_snapshot(&mut y_out, hi - lo);
                 scope.spawn(move || {
-                    x_segment
-                        .chunks(chunk_size)
-                        .zip(y_segment.chunks(chunk_size))
-                        .map(|(x_chunk, y_chunk)| zone_map_pair_one(x_chunk, y_chunk))
-                        .collect::<Vec<_>>()
+                    zone_map_pairs(x_segment, y_segment, chunk_size, sx, sy).collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -5509,7 +5586,7 @@ pub fn density_log_u8_into(grid: &[f32], out: &mut [u8]) -> f64 {
 /// Min/max over a slice, NaN-skipping — the autorange primitive when zone maps
 /// aren't available (they make this O(chunks), §22).
 pub fn min_max(data: &[f64]) -> Option<(f64, f64)> {
-    min_max_impl(data, par_threads(data.len()))
+    min_max_impl(data, par_threads(data.len()), None)
 }
 
 /// Non-decreasing check with NaN-poisoning: every consecutive pair must
@@ -5562,7 +5639,17 @@ fn is_sorted_f64_impl(data: &[f64], threads: usize) -> bool {
 }
 
 /// Dispatches to the AVX2 clone when available (simd.rs).
-fn min_max_scan(data: &[f64]) -> (f64, f64) {
+fn min_max_scan(data: &[f64], output: Snapshot<'_>) -> (f64, f64) {
+    if let Some(dst) = output {
+        if let Some(bounds) = crate::simd::try_snapshot_bounds(data, dst) {
+            return bounds;
+        }
+        // Scalar fallback keeps the same tie policy as min_max_scalar.
+        for (&value, slot) in data.iter().zip(dst) {
+            slot.write(value);
+        }
+        return min_max_scalar(data);
+    }
     if let Some(mm) = crate::simd::try_min_max(data) {
         return mm;
     }
@@ -5581,17 +5668,31 @@ pub(crate) fn min_max_scalar(data: &[f64]) -> (f64, f64) {
     (min, max)
 }
 
+/// Capture the original f64 bits and determine the finite color/size domain.
+/// As for min_max, None means no finite values. The snapshot is still filled.
+pub fn snapshot_bounds(data: &[f64], out: &mut [MaybeUninit<f64>]) -> Option<(f64, f64)> {
+    assert_eq!(data.len(), out.len());
+    min_max_impl(data, par_threads(data.len()), Some(out))
+}
+
 /// min/max are order-independent, so the chunked reduction is exactly the
 /// serial result for any thread count.
-fn min_max_impl(data: &[f64], threads: usize) -> Option<(f64, f64)> {
+fn min_max_impl(
+    data: &[f64],
+    threads: usize,
+    mut snapshot: Snapshot<'_>,
+) -> Option<(f64, f64)> {
     let (min, max) = if threads <= 1 || data.len() < threads {
-        min_max_scan(data)
+        min_max_scan(data, snapshot)
     } else {
         let chunk = data.len().div_ceil(threads);
         std::thread::scope(|s| {
             let handles: Vec<_> = data
                 .chunks(chunk)
-                .map(|seg| s.spawn(move || min_max_scan(seg)))
+                .map(|seg| {
+                    let dst = take_snapshot(&mut snapshot, seg.len());
+                    s.spawn(move || min_max_scan(seg, dst))
+                })
                 .collect();
             handles
                 .into_iter()
@@ -6793,6 +6894,30 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_bounds_preserves_bits_and_matches_domain_across_tails() {
+        let samples = [
+            0.0, -0.0, f64::NAN, -3.0, f64::NEG_INFINITY, f64::INFINITY,
+            f64::from_bits(0x7ff8_0000_0000_0012), f64::from_bits(1), 9.0,
+        ];
+        for n in 0..=65 {
+            for shift in 0..samples.len() {
+                let values: Vec<_> = samples.iter().cycle().skip(shift).take(n).copied().collect();
+                let mut out = vec![MaybeUninit::new(42.0); n];
+                for threads in [1, 3] {
+                    let bounds = min_max_impl(&values, threads, Some(&mut out));
+                    let reference = min_max_impl(&values, threads, None);
+                    let bits = |(a, b): (f64, f64)| (a.to_bits(), b.to_bits());
+                    assert_eq!(bounds.map(bits), reference.map(bits));
+                    for (slot, value) in out.iter().zip(&values) {
+                        // SAFETY: every slot started initialized, even on a missed write.
+                        assert_eq!(unsafe { slot.assume_init() }.to_bits(), value.to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zone_maps_basic() {
         let data: Vec<f64> = (0..10).map(|i| i as f64).collect();
         let zms = zone_maps(&data, 4);
@@ -6809,6 +6934,58 @@ mod tests {
     }
 
     #[test]
+    fn zone_maps_match_ordered_reference_including_signed_zero_and_nulls() {
+        let edge = [
+            -0.0,
+            0.0,
+            -0.0,
+            -1.0,
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::from_bits(1),
+            1e18,
+            0.75,
+            -1e18,
+            f64::MAX,
+            -f64::MAX,
+            2.0,
+        ];
+        for start in 0..edge.len() {
+            for end in start + 1..=edge.len() {
+                let input = &edge[start..end];
+                let mut reference = ZoneMap::empty();
+                for &v in input {
+                    if !v.is_finite() {
+                        reference.null_count += 1;
+                        continue;
+                    }
+                    reference.count += 1;
+                    reference.min = reference.min.min(v);
+                    reference.max = reference.max.max(v);
+                    if v > 0.0 {
+                        reference.positive_min = reference.positive_min.min(v);
+                        reference.positive_max = reference.positive_max.max(v);
+                    }
+                    reference.sum += v;
+                    reference.sum_sq += v * v;
+                }
+                let mut out = vec![MaybeUninit::new(0.0); input.len()];
+                let (a, b) =
+                    zone_maps_pair_snapshot(input, input, input.len(), Some(&mut out), None)
+                        .unwrap();
+                for actual in [zone_map_one(input), a[0], b[0]] {
+                    assert_eq!(actual, reference);
+                    assert_eq!(actual.min.to_bits(), reference.min.to_bits());
+                    assert_eq!(actual.max.to_bits(), reference.max.to_bits());
+                    assert_eq!(actual.sum.to_bits(), reference.sum.to_bits());
+                    assert_eq!(actual.sum_sq.to_bits(), reference.sum_sq.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zone_maps_pair_matches_separate_parallel_results() {
         let n = 1_100_123usize;
         let mut x: Vec<f64> = (0..n).map(|row| (row as f64 * 0.001).sin()).collect();
@@ -6822,6 +6999,25 @@ mod tests {
         assert_eq!(y_actual, y_expected);
         assert!(zone_maps_pair(&x, &y[..n - 1], DEFAULT_CHUNK).is_none());
         assert!(zone_maps_pair(&x, &y, 0).is_none());
+    }
+
+    #[test]
+    fn zone_map_snapshots_validate_lengths_and_write_each_chunk_in_order() {
+        let x = [1.0, -0.0, f64::from_bits(0x7ff8_0000_0000_0123), -2.0, 4.0];
+        let y = [f64::INFINITY, 5.0, 0.0, f64::NEG_INFINITY, 1.0];
+        // Initialize even the test sentinels, so a missed write fails safely.
+        let mut sx = [MaybeUninit::new(9.0); 5];
+        let mut sy = [MaybeUninit::new(9.0); 5];
+        assert!(zone_maps_pair_snapshot(&x, &y, 2, Some(&mut sx[..4]), None).is_none());
+        assert!(zone_maps_pair_snapshot(&x, &y, 2, None, Some(&mut sy[..4])).is_none());
+        let maps = zone_maps_pair_snapshot(&x, &y, 2, Some(&mut sx), Some(&mut sy)).unwrap();
+        assert_eq!(maps, (zone_maps(&x, 2), zone_maps(&y, 2)));
+        for (copy, original) in [(sx, x), (sy, y)] {
+            assert_eq!(
+                copy.map(|v| unsafe { v.assume_init() }.to_bits()),
+                original.map(f64::to_bits)
+            );
+        }
     }
 
     #[test]
@@ -7607,8 +7803,8 @@ mod fuzz {
                     m4_indices_impl(&mx, &y, -1.0, n as f64 + 1.0, buckets_m4, s0, s1, threads);
                 assert_eq!(m4_serial, m4_par, "m4 parity it={it} threads={threads}");
                 assert_eq!(
-                    min_max_impl(&x, 1),
-                    min_max_impl(&x, threads),
+                    min_max_impl(&x, 1, None),
+                    min_max_impl(&x, threads, None),
                     "min_max parity it={it} threads={threads}"
                 );
                 let mut ri_par = vec![0u32; n.max(1)];

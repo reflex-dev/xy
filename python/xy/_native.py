@@ -24,7 +24,7 @@ import numpy.typing as npt
 
 from .config import MAX_CONTOUR_WORK, MAX_SCREEN_DIM
 
-ABI_VERSION = 47
+ABI_VERSION = 49
 
 # Rust reports invalid arguments (and, via the ffi_guard panic shield, any
 # internal panic) by returning `usize::MAX` from size-returning entry points.
@@ -159,6 +159,12 @@ def _load() -> ctypes.CDLL:
         ctypes.c_void_p,
         ctypes.c_size_t,
         ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    lib.xy_zone_maps_pair_snapshot.restype = ctypes.c_size_t
+    lib.xy_zone_maps_pair_snapshot.argtypes = [
+        *lib.xy_zone_maps_pair.argtypes,
         ctypes.c_void_p,
         ctypes.c_void_p,
     ]
@@ -425,6 +431,8 @@ def _load() -> ctypes.CDLL:
     ]
     lib.xy_min_max.restype = ctypes.c_int32
     lib.xy_min_max.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+    lib.xy_snapshot_bounds.restype = ctypes.c_int32
+    lib.xy_snapshot_bounds.argtypes = [*lib.xy_min_max.argtypes, ctypes.c_void_p]
     lib.xy_is_sorted.restype = ctypes.c_int32
     lib.xy_is_sorted.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     lib.xy_bin_2d.restype = ctypes.c_int32
@@ -819,7 +827,8 @@ def _as_f64(arr: npt.NDArray[np.float64], label: str = "data") -> npt.NDArray[np
     out = np.ascontiguousarray(arr, dtype=np.float64)
     if out.ndim != 1:
         raise ValueError(f"{label} must be 1-D, got shape {out.shape}")
-    return out
+    # Even a contiguous array may be a byte-offset view of an unaligned buffer.
+    return out if out.flags.aligned else out.copy()
 
 
 def _as_row_ids(rows: npt.NDArray[np.uint32], label: str = "rows") -> npt.NDArray[np.uint32]:
@@ -1275,6 +1284,24 @@ def zone_maps_pair(
     chunk_size: int = 65_536,
 ) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
     """Bit-identical zone maps for two equal-length columns in one call."""
+    x_maps, y_maps, _, _ = _zone_maps_pair_snapshot(x, y, chunk_size, copy_x=False, copy_y=False)
+    return x_maps, y_maps
+
+
+def _zone_maps_pair_snapshot(
+    x: npt.NDArray[np.float64],
+    y: npt.NDArray[np.float64],
+    chunk_size: int = 65_536,
+    *,
+    copy_x: bool,
+    copy_y: bool,
+) -> tuple[
+    tuple[np.ndarray, ...],
+    tuple[np.ndarray, ...],
+    npt.NDArray[np.float64] | None,
+    npt.NDArray[np.float64] | None,
+]:
+    """Fold paired columns and return fresh, disjoint snapshots when requested."""
     chunk_size = _positive_int(chunk_size, "chunk_size")
     x = _as_f64(x, "x")
     y = _as_f64(y, "y")
@@ -1283,14 +1310,18 @@ def zone_maps_pair(
     n_chunks = max(1, -(-len(x) // chunk_size)) if len(x) else 0
     x_records = np.empty(n_chunks, dtype=_ZONE_MAP_DTYPE)
     y_records = np.empty(n_chunks, dtype=_ZONE_MAP_DTYPE)
+    snapshot_x = np.empty_like(x) if copy_x else None
+    snapshot_y = np.empty_like(y) if copy_y else None
     if len(x):
-        written = _lib.xy_zone_maps_pair(
+        written = _lib.xy_zone_maps_pair_snapshot(
             x.ctypes.data,
             y.ctypes.data,
             len(x),
             chunk_size,
             x_records.ctypes.data,
             y_records.ctypes.data,
+            snapshot_x.ctypes.data if snapshot_x is not None else None,
+            snapshot_y.ctypes.data if snapshot_y is not None else None,
         )
         if written == _USIZE_MAX:
             raise ValueError("invalid zone_maps_pair arguments")
@@ -1311,7 +1342,7 @@ def zone_maps_pair(
             records["positive_max"].copy(),
         )
 
-    return unpack(x_records), unpack(y_records)
+    return unpack(x_records), unpack(y_records), snapshot_x, snapshot_y
 
 
 def encode_f32(
@@ -2514,6 +2545,24 @@ def is_sorted(data: npt.NDArray[np.float64]) -> bool:
     if len(data) < 2:
         return True
     return bool(_lib.xy_is_sorted(_ptr_f64(data), len(data)))
+
+
+def _snapshot_bounds(
+    values: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], tuple[float, float] | None]:
+    """Capture writable channel data and find its finite bounds."""
+    data = _as_f64(values)
+    if not np.shares_memory(data, values):
+        # Converting a strided or unaligned view already captured the input.
+        return data, min_max(data)
+    out = np.empty_like(data)
+    lo, hi = ctypes.c_double(), ctypes.c_double()
+    status = _lib.xy_snapshot_bounds(
+        _ptr_f64(data), len(data), _ptr_f64(out), ctypes.byref(lo), ctypes.byref(hi)
+    )
+    if status < 0:
+        raise RuntimeError("xy native channel snapshot failed")
+    return out, (lo.value, hi.value) if status else None
 
 
 def min_max(data: npt.NDArray[np.float64]) -> Optional[tuple[float, float]]:

@@ -2069,7 +2069,7 @@ def bar(
     name: Optional[str] = None,
     color: Any = None,
     colors: Optional[list[str]] = None,
-    width: Union[Scalar, ArrayLike] = 0.8,
+    width: Union[Scalar, ArrayLike, None] = None,
     base: Union[str, Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",
@@ -2106,7 +2106,9 @@ def bar(
         name: Series label used by legends and tooltips.
         color: Constant color, values, or a column name.
         colors: Colors assigned to multiple series.
-        width: Scalar or per-bar widths in category units.
+        width: Scalar or per-bar widths in axis units (milliseconds for dates).
+            The default is 0.8 units, or 80% of the shortest gap between
+            distinct dates. A single date uses 80% of one day.
         base: Baseline value, values, or a column name.
         mode: ``grouped``, ``stacked``, or ``normalized`` layout.
         orientation: ``vertical`` or ``horizontal`` orientation.
@@ -2207,7 +2209,7 @@ def column(
     name: Optional[str] = None,
     color: Union[str, Sequence[str], None] = None,
     colors: Optional[list[str]] = None,
-    width: Union[Scalar, ArrayLike] = 0.8,
+    width: Union[Scalar, ArrayLike, None] = None,
     base: Union[str, Scalar, ArrayLike] = 0.0,
     mode: str = "grouped",
     orientation: str = "vertical",
@@ -2243,7 +2245,9 @@ def column(
         name: Series label used by legends and tooltips.
         color: Constant color, values, or a column name.
         colors: Colors assigned to multiple series.
-        width: Scalar or per-column widths in category units.
+        width: Scalar or per-column widths in axis units (milliseconds for dates).
+            The default is 0.8 units, or 80% of the shortest gap between
+            distinct dates. A single date uses 80% of one day.
         base: Baseline value, values, or a column name.
         mode: ``grouped``, ``stacked``, or ``normalized`` layout.
         orientation: Orientation forwarded to the bar renderer.

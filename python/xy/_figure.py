@@ -741,7 +741,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
     def _as_1d_float(values: Any, label: str) -> np.ndarray:
         if hasattr(values, "to_numpy"):
             values = values.to_numpy()
-        arr = np.asarray(values)
+        arr, _ = columns._numpy_with_missing(values)
         if arr.ndim != 1:
             raise ValueError(f"{label} must be 1-D, got shape {arr.shape}")
         return Figure._real_float_array(arr, label)
@@ -1149,7 +1149,7 @@ class Figure(AnnotationsMixin, PayloadMixin):
             values = arrow[0]
         elif hasattr(values, "to_numpy"):
             values = values.to_numpy()
-        arr = np.asarray(values)
+        arr, _ = columns._numpy_with_missing(values)
         if arr.ndim not in (1, 2):
             raise ValueError(f"{label} must be 1-D or 2-D, got shape {arr.shape}")
         return Figure._real_float_array(arr, label)

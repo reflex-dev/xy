@@ -290,6 +290,71 @@ pub(crate) fn try_argminmax(data: &[f64]) -> Option<(usize, usize)> {
     simd_enabled().then(|| argminmax::ArgMinMax::argminmax(&data))
 }
 
+/// Capture both halves of a cache line while reducing the same loaded values.
+/// LLVM otherwise splits a plain copy-and-reduce loop into memcpy and a
+/// second scan. Only finite values affect the bounds, never the stored bits.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn snapshot_bounds_avx2(
+    data: &[f64],
+    out: &mut [std::mem::MaybeUninit<f64>],
+) -> (f64, f64) {
+    use std::arch::x86_64::*;
+
+    let inf = _mm256_set1_pd(f64::INFINITY);
+    let neg_inf = _mm256_set1_pd(f64::NEG_INFINITY);
+    let sign = _mm256_set1_pd(-0.0);
+    let (mut lo, mut hi) = (inf, neg_inf);
+    let (chunks, tail) = data.as_chunks::<8>();
+    let (dest, remainder) = out.as_chunks_mut::<8>();
+    for (src, dst) in chunks.iter().zip(dest) {
+        for start in [0, 4] {
+            // SAFETY: each eight-value chunk contains both four-value spans.
+            // Neither source nor destination needs 32-byte alignment.
+            let v = _mm256_loadu_pd(src.as_ptr().add(start));
+            _mm256_storeu_pd(dst.as_mut_ptr().add(start).cast(), v);
+            let finite = _mm256_cmp_pd::<_CMP_LT_OQ>(_mm256_andnot_pd(sign, v), inf);
+            lo = _mm256_min_pd(_mm256_blendv_pd(inf, v, finite), lo);
+            hi = _mm256_max_pd(_mm256_blendv_pd(neg_inf, v, finite), hi);
+        }
+    }
+    for (&v, slot) in tail.iter().zip(remainder) {
+        slot.write(v);
+    }
+    let (a, b) = min_max_body(tail);
+    let mut mins = [0.0; 4];
+    let mut maxs = [0.0; 4];
+    // SAFETY: each local array has exactly four writable f64 elements.
+    _mm256_storeu_pd(mins.as_mut_ptr(), lo);
+    _mm256_storeu_pd(maxs.as_mut_ptr(), hi);
+    let min = mins.into_iter().fold(a, f64::min);
+    let max = maxs.into_iter().fold(b, f64::max);
+    // The ordered AVX2 reference keeps the first zero on ties across lanes.
+    if min == 0.0 || max == 0.0 {
+        let zero = data.iter().copied().find(|&v| v == 0.0).unwrap();
+        return (
+            if min == 0.0 { zero } else { min },
+            if max == 0.0 { zero } else { max },
+        );
+    }
+    (min, max)
+}
+
+pub(crate) fn try_snapshot_bounds(
+    data: &[f64],
+    out: &mut [std::mem::MaybeUninit<f64>],
+) -> Option<(f64, f64)> {
+    assert_eq!(data.len(), out.len());
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2() {
+        // SAFETY: the runtime feature check succeeded. The kernel operates
+        // only on complete pairs of chunks and copies the tail separately.
+        return Some(unsafe { snapshot_bounds_avx2(data, out) });
+    }
+    let _ = (data, out);
+    None
+}
+
 pub(crate) fn try_min_max(data: &[f64]) -> Option<(f64, f64)> {
     #[cfg(target_arch = "x86_64")]
     if use_avx2() {

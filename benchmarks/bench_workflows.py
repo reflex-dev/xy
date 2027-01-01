@@ -116,12 +116,17 @@ def _measure(
 def _ingestion_rows(n: int, reps: int) -> list[dict[str, Any]]:
     x64 = np.arange(n, dtype=np.float64)
     y64 = np.sin(x64 * 0.001)
+    # Keep the original zero-copy case and independently guard the cost of
+    # snapshotting both writable inputs. Conversion cases isolate one change.
+    x64.setflags(write=False)
+    y64.setflags(write=False)
     x32 = x64.astype(np.float32)
     y32 = y64.astype(np.float32)
     noncontiguous = np.arange(n * 2, dtype=np.float64)[::2]
     datetimes = np.datetime64("2026-01-01T00:00:00", "ms") + np.arange(n).astype("timedelta64[ms]")
     cases: list[tuple[str, Any, Any]] = [
         ("numpy_f64_contiguous", x64, y64),
+        ("numpy_f64_writable", x64.copy(), y64.copy()),
         ("numpy_f32_conversion", x32, y32),
         ("numpy_f64_noncontiguous", noncontiguous, y64),
         ("datetime64_axis", datetimes, y64),
@@ -131,8 +136,10 @@ def _ingestion_rows(n: int, reps: int) -> list[dict[str, Any]]:
         import pyarrow as pa
 
         cases.append(("arrow_f64_zero_copy", pa.array(x64), pa.array(y64)))
-        with_nulls = pa.array(x64, mask=(np.arange(n) % 97 == 0))
-        cases.append(("arrow_f64_with_nulls", with_nulls, pa.array(y64)))
+        # Null x would additionally benchmark sorting and reordering the
+        # entire line. Put nulls on y to measure Arrow conversion alone.
+        with_nulls = pa.array(y64, mask=(np.arange(n) % 97 == 0))
+        cases.append(("arrow_f64_with_nulls", pa.array(x64), with_nulls))
     except ImportError:
         pass
     try:
@@ -146,6 +153,7 @@ def _ingestion_rows(n: int, reps: int) -> list[dict[str, Any]]:
     for name, x, y in cases:
         expected_copies = {
             "numpy_f64_contiguous": 0,
+            "numpy_f64_writable": 2,
             "numpy_f32_conversion": 2,
             "numpy_f64_noncontiguous": 1,
             "datetime64_axis": 1,

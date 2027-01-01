@@ -30,6 +30,7 @@ Pure NumPy; no ``reflex``/widget/pyarrow imports, matching ``columns.py``.
 
 from __future__ import annotations
 
+import mmap
 import os
 from typing import Any
 
@@ -102,7 +103,7 @@ class MemmapF64Builder:
             return np.empty(0, dtype=np.float64)
         with open(self.path, "r+b") as f:
             f.truncate(self.n * _F64_BYTES)
-        return np.memmap(self.path, dtype=np.float64, mode="r", shape=(self.n,))
+        return open_f64(self.path)
 
 
 def is_memmapped(arr: Any) -> bool:
@@ -112,9 +113,10 @@ def is_memmapped(arr: Any) -> bool:
     ``ascontiguousarray`` on a memmap may return a plain-``ndarray`` view that
     still shares the mapped buffer.
     """
+    # A detached copy can retain the memmap subclass without a mapping.
     seen = arr
     while seen is not None:
-        if isinstance(seen, np.memmap):
+        if isinstance(seen, mmap.mmap):
             return True
         seen = getattr(seen, "base", None)
     return False
@@ -141,10 +143,19 @@ def open_f64(path: str | os.PathLike[str]) -> npt.NDArray[np.float64]:
     memmap can't map an empty file.
     """
     path = os.fspath(path)
-    size = os.path.getsize(path)
-    if size == 0:
-        return np.empty(0, dtype=np.float64)
-    n, rem = divmod(size, _F64_BYTES)
-    if rem:
-        raise ValueError(f"{path!r} is not a whole number of f64 values")
-    return np.memmap(path, dtype=np.float64, mode="r", shape=(int(n),))
+    with open(path, "rb") as source:
+        stamp = os.fstat(source.fileno())
+        if not stamp.st_size:
+            return np.empty(0, dtype=np.float64)
+        n, rem = divmod(stamp.st_size, _F64_BYTES)
+        if rem:
+            raise ValueError(f"{path!r} is not a whole number of f64 values")
+        # Retain the identity of the file we actually mapped, even if its
+        # pathname is later reused. No extra descriptor stays open.
+        values: Any = np.memmap(source, dtype=np.float64, mode="r", shape=(int(n),))
+        values._xy_file_stamp = file_stamp(stamp)
+        return values
+
+
+def file_stamp(st: os.stat_result) -> tuple[int, int, int, int, int]:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns

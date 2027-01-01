@@ -1528,19 +1528,24 @@ def test_column_store_dedup():
 def test_new_xy_columns_use_paired_zone_maps_and_preserve_dedup(monkeypatch):
     from xy import kernels
 
-    real_pair = kernels.zone_maps_pair
+    real_pair = kernels._zone_maps_pair_snapshot
     calls: list[int] = []
+    snapshots = []
 
-    def recording_pair(x, y):
+    def recording_pair(x, y, **kwargs):
         calls.append(len(x))
-        return real_pair(x, y)
+        result = real_pair(x, y, **kwargs)
+        snapshots.extend(result[2:])
+        return result
 
-    monkeypatch.setattr(kernels, "zone_maps_pair", recording_pair)
+    monkeypatch.setattr(kernels, "_zone_maps_pair_snapshot", recording_pair)
     x = np.arange(100_000.0)
     y1 = np.sin(x)
     y2 = np.cos(x)
     fig = Figure().line(x, y1).line(x, y2)
     assert calls == [len(x)]
+    assert fig.traces[0].x.values is snapshots[0]
+    assert fig.traces[0].y.values is snapshots[1]
     assert len(fig.store) == 3
     np.testing.assert_array_equal(fig.traces[0].x.zone.mins, kernels.zone_maps(x)[0])
 
@@ -1553,6 +1558,7 @@ def test_failed_xy_length_check_runs_before_zone_maps(monkeypatch):
 
     monkeypatch.setattr(kernels, "zone_maps", unexpected)
     monkeypatch.setattr(kernels, "zone_maps_pair", unexpected)
+    monkeypatch.setattr(kernels, "_zone_maps_pair_snapshot", unexpected)
     fig = Figure()
     with pytest.raises(ValueError, match="line x and y must have equal length"):
         fig.line(np.arange(10.0), np.arange(9.0))
