@@ -1533,6 +1533,8 @@ class PayloadMixin(_Host):
         The grid ships in the client's one-byte log texture precision; exact
         visible counts remain metadata, and the client recomputes the
         normalization domain per view so brightness is stable (§F6)."""
+        from . import _density
+
         # A clean full-domain trace has identity visible rows. Avoid allocating
         # and then hashing an N-entry u32 index vector merely to retain the
         # small sampled overlay; the implicit-range samplers apply the same
@@ -1551,8 +1553,6 @@ class PayloadMixin(_Host):
         # so every cell covers the same strip of *screen*. The wire keeps raw
         # `x_range`/`y_range` endpoints; renderers interpolate between their
         # scale coordinates.
-        bx, (bx0, bx1) = self._binning_coords(t.x_axis, t.x.values, xr)
-        by, (by0, by1) = self._binning_coords(t.y_axis, t.y.values, yr)
         full_identity = (
             (not categorical or compact_categorical)
             and not (t.x.zone.null_count or t.y.zone.null_count)
@@ -1567,29 +1567,76 @@ class PayloadMixin(_Host):
         # density grid itself is still exact (bin_2d counts in size_t), so we
         # ship grid-only and record the overlay omission (§28: no silent caps).
         oversized = int(t.n_points) > _U32_MAX
-        if oversized:
-            visible = int(t.n_points)
+        rgba_grid = None
+        nonlinear = self._axis_scale(t.x_axis) != "linear" or self._axis_scale(t.y_axis) != "linear"
+        # Both transforms and upper-edge corrections can need a scratch
+        # column. Bound them even if the chart pins a very large extent.
+        needs_scratch = nonlinear or t.x.max >= xr[1] or t.y.max >= yr[1]
+        if oversized or (needs_scratch and t.n_points > _density.SCAN_ROWS):
+            grid, rgba_grid, visible = _density.scan(self, t, t.x.values, t.y.values, xr, yr, w, h)
             sel = np.empty(0, dtype=np.uint32)
-            sample_sel = None
-            grid = kernels.bin_2d(t.x.values, t.y.values, xr[0], xr[1], yr[0], yr[1], w, h)
-        elif full_identity and not pw.point_overlay:
-            # Raster export: no overlay is drawn, so take the plain grid kernel
-            # instead of the fused grid+sample variants below. `bin_2d` is the
-            # grid half of every one of them, so the counts are identical.
-            visible = int(t.n_points)
-            sel = np.empty(0, dtype=np.uint32)
-            grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
-        elif full_identity:
-            visible = int(t.n_points)
-            sel = np.empty(0, dtype=np.uint32)
-            if compact_categorical:
-                assert t.color_ch is not None and t.color_ch.codes is not None
-                if t.color_ch.counts is not None:
-                    grid, sample_sel = lod.bin_2d_stratified_sample_row_range_for_target(
-                        bx,
-                        by,
+            if not oversized and pw.point_overlay:
+                if not full_identity:
+                    sel = kernels.range_indices(t.x.values, t.y.values, *xr, *yr)
+                elif compact_categorical:
+                    assert t.color_ch is not None and t.color_ch.codes is not None
+                    sample_sel = lod.stratified_sample_row_range_for_target(
                         t.color_ch.codes,
                         len(t.color_ch.categories or ()),
+                        DENSITY_SAMPLE_TARGET,
+                        counts=t.color_ch.counts,
+                        seed=DENSITY_SAMPLE_SEED,
+                    )
+                else:
+                    sample_sel = lod.sample_row_range_for_target(
+                        t.n_points, DENSITY_SAMPLE_TARGET, seed=DENSITY_SAMPLE_SEED
+                    )
+        else:
+            bx, (bx0, bx1) = _density.coordinates(self, t.x_axis, t.x.values, xr, t.x.max)
+            by, (by0, by1) = _density.coordinates(self, t.y_axis, t.y.values, yr, t.y.max)
+            if full_identity and not pw.point_overlay:
+                # Raster export: no overlay is drawn, so take the plain grid kernel
+                # instead of the fused grid+sample variants below. `bin_2d` is the
+                # grid half of every one of them, so the counts are identical.
+                visible = int(t.n_points)
+                sel = np.empty(0, dtype=np.uint32)
+                grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
+            elif full_identity:
+                visible = int(t.n_points)
+                sel = np.empty(0, dtype=np.uint32)
+                if compact_categorical:
+                    assert t.color_ch is not None and t.color_ch.codes is not None
+                    if t.color_ch.counts is not None:
+                        grid, sample_sel = lod.bin_2d_stratified_sample_row_range_for_target(
+                            bx,
+                            by,
+                            t.color_ch.codes,
+                            len(t.color_ch.categories or ()),
+                            bx0,
+                            bx1,
+                            by0,
+                            by1,
+                            w,
+                            h,
+                            DENSITY_SAMPLE_TARGET,
+                            counts=t.color_ch.counts,
+                            seed=DENSITY_SAMPLE_SEED,
+                        )
+                    else:
+                        # Defensive compatibility for traces assembled outside the
+                        # normal resolver; production factorization always emits
+                        # counts and takes the fused path.
+                        grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
+                        sample_sel = lod.stratified_sample_row_range_for_target(
+                            t.color_ch.codes,
+                            len(t.color_ch.categories or ()),
+                            DENSITY_SAMPLE_TARGET,
+                            seed=DENSITY_SAMPLE_SEED,
+                        )
+                else:
+                    grid, sample_sel = lod.bin_2d_sample_row_range_for_target(
+                        bx,
+                        by,
                         bx0,
                         bx1,
                         by0,
@@ -1597,38 +1644,18 @@ class PayloadMixin(_Host):
                         w,
                         h,
                         DENSITY_SAMPLE_TARGET,
-                        counts=t.color_ch.counts,
-                        seed=DENSITY_SAMPLE_SEED,
-                    )
-                else:
-                    # Defensive compatibility for traces assembled outside the
-                    # normal resolver; production factorization always emits
-                    # counts and takes the fused path.
-                    grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
-                    sample_sel = lod.stratified_sample_row_range_for_target(
-                        t.color_ch.codes,
-                        len(t.color_ch.categories or ()),
-                        DENSITY_SAMPLE_TARGET,
                         seed=DENSITY_SAMPLE_SEED,
                     )
             else:
-                grid, sample_sel = lod.bin_2d_sample_row_range_for_target(
-                    bx,
-                    by,
-                    bx0,
-                    bx1,
-                    by0,
-                    by1,
-                    w,
-                    h,
-                    DENSITY_SAMPLE_TARGET,
-                    seed=DENSITY_SAMPLE_SEED,
+                # Fused single pass: grid (bin_2d semantics) + visible rows
+                # (range_indices semantics) without re-reading full columns twice.
+                grid, sel = kernels.bin_2d_indices(bx, by, bx0, bx1, by0, by1, w, h)
+                visible = int(len(sel))
+            bin_colors = interaction.trace_bin_colors(t)
+            if bin_colors is not None:
+                rgba_grid = kernels.bin_2d_mean_color(
+                    bx, by, bx0, bx1, by0, by1, w, h, **bin_colors
                 )
-        else:
-            # Fused single pass: grid (bin_2d semantics) + visible rows
-            # (range_indices semantics) without re-reading full columns twice.
-            grid, sel = kernels.bin_2d_indices(bx, by, bx0, bx1, by0, by1, w, h)
-            visible = int(len(sel))
         encoded_grid, gmax = kernels.density_log_u8(grid)
         # The density surface wears the data's own colors (LOD doc §2): count
         # is the alpha channel, and per-point color channels aggregate to a
@@ -1641,9 +1668,6 @@ class PayloadMixin(_Host):
             else channels.DEFAULT_COLORMAP
         )
         dropped_channels = list(t.per_item_channel_names())
-        # Cached full-column resolution (LOD doc §2): the O(N) quantize pass
-        # is shared with the pyramid build and every later grid reply.
-        bin_colors = interaction.trace_bin_colors(t)
         density = {
             "buf": pw.ship_u8(encoded_grid),
             "w": w,
@@ -1654,12 +1678,7 @@ class PayloadMixin(_Host):
             "x_range": list(xr),
             "y_range": list(yr),
         }
-        if bin_colors is not None:
-            # Mean point color per cell, straight-alpha RGBA8: the color the
-            # points themselves would downsample to (averaged in linear
-            # light). The channel is aggregated, recorded via `color_agg`,
-            # and therefore leaves the dropped list.
-            rgba_grid = kernels.bin_2d_mean_color(bx, by, bx0, bx1, by0, by1, w, h, **bin_colors)
+        if rgba_grid is not None:
             density["rgba"] = pw.ship_u8(rgba_grid.reshape(-1))
             density["color_agg"] = "mean"
             dropped_channels.remove("color")

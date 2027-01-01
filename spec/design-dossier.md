@@ -332,6 +332,12 @@ Channel-bearing traces build mean-color planes alongside the counts
 (`xy_pyramid_build_color` / `_compose_color`, LOD doc §2/§4.1 — same level, same
 `max_upsample`, both compose regimes; colored pyramids refuse `_append` and rebuild
 lazily), so pyramid-served views wear the data's own colors at any zoom.
+Composition chooses area integration or nearest-cell sampling per axis. Counts
+and color share the same weights even when only one axis is magnified. Sample
+centers outside the source extent contribute nothing. A chart's pyramid bounds
+include its extrema by moving each upper edge one f64 step outward. If a
+finite span with that padding cannot represent the data to within half a
+base cell, the trace uses exact bins instead.
 
 *Windowed-exact tier for out-of-core scatter (`python/xy/_spatial.py`):* the pyramid's
 upsampled floor is blocky at metro/city zoom (its finest cell is kilometres wide over a
@@ -1129,21 +1135,44 @@ all: sorting and M4 decimation would detach the text from the drawn rows. Bar va
 `label_position="outside"` widen an unconfigured value axis's margin to 0.12 so
 the labels are not clipped; an authored margin or domain wins.
 
+**Density windows include both chart limits.** First paint, exact refinements,
+point selection and drill handoff agree on raw window membership. A sample
+on an upper limit belongs to the final bin. The public chart converts this
+edge for the half-open native kernels without widening its selection to the
+next representable sample. The client computes the view relative to the grid
+in f64 before uploading texture coordinates, preserving narrow ranges at
+large offsets such as adjacent epoch seconds (§16).
+
 **Nonlinear axes bin in scale coordinates.** Screen-uniform aggregation is the
 point of every reduction above, and on a log/symlog axis "uniform on screen"
 means uniform in the axis's scale coordinates, not in raw data. Concretely:
 
 - **Density grids** (first paint and `density_view` re-bins) transform values
   and window bounds through the axis coordinate map (`Figure._axis_coord_fn`)
-  before `bin_2d`; the wire keeps raw `x_range`/`y_range` endpoints and the
+  before `bin_2d`. For log and symlog spans within √ε of their origin in
+  relative units (ε is f64 machine epsilon), compute the difference with
+  `log1p((value - origin) / divisor)` before normalizing. The divisor is
+  the origin on log axes and the origin plus the signed scale constant
+  on symlog axes. This preserves distinct bins at large offsets. The client
+  uses the same relative coordinates for nearby viewport bounds and the
+  full axis transform for distant bounds, including a zoom across zero. The wire keeps
+  raw `x_range`/`y_range` endpoints and the
   rule "cells are uniform in scale coordinates" (wire-protocol.md §3). Without
   this, clusters at x=1 and x=1000 share one cell on a symlog axis despite
   being a third of the screen apart. The count-only drill handoff's per-point
   `local_log_density` bins in the same space so its count-alpha matches the
   grid's (mean-color surfaces need no handoff at all — they composite like
   the points themselves, LOD doc §2 rules 1/5).
+- **Mapped and oversized exact grids.** If either coordinate is memory-mapped
+  or the trace exceeds the rescan limit, exact re-bins skip the raw-space
+  pyramid on nonlinear axes. A bounded scan reports `binning: "bin2d-oversized"`.
+  This path visits all rows, sizes the grid from the window count, transforms
+  blocks of at most 2²⁰ rows and merges counts and linear-light color sums
+  before rounding. Scratch space scales with a block and the output grid.
+  Oversized first paints use the same scan and omit the u32 point overlay
+  above the ID limit. Hidden-category replies append `-masked` to the mode.
 - **The raw-space tile pyramid** (Tier 3) cannot compose a scale-coordinate
-  grid, so traces on a nonlinear axis skip pyramid build/compose and always
+  grid, so ordinary RAM traces on nonlinear axes skip pyramid build/compose and
   take the exact scan (`binning: "exact"`). Cost: the O(visible) rescan the
   pyramid would have skipped — accepted, recorded here.
 - **M4 line decimation** buckets on transformed x (first paint and

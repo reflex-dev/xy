@@ -79,6 +79,12 @@ Tiered chart kinds must enter through the common LOD primitives in
 - `local_log_density(...)` provides the transition handoff values used when an
   aggregate view drills into exact points without a visual hard cut.
 
+For spatial-index windows, the chart compares f32 samples against f64
+bounds in double precision on all supported NumPy versions. Only exact
+upper-edge samples need a second binning pass. Both spatial and in-memory
+drills reuse the selected coordinates after encoding, so the handoff includes
+the closed upper endpoint without modifying the original data.
+
 Scatter uses this today for density sample overlays and drill updates through
 `add_window_xy(...)`. Line and area zoom re-decimation also route incremental
 buffers through `BufferWriter.add_encoded` so the wire contract is shared even
@@ -716,18 +722,23 @@ contract entry before it lands.
    traces, which are served upsampled from an adaptively finer finest level
    (`~sqrt(N/target)`, capped `PYRAMID_MAX_DIM`) rather than rescanned. Level
    and mode are recorded per update as `binning: "pyramid-L<l>[-upsampled]"`.
-   When *downsampling* (the coarsest adequate level packs 1–2 source cells per
-   output bin), `compose` **area-weights** each source cell across the bins its
+   The sampling rule is independent per axis. When *downsampling*,
+   `compose` **area-weights** each source cell across the bins its
    extent overlaps rather than assigning it to the bin under its center;
    center-only assignment handed adjacent bins 1 vs 2 cells apiece — a beat
    against the output grid that showed as vertical banding in interim aggregate
    frames while zooming a dense cloud (#153). Weights within a snap tolerance of
    a bin edge collapse to one bin, so cell-aligned windows stay bit-exact. When
    *upsampling*, every output pixel instead pulls the source cell beneath it
-   (filled blocks, no sparse "grid of points").
+   (filled blocks, no sparse "grid of points"). Check the continuous position
+   against the source extent before truncating to a cell index. A mixed zoom
+   integrates along the compressed axis and samples along the expanded one,
+   with identical contributions for counts and the mean-color plane.
    Traces on a nonlinear (log/symlog) axis skip the pyramid entirely — its
    raw-space levels cannot compose a scale-coordinate grid (dossier §28) —
-   and always take the exact path.
+   and always take the exact path. When a mapped or oversized column needs
+   an exact grid, bound the transform and color scratch space by processing
+   blocks, keeping full-precision sums until the entire window is binned.
    When an out-of-core trace also carries a Tier-3 **spatial index**
    (`_spatial.SpatialIndex`, built by `osmium-rs osm-sort`), a window the
    pyramid could only serve `-upsampled` is instead answered exactly from just

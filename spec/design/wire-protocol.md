@@ -166,21 +166,27 @@ states which representation this view resolved to:
   ship **no `sample`** (#225): the only retained point-sample overlay is the
   first-payload one, and the client draws it solely below the T9
   resolvable-count gate (a client still accepts a legacy reply-borne `sample`
-  and gates it the same way). `binning` is `"exact"` or
-  `"pyramid-L<level>"`. Pyramid-served grids are **clamped to source
+  and gates it the same way). `binning` is `"exact"`, `"bin2d-oversized"`
+  (exact blockwise grid), `"spatial-exact"`, or `"pyramid-L<level>"`
+  with optional `-upsampled`. A legend mask adds `-masked`.
+  Pyramid-served grids are **clamped to source
   resolution** — never more cells per axis than the finest level resolves
   under the window (a full-screen grid of upsampled cells is the same
   picture at several times the bytes; the client's texture filtering does
-  the upscale). Exact and spatial grids are true full-detail bins at screen
-  resolution. `visible` — the window's point count — is the fact the
-  client's points-band gate scales to decide whether any later view is
-  worth a request at all (LOD doc T13). `x_range`/`y_range` are raw data endpoints, but the
+  the upscale), subject to a 16-cell floor on each axis. Spatial grids
+  use screen resolution. Ordinary and blockwise exact grids use the same
+  screen-bounded count heuristic. Both include points on either limit in
+  the corresponding outer cell. The client uses `visible`, the window's
+  point count, to decide whether a future view needs another request
+  (LOD doc T13). `x_range`/`y_range` are raw data endpoints, but the
   grid's cells are **uniform in the axis's scale coordinates** (identical to
   raw on a linear axis): on a log/symlog axis the kernel bins transformed
   values so every cell covers the same strip of screen, and renderers
   interpolate cell edges between the *transformed* endpoints (dossier §28).
   The raw-space tile pyramid cannot compose such a grid, so nonlinear-axis
-  traces always report `binning: "exact"`.
+  traces use an exact scan, including the blockwise variant for mapped or
+  oversized traces. The blockwise path reports the number actually binned,
+  including when too few points remain for the usual aggregate threshold.
 - `mode: "points"` — the deep-zoom drill:
   `{id, mode, tier: "direct", visible, reduction: "none", x_range, y_range,
   x, y, color, size, density_val, lod_blend, drill_seq, style}`.

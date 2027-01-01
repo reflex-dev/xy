@@ -7669,20 +7669,43 @@ export class ChartView {
     const { x0, x1, y0, y1 } = this.view;
     const [vx0, vx1] = this._axisRange(g.xAxis);
     const [vy0, vy1] = this._axisRange(g.yAxis);
-    gl.uniform4f(u("u_view"), vx0 ?? x0, vx1 ?? x1, vy0 ?? y0, vy1 ?? y1);
-    gl.uniform1i(u("u_xmode"), this._axisMode(g.xAxis));
-    gl.uniform1f(u("u_xconstant"), this._axisConstant(g.xAxis));
-    gl.uniform1i(u("u_ymode"), this._axisMode(g.yAxis));
-    gl.uniform1f(u("u_yconstant"), this._axisConstant(g.yAxis));
-    // Density grids are uniform in scale coordinates (§28): the shader's uv
-    // is an affine map of the interpolated coordinate, so the grid range
-    // ships to the GPU already transformed (f64 here, cheap — 4 scalars).
-    const xAxis = this._axis(g.xAxis), yAxis = this._axis(g.yAxis);
-    gl.uniform4f(
-      u("u_gridRange"),
-      this._axisCoord(xAxis, d.xRange[0]), this._axisCoord(xAxis, d.xRange[1]),
-      this._axisCoord(yAxis, d.yRange[0]), this._axisCoord(yAxis, d.yRange[1]),
-    );
+    // Density bins are uniform in scale coordinates (§28). Resolve the
+    // view relative to this grid in f64 (§16), before uploading uniforms.
+    // Absolute epoch-second endpoints can become the same f32, leaving
+    // even a populated texture with no drawable extent.
+    const relative = (axis, range, lo, hi) => {
+      // Mirror _density.coordinates for a grid narrower than the
+      // precision of absolute log coordinates at this offset.
+      const width = range[1] - range[0];
+      if ((axis.scale === "log" || axis.scale === "symlog")
+          && Math.abs(width) <= Math.sqrt(Number.EPSILON) * Math.abs(range[0])) {
+        const shift = axis.scale === "symlog" ? Number(axis.constant) || 1 : 0;
+        const divisor = range[0] + Math.sign(range[0]) * shift;
+        const span = Math.log1p(width / divisor);
+        const fraction = x => {
+          if (!span) return (x - range[0]) / width;
+          const delta = x - range[0];
+          if (Math.abs(delta) <= Math.abs(range[0]) / 2) return Math.log1p(delta / divisor) / span;
+          // A zoom out can cross the symlog origin. Far endpoints need
+          // the full transform to account for the change of branch.
+          const units = axis.scale === "log" ? Math.LN10 : Math.sign(range[0]);
+          return (this._axisCoord(axis, x) - this._axisCoord(axis, range[0])) * units / span;
+        };
+        return [fraction(lo), fraction(hi)];
+      }
+      const origin = this._axisCoord(axis, range[0]);
+      const span = this._axisCoord(axis, range[1]) - origin;
+      return [
+        (this._axisCoord(axis, lo) - origin) / span,
+        (this._axisCoord(axis, hi) - origin) / span,
+      ];
+    };
+    const [u0, u1] = relative(this._axis(g.xAxis), d.xRange, vx0 ?? x0, vx1 ?? x1);
+    const [v0, v1] = relative(this._axis(g.yAxis), d.yRange, vy0 ?? y0, vy1 ?? y1);
+    if (![u0, u1, v0, v1].every(Number.isFinite)) return;
+    gl.uniform4f(u("u_view"), u0, u1, v0, v1);
+    gl.uniform1i(u("u_xmode"), 0);
+    gl.uniform1i(u("u_ymode"), 0);
     // Mean-color textures bake the style opacity INSIDE their physical
     // compositing (LOD doc §2 rule 1 — dense cells saturate past it exactly
     // like overplotted marks), so the uniform carries only the transition

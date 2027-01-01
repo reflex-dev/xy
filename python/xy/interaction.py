@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 
-from . import channels, columns, kernels, lod
+from . import _density, channels, columns, kernels, lod
 from ._ooc import is_memmapped
 from .config import (
     DECIMATION_THRESHOLD,
@@ -641,7 +641,7 @@ def _pyramid_base_dim_for(t: Trace) -> int:
     upsampled deep-zoom floor stays sharp, sized ~sqrt(N / target-per-cell) and
     capped at PYRAMID_MAX_DIM (§28 / dossier §5)."""
     n = len(t.x)
-    if not (is_memmapped(t.x.values) or n > PYRAMID_NO_RESCAN_ROWS):
+    if not (is_memmapped(t.x.values) or is_memmapped(t.y.values) or n > PYRAMID_NO_RESCAN_ROWS):
         return PYRAMID_BASE_DIM
     ideal_side = math.sqrt(max(2.0, n / DENSITY_TARGET_POINTS_PER_CELL))
     pow2 = 1 << max(1, math.ceil(math.log2(ideal_side)))
@@ -674,7 +674,11 @@ def trace_bin_colors(t: Trace) -> Optional[dict]:
     cached = t._bin_colors
     if cached is None:
         resolved = channels.resolve_bin_colors(t.color_ch, None)
-        if not (is_memmapped(t.x.values) or len(t.x) > PYRAMID_NO_RESCAN_ROWS):
+        if not (
+            is_memmapped(t.x.values)
+            or is_memmapped(t.y.values)
+            or len(t.x) > PYRAMID_NO_RESCAN_ROWS
+        ):
             t._bin_colors = 0 if resolved is None else resolved
         return resolved
     return None if cached == 0 else cached
@@ -759,16 +763,20 @@ def _ensure_pyramid(t: Trace) -> int | None:
         t._pyr_handle = 0
         return None
     x0, x1, y0, y1 = t.x.min, t.x.max, t.y.min, t.y.max
-    import math
-
     if not all(math.isfinite(v) for v in (x0, x1, y0, y1)) or not (x1 > x0 and y1 > y0):
         t._pyr_handle = 0
         return None
-    # Nudge the upper edge so points exactly at max land in the last cell
-    # (bin_2d's window is half-open).
-    x1 += (x1 - x0) * 1e-9
-    y1 += (y1 - y0) * 1e-9
+    # The kernel takes half-open bounds. At epoch magnitudes a fraction
+    # of the span can round back to the maximum. If even one ULP would
+    # move the edge by half a cell, fall back to the exact density scan.
     base_dim = _pyramid_base_dim_for(t)
+    ux, uy = math.nextafter(x1, math.inf), math.nextafter(y1, math.inf)
+    for low, high, upper in ((x0, x1, ux), (y0, y1, uy)):
+        span = float(upper) - float(low)
+        if not math.isfinite(span) or upper - high >= 0.5 * span / base_dim:
+            t._pyr_handle = 0
+            return None
+    x1, y1 = ux, uy
     bin_colors = trace_bin_colors(t)
     if bin_colors is not None:
         handle = kernels.pyramid_build_color(
@@ -961,7 +969,25 @@ def _has_point_channels(t: "Trace") -> bool:
     return t.stroke_ch is not None or bool(t.style_channels)
 
 
+def _drill_density(
+    fig: "Figure",
+    t: "Trace",
+    xs: np.ndarray,
+    ys: np.ndarray,
+    xr: tuple[float, float],
+    yr: tuple[float, float],
+    w: int,
+    h: int,
+) -> np.ndarray:
+    """Consume the already encoded, in-window scratch arrays for the point handoff."""
+    gw, gh = lod.grid_shape(w, h, len(xs))
+    dx, xx = _density.coordinates(fig, t.x_axis, xs, xr, xr[1], owned_window=True)
+    dy, yy = _density.coordinates(fig, t.y_axis, ys, yr, yr[1], owned_window=True)
+    return _quantize_dval(lod.local_log_density(dx, dy, *xx, *yy, gw, gh))
+
+
 def _ship_index_points(
+    fig: "Figure",
     t: "Trace",
     request: Any,
     xs: np.ndarray,
@@ -986,9 +1012,8 @@ def _ship_index_points(
     visible = int(len(xs))
     writer = lod.BufferWriter()
     x_ref, y_ref = lod.add_window_xy(writer, xs, ys, lo_x, hi_x, lo_y, hi_y)
-    gw, gh = lod.grid_shape(request.width, request.height, visible)
     dval_buf = writer.add_u8(
-        _quantize_dval(lod.local_log_density(xs, ys, lo_x, hi_x, lo_y, hi_y, gw, gh))
+        _drill_density(fig, t, xs, ys, (lo_x, hi_x), (lo_y, hi_y), request.width, request.height)
     )
     drill_seq = lod.enter_drill(t, np.empty(0, dtype=np.uint32))
     lod_blend = float(min(1.0, visible / SCATTER_DENSITY_THRESHOLD))
@@ -1076,7 +1101,7 @@ def density_view(
     # rows, where per-row index kernels overflow u32 and would allocate tens of
     # GB), we forbid the rescan: the pyramid is served upsampled (progressively
     # blurry, floored at its cell size) instead, so every zoom stays O(tiles).
-    no_rescan = is_memmapped(xv) or len(xv) > PYRAMID_NO_RESCAN_ROWS
+    no_rescan = is_memmapped(xv) or is_memmapped(yv) or len(xv) > PYRAMID_NO_RESCAN_ROWS
     max_upsample = _PYRAMID_UNBOUNDED_UPSAMPLE if no_rescan else 2
     est = None
     # Nonlinear axes can't compose from the raw-space pyramid (see above) → no
@@ -1141,12 +1166,21 @@ def density_view(
     # are affordable, gather **once** and decide by the *actual* in-window count.
     if (
         sidx is not None
+        and not nonlinear
+        and vis_rows is None
         and not mean_colors
         and (grid is None or binning.endswith("-upsampled"))
         and sidx.window_count(lo_x, hi_x, lo_y, hi_y) <= SPATIAL_EXACT_MAX_POINTS
     ):
         lon, lat = sidx._gather_f32(lo_x, hi_x, lo_y, hi_y)
-        inside = (lon >= lo_x) & (lon <= hi_x) & (lat >= lo_y) & (lat <= hi_y)
+        # Force double inputs to the comparison loop. NumPy 1.x can
+        # downcast even an explicit np.float64 scalar to the f32 column.
+        inside = (
+            np.greater_equal(lon, lo_x, signature="dd->?")
+            & np.less_equal(lon, hi_x, signature="dd->?")
+            & np.greater_equal(lat, lo_y, signature="dd->?")
+            & np.less_equal(lat, hi_y, signature="dd->?")
+        )
         in_window = int(inside.sum())
         # Fits the direct budget → ship the real in-window points so they render
         # *crisp* (individual marks) rather than as a blocky ~16-points-per-cell
@@ -1154,7 +1188,9 @@ def density_view(
         # this drill needs a constant-styled trace; a channelled trace keeps the
         # exact grid below.
         if in_window <= SCATTER_DENSITY_THRESHOLD and not _has_point_channels(t):
-            return _ship_index_points(t, request, lon[inside], lat[inside], lo_x, hi_x, lo_y, hi_y)
+            return _ship_index_points(
+                fig, t, request, lon[inside], lat[inside], lo_x, hi_x, lo_y, hi_y
+            )
         # Otherwise bin the same gathered points to a grid at **full screen
         # resolution** — one cell per pixel, not the ~16-points-per-cell
         # aggregate grid that would then be stretched (and blur). At this zoom we
@@ -1164,33 +1200,19 @@ def density_view(
         # the window is dropped by bin_2d's half-open range test. This is the
         # deep-zoom detail (streets) the blurry upsampled pyramid can't give.
         w, h = _screen_shape(request.width, request.height)
-        grid = kernels.bin_2d_f32(lon, lat, lo_x, hi_x, lo_y, hi_y, w, h)
+        grid = _density.spatial_grid(fig, t, lon, lat, inside, (lo_x, hi_x), (lo_y, hi_y), w, h)
         visible = in_window
         binning = "spatial-exact"
         density_filter = "nearest"
         lod.exit_drill(t)
     if grid is None and no_rescan:
-        # No pyramid (below PYRAMID_MIN_POINTS is impossible here) or compose
-        # still declined: bin the window once rather than never rendering. This
-        # is the O(N) path we normally avoid, kept only as a correctness net.
-        approx = int(est) if est is not None else len(xv)
-        plan = lod.plan_view_lod(
-            request,
-            max(approx, SCATTER_DENSITY_THRESHOLD + 1),
-            SCATTER_DENSITY_THRESHOLD,
-            False,
-            aggregate_reduction="bin2d-oversized",
+        # Nonlinear axes cannot use the raw-space pyramid. Transform
+        # bounded slices and carry the exact number actually binned.
+        count = _density.window_count(t, xv, yv, (lo_x, hi_x), (lo_y, hi_y))
+        w, h = lod.grid_shape(request.width, request.height, count)
+        grid, rgba_grid, visible = _density.scan(
+            fig, t, xv, yv, (lo_x, hi_x), (lo_y, hi_y), w, h, vis_rows
         )
-        visible = plan.visible
-        w, h = plan.grid_w, plan.grid_h
-        grid = kernels.bin_2d(xv, yv, lo_x, hi_x, lo_y, hi_y, w, h)
-        bin_colors = _view_bin_colors(t, vis_rows) if mean_colors else None
-        if bin_colors is not None:
-            # This branch is already the O(N) correctness net; the mean-color
-            # pass (LOD doc §2) rides the same full-column scan cost.
-            rgba_grid = kernels.bin_2d_mean_color(
-                xv, yv, lo_x, hi_x, lo_y, hi_y, w, h, **bin_colors
-            )
         binning = "bin2d-oversized"
         lod.exit_drill(t)
     if grid is None:
@@ -1221,8 +1243,8 @@ def density_view(
 
         lod.exit_drill(t)
         w, h = plan.grid_w, plan.grid_h
-        bx, (bx0, bx1) = fig._binning_coords(t.x_axis, xv, (lo_x, hi_x))
-        by, (by0, by1) = fig._binning_coords(t.y_axis, yv, (lo_y, hi_y))
+        bx, (bx0, bx1) = _density.coordinates(fig, t.x_axis, xv, (lo_x, hi_x), t.x.max)
+        by, (by0, by1) = _density.coordinates(fig, t.y_axis, yv, (lo_y, hi_y), t.y.max)
         grid = kernels.bin_2d(bx, by, bx0, bx1, by0, by1, w, h)
         bin_colors = _view_bin_colors(t, vis_rows) if mean_colors else None
         if bin_colors is not None:
@@ -1232,10 +1254,10 @@ def density_view(
     else:
         plan = lod.plan_view_lod(
             request,
-            visible,
+            max(visible, SCATTER_DENSITY_THRESHOLD + 1),
             SCATTER_DENSITY_THRESHOLD,
             False,
-            aggregate_reduction="pyramid-count",
+            aggregate_reduction="count" if binning == "bin2d-oversized" else "pyramid-count",
         )
     writer = lod.BufferWriter()
     density_wire, gmax = _encode_log_u8(grid)
@@ -1321,12 +1343,7 @@ def _drill_points(
     # Local log-density per drilled point, binned at the same screen-derived
     # grid shape density would use — in the same (scale-coordinate) binning
     # space — so the two representations line up.
-    gw, gh = lod.grid_shape(w, h, visible)
-    dx, (d_x0, d_x1) = fig._binning_coords(t.x_axis, xs, (lo_x, hi_x))
-    dy, (d_y0, d_y1) = fig._binning_coords(t.y_axis, ys, (lo_y, hi_y))
-    dval_buf = writer.add_u8(
-        _quantize_dval(lod.local_log_density(dx, dy, d_x0, d_x1, d_y0, d_y1, gw, gh))
-    )
+    dval_buf = writer.add_u8(_drill_density(fig, t, xs, ys, (lo_x, hi_x), (lo_y, hi_y), w, h))
     drill_seq = lod.enter_drill(t, sel)
     # 1.0 right at the boundary → points enter at the density surface's
     # local count-alpha; →0 as zoom deepens. The surface wears the mean point

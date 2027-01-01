@@ -633,9 +633,8 @@ void main() {
   v_coord = vec2(x, y);
 }`;
 
-// Density grids are binned uniformly in scale coordinates (§28), so
-// u_gridRange arrives as *scale coordinates* of the grid's raw x/y ranges and
-// the fragment's uv is a straight affine map of v_coord — no inverse needed.
+// Density grids are binned uniformly in scale coordinates (§28). The
+// view arrives in texture coordinates, normalized in f64 on the CPU (§16).
 //
 // Color law (LOD doc §2): the surface wears the DATA's colors, count drives
 // only the alpha. Mean-color grids (u_meanColor) sample a premultiplied RGBA8
@@ -648,14 +647,12 @@ void main() {
 export const DENSITY_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_grid; uniform sampler2D u_lut;
-uniform vec4 u_gridRange; // coord(gx0),coord(gx1),coord(gy0),coord(gy1)
 uniform float u_opacity; uniform vec4 u_color; uniform int u_constantColor;
 uniform int u_meanColor;
 in vec2 v_coord;
 out vec4 outColor;
 void main() {
-  vec2 uv = vec2((v_coord.x - u_gridRange.x) / (u_gridRange.y - u_gridRange.x),
-                 (v_coord.y - u_gridRange.z) / (u_gridRange.w - u_gridRange.z));
+  vec2 uv = v_coord;
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
   vec4 s = texture(u_grid, uv);
   if (u_meanColor == 1) {
