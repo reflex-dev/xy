@@ -1497,12 +1497,14 @@ fn fft_in_place(real: &mut [f64], imag: &mut [f64]) {
     }
 }
 
-fn spectral_window(nfft: usize) -> Vec<f64> {
-    if nfft <= 1 {
-        return vec![1.0; nfft];
+fn spectral_window(length: usize, nfft: usize) -> Vec<f64> {
+    // Match windowing all original samples before truncation or padding.
+    // Only the prefix consumed by the transform needs to be allocated.
+    if length <= 1 {
+        return vec![1.0; length];
     }
-    (0..nfft)
-        .map(|index| 0.5 - 0.5 * (std::f64::consts::TAU * index as f64 / (nfft - 1) as f64).cos())
+    (0..length.min(nfft))
+        .map(|index| 0.5 - 0.5 * (std::f64::consts::TAU * index as f64 / (length - 1) as f64).cos())
         .collect()
 }
 
@@ -1542,7 +1544,7 @@ pub fn rfft_into(
     {
         return false;
     }
-    let window = spectral_window(nfft);
+    let window = spectral_window(data.len(), nfft);
     let (real, imag) = windowed_fft(data, 0, nfft, &window);
     for index in 0..bins {
         out_frequency[index] = index as f64 * sample_rate / nfft as f64;
@@ -1606,7 +1608,7 @@ pub fn welch_spectra_into(
     out_pyy.fill(0.0);
     out_pxy_real.fill(0.0);
     out_pxy_imag.fill(0.0);
-    let window = spectral_window(nfft);
+    let window = spectral_window(nfft, nfft);
     let window_power = window.iter().map(|value| value * value).sum::<f64>();
     let stride = nfft - noverlap;
     for segment in 0..segments {
@@ -1668,7 +1670,7 @@ pub fn spectrogram_into(
     {
         return false;
     }
-    let window = spectral_window(nfft);
+    let window = spectral_window(nfft, nfft);
     let window_power = window.iter().map(|value| value * value).sum::<f64>();
     let stride = nfft - noverlap;
     for (bin, frequency) in out_frequency.iter_mut().enumerate() {

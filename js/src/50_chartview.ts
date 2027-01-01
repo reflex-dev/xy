@@ -6330,10 +6330,20 @@ export class ChartView {
     const yMeta = { ...this.spec.columns[t.y] };
     const n = Math.min(cx.length, cy.length);
     const style = t.style || {};
-    const dx = (Number(style.hex_dx) || 0) * (xMeta.scale || 1);
-    const dy = (Number(style.hex_dy) || 0) * (yMeta.scale || 1);
-    const ringX = [0, dx / 2, dx / 2, 0, -dx / 2, -dx / 2, 0];
-    const ringY = [-dy / 3, -dy / 6, dy / 6, dy / 3, dy / 6, -dy / 6, -dy / 3];
+    // A fixed pitch in exponent space multiplies each raw center by
+    // 10**delta. Express that operation in the encoded coordinates too.
+    const vertex = (pitch, unit, log, meta) => {
+      const scale = meta.scale || 1;
+      const delta = unit.map(u => u * (Number(pitch) || 0));
+      if (log) {
+        const ratio = delta.map(d => 10 ** d);
+        const origin = (meta.offset || 0) * scale;
+        return (center, k) => (center + origin) * ratio[k] - origin;
+      }
+      return (center, k) => center + delta[k] * scale;
+    };
+    const ringX = vertex(style.hex_dx, [0, 1/2, 1/2, 0, -1/2, -1/2, 0], style.hex_log_x, xMeta);
+    const ringY = vertex(style.hex_dy, [-1/3, -1/6, 1/6, 1/3, 1/6, -1/6, -1/3], style.hex_log_y, yMeta);
     const parts: any = {};
     for (const name of ["x0", "x1", "x2", "y0", "y1", "y2"]) parts[name] = new Float32Array(n * 6);
     for (let i = 0; i < n; i++) {
@@ -6342,10 +6352,10 @@ export class ChartView {
         const j = i * 6 + k;
         parts.x0[j] = px;
         parts.y0[j] = py;
-        parts.x1[j] = px + ringX[k];
-        parts.y1[j] = py + ringY[k];
-        parts.x2[j] = px + ringX[k + 1];
-        parts.y2[j] = py + ringY[k + 1];
+        parts.x1[j] = ringX(px, k);
+        parts.y1[j] = ringY(py, k);
+        parts.x2[j] = ringX(px, k + 1);
+        parts.y2[j] = ringY(py, k + 1);
       }
     }
     for (const name of ["x0", "x1", "x2"]) {

@@ -59,7 +59,7 @@ from ._colors import (
 from ._fmt import parse_fmt
 from ._markers import marker_render_spec
 from ._mathtext import mathtext_italic_ranges, mathtext_to_unicode
-from ._plot_types import PlotTypeMixin
+from ._plot_types import _GOURAUD_SOURCE, PlotTypeMixin, _gouraud_texture
 from ._rc import RcParams, rc_figsize_px, rcParams
 from ._ticker import (
     AsinhLocator,
@@ -275,6 +275,24 @@ def _rc_chrome_snapshot(dpi: float) -> dict[str, Any]:
     }
 
 
+def _hist_series(values: Any) -> list[np.ndarray]:
+    """Both x and weights use columns for matrices and rows for nested lists."""
+    if np.isscalar(values):
+        return [np.atleast_1d(np.asarray(values, dtype=np.float64))]
+    if isinstance(values, np.ndarray):
+        if values.ndim > 2:
+            raise ValueError("hist datasets must be 1-D or 2-D")
+        if values.ndim == 0:
+            return [np.atleast_1d(np.asarray(values, dtype=np.float64))]
+        if values.ndim == 2:
+            return [np.asarray(column, dtype=np.float64) for column in values.T]
+    # Never box a numeric array just to inspect its shape. Nested sequences
+    # can contain ragged series, so infer their layout before coercion.
+    if not len(values) or np.isscalar(next(iter(values))):
+        return [np.asarray(values, dtype=np.float64)]
+    return [np.asarray(series, dtype=np.float64) for series in values]
+
+
 def _identity_transform() -> Any:
     return IdentityTransform()
 
@@ -418,6 +436,21 @@ def _clip_infinite_line(
         np.asarray([start[1], stop[1]], dtype=np.float64),
         np.asarray([start[2], stop[2]], dtype=np.float64),
     )
+
+
+def _project_gouraud(entry: dict[str, Any], scales: dict[str, Any]) -> None:
+    """Rasterize the original vertices in the same space as the other marks."""
+    x, y, topology, cmap = entry[_GOURAUD_SOURCE]
+    gx, gy, render = _gouraud_texture(
+        _scale_values(x, scales["x"]),
+        _scale_values(y, scales[entry["y_axis"]]),
+        topology,
+        entry["source_z"],
+        cmap,
+    )
+    entry["args"] = (render(entry["kwargs"]["domain"]),)
+    entry["kwargs"].update(x=gx, y=gy)
+    entry["_gouraud_render"] = render
 
 
 def _transform_entry_axis(entry: dict[str, Any], axis: str, old: Any, new: Any) -> None:
@@ -1839,11 +1872,14 @@ class Axes(PlotTypeMixin):
             for key in [k for k, v in kw.items() if v is None]:
                 del kw[key]
         host = self._y2_of or self
-        for axis in ("x", "y"):
-            key = "y2" if axis == "y" and self._y2_of is not None else axis
-            spec = host._scale_specs[key]
-            if spec["name"] != "linear":
-                _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
+        if _GOURAUD_SOURCE in entry:
+            _project_gouraud(entry, host._scale_specs)
+        else:
+            for axis in ("x", "y"):
+                key = "y2" if axis == "y" and self._y2_of is not None else axis
+                spec = host._scale_specs[key]
+                if spec["name"] != "linear":
+                    _transform_entry_axis(entry, axis, {"name": "linear"}, spec)
         host._entries.append(entry)
         for axis in ("x", "y"):
             key = "y2" if axis == "y" and self._y2_of is not None else axis
@@ -2315,9 +2351,8 @@ class Axes(PlotTypeMixin):
             alpha = np.asarray(alpha_arr)
         if linewidth_arr is not None:
             linewidths = np.asarray(linewidth_arr)
-        x, y = xv, yv
         if transform is not None:
-            x, y = self._transform_points(x, y, transform)
+            xv, yv = self._transform_points(xv, yv, transform)
         source_color = None
         c_array = None if c is None or isinstance(c, str) else np.ma.asarray(c)
         single_numeric_color = bool(
@@ -2355,8 +2390,9 @@ class Axes(PlotTypeMixin):
                     edge_array = np.asarray(edgecolors)
                     if edge_array.ndim >= 1 and edge_array.shape[0] == len(finite_color):
                         edgecolors = edge_array[finite_color]
-            x, y, c = xv, yv, cv
+            c = cv
 
+        x, y = xv, yv
         marker_spec = marker_render_spec(marker) if marker is not None else {"symbol": "circle"}
         symbol = str(marker_spec["symbol"])
         marker_path_px = marker_size_to_scatter_size(
@@ -2752,22 +2788,14 @@ class Axes(PlotTypeMixin):
         if histtype not in {"bar", "barstacked", "step", "stepfilled"}:
             raise ValueError(f"unsupported histtype {histtype!r}")
 
-        if np.isscalar(x):
-            datasets = [np.atleast_1d(np.asarray(x, dtype=np.float64))]
-        elif isinstance(x, np.ndarray) and x.ndim == 1 and x.dtype.kind in "fiub":
-            # The common numeric-array call must not round-trip through an
-            # object array: boxing every element just to sniff the input shape
-            # is an O(n) cost per build (tests/pyplot/test_perf_guardrail.py).
-            datasets = [np.asarray(x, dtype=np.float64)]
-        elif isinstance(x, np.ndarray) and x.ndim == 2:
-            # NB: iterate columns via .T — `range` here is the bin-range parameter.
-            datasets = [np.asarray(column, dtype=np.float64) for column in x.T]
+        datasets = _hist_series(x)
+        weight_sets: list[np.ndarray | None]
+        if weights is None:
+            weight_sets = [None] * len(datasets)
         else:
-            raw = np.asarray(x, dtype=object)
-            if raw.ndim == 1 and (len(raw) == 0 or np.isscalar(raw[0])):
-                datasets = [np.asarray(x, dtype=np.float64)]
-            else:
-                datasets = [np.asarray(values, dtype=np.float64) for values in x]
+            weight_sets = list(_hist_series(weights))
+            if len(weight_sets) != len(datasets):
+                raise ValueError("weights must have the same number of datasets as x")
         if isinstance(bins, (int, np.integer)) and not isinstance(bins, bool):
             # Fixed bin count: the edges depend only on the finite data range,
             # so a native NaN-skipping min/max scan replaces the filtered
@@ -2786,12 +2814,6 @@ class Axes(PlotTypeMixin):
         else:
             all_finite = np.concatenate([values[np.isfinite(values)] for values in datasets])
             edges = np.histogram_bin_edges(all_finite, bins=bins, range=range)
-        if weights is None:
-            weight_sets = [None] * len(datasets)
-        elif len(datasets) == 1:
-            weight_sets = [np.asarray(weights, dtype=np.float64)]
-        else:
-            weight_sets = [np.asarray(value, dtype=np.float64) for value in weights]
         stacked = stacked or histtype == "barstacked"
         # Matplotlib bins stacked inputs as raw (possibly weighted) mass,
         # cumulatively stacks the datasets, and only then normalizes the top
@@ -3438,6 +3460,7 @@ class Axes(PlotTypeMixin):
         )
         if clim is not None:
             vmin, vmax = clim
+        supplied_limits = (vmin, vmax)
         norm_scale = "linear"
         resolved_norm_domain: tuple[float, float] | None = None
         boundary_boundaries: np.ndarray | None = None
@@ -3460,7 +3483,13 @@ class Axes(PlotTypeMixin):
             boundary_colors = prepared_boundary.band_colors
             vmin, vmax = resolved_norm_domain
             truecolor = True
-        bounded_norm = isinstance(norm, str) or type(norm).__name__ in {"Normalize", "LogNorm"}
+        # Resolve a missing endpoint against the original finite pixels,
+        # before interpolation can change the extrema of the render grid.
+        bounded_norm = (
+            isinstance(norm, str)
+            or type(norm).__name__ in {"Normalize", "LogNorm"}
+            or (norm is None and (vmin is None) != (vmax is None))
+        )
         if prepared_boundary is None and not truecolor and bounded_norm:
             mapped_grid, resolved_norm_domain, norm_scale = normalize_scalar_grid(
                 masked_grid, norm, vmin, vmax
@@ -3692,15 +3721,17 @@ class Axes(PlotTypeMixin):
                 "clip_path": clip_path,
                 "extent": bounds,
                 "_imshow_state": {
-                    "cmap": cmap,
+                    "cmap": cmap if cmap is not None else rcParams["image.cmap"],
                     "kwargs": {
-                        "vmin": vmin,
-                        "vmax": vmax,
-                        "alpha": alpha,
+                        "vmin": supplied_limits[0] if callable(norm) else vmin,
+                        "vmax": supplied_limits[1] if callable(norm) else vmax,
+                        "alpha": alpha if alpha_array is None else alpha_array.copy(),
                         "origin": origin,
                         "aspect": aspect,
                         "extent": extent,
-                        "interpolation": interpolation,
+                        "interpolation": interpolation
+                        if interpolation is not None
+                        else rcParams["image.interpolation"],
                         "interpolation_stage": interpolation_stage,
                         "norm": norm,
                         "clip_path": clip_path,
@@ -3722,6 +3753,32 @@ class Axes(PlotTypeMixin):
         if clip_path is not None:
             image.set_clip_path(clip_path)
         return image
+
+    def _update_image_limits(self, entry: dict[str, Any], domain: tuple[float, float]) -> None:
+        """Repaint baked scalar images using the original sampling and color mapping."""
+        state = entry["_imshow_state"]
+        options = state["kwargs"].copy()
+        norm = options.get("norm")
+        if type(norm).__name__ in {"Normalize", "LogNorm", "BoundaryNorm"}:
+            # Preserve the discrete edges and clipping policy without firing
+            # callbacks on a norm shared by other artists.
+            norm = copy.deepcopy(norm)
+            norm.vmin, norm.vmax = domain
+            options.update(norm=norm, vmin=None, vmax=None)
+        else:
+            options.update(vmin=domain[0], vmax=domain[1])
+        if entry["source_z"].ndim == 2 and entry["z"].ndim == 3:
+            # Isolate imshow's axes defaults from the live view. Commit only
+            # the pixels, leaving the existing extent, artist and guide intact.
+            options["clip_path"] = entry.get("clip_path")
+            replacement = Axes(self.figure).imshow(entry["source_z"], state["cmap"], **options)
+            if "transform" in entry:
+                replacement.set_transform(entry["transform"])
+            entry["z"] = replacement._entry["z"]
+            if "discrete_colors" in replacement._entry:
+                entry["discrete_colors"] = replacement._entry["discrete_colors"]
+            replacement.remove()
+        state["kwargs"] = options
 
     def _set_axes_image_data(self, image: AxesImage, z: Any) -> None:
         """Re-run an AxesImage through imshow's canonical preparation path.
@@ -6533,11 +6590,23 @@ class Axes(PlotTypeMixin):
             new["subs"] = tuple(float(value) for value in new["subs"])
         if scale == "asinh" and new["linear_width"] <= 0:
             raise ValueError(f"set_{axis}scale({scale!r}) parameters must be positive")
+        # Projection can fail on a later mesh. Stage transformed values so
+        # artists continue to reference the original entries on rejection.
+        projected = []
+        scales = {**host._scale_specs, key: new}
         for entry in host._entries:
             if axis == "y" and entry.get("y_axis", "y") != key:
                 continue
-            _transform_entry_axis(entry, axis, old, new)
-        props = self._axis_props(axis)
+            candidate = entry.copy()
+            if "kwargs" in entry:
+                candidate["kwargs"] = entry["kwargs"].copy()
+            if _GOURAUD_SOURCE in entry:
+                _project_gouraud(candidate, scales)
+            else:
+                _transform_entry_axis(candidate, axis, old, new)
+            projected.append((entry, candidate))
+        axis_props = self._axis_props(axis)
+        props = axis_props.copy()
         if "domain" in props:
             props["domain"] = tuple(
                 map(float, _scale_values(_scale_values(props["domain"], old, inverse=True), new))
@@ -6553,6 +6622,10 @@ class Axes(PlotTypeMixin):
                 )
             )
             props["tick_labels"] = labels
+        defaults = {} if "tick_values" in props else _scale_default_tickers(new)
+        for entry, candidate in projected:
+            entry.update(candidate)
+        axis_props.update(props)
         host._scale_specs[key] = new
         # Matplotlib changes only scale-owned defaults; a user locator or
         # formatter remains authoritative. Mark our defaults so a later scale
@@ -6566,13 +6639,11 @@ class Axes(PlotTypeMixin):
             existing = host._tickers.get((key, slot))
             if getattr(existing, "_xy_scale_default", False):
                 host._tickers.pop((key, slot), None)
-        if "tick_values" not in props:
-            for slot, ticker in _scale_default_tickers(new).items():
-                if (key, slot) in host._tickers:
-                    continue
-                ticker._xy_scale_default = True
-                host._tickers[(key, slot)] = ticker
-        axis_props = self._axis_props(axis)
+        for slot, ticker in defaults.items():
+            if (key, slot) in host._tickers:
+                continue
+            ticker._xy_scale_default = True
+            host._tickers[(key, slot)] = ticker
         axis_props["type_"] = "log" if scale == "log" else None
         if scale == "log":
             axis_props["nonpositive"] = nonpositive

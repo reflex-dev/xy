@@ -1,0 +1,110 @@
+{
+  "seed": 121803,
+  "python": "3.13.13",
+  "system": "Darwin",
+  "machine": "arm64",
+  "numpy": "2.5.1",
+  "matplotlib": "3.11.1",
+  "weighted_hist": {
+    "square_matrix": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "wrong": 32
+      }
+    },
+    "square_list": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "matched": 32
+      }
+    },
+    "tall_matrix": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "rejected": 32
+      }
+    },
+    "tall_list": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "matched": 32
+      }
+    },
+    "wide_matrix": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "rejected": 32
+      }
+    },
+    "wide_list": {
+      "agg": {
+        "matched": 32
+      },
+      "xy": {
+        "matched": 32
+      }
+    }
+  },
+  "spectra": {
+    "psd_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 3.3306690738754696e-15
+    },
+    "csd_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 1.159106867033638e-15
+    },
+    "cohere_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 9.43689570931383e-16
+    },
+    "specgram_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 1.2434497875801753e-14
+    },
+    "magnitude_spectrum_1x": {
+      "cases": 16,
+      "failed": 16,
+      "max_abs_error": 0.07601851509148239
+    },
+    "magnitude_spectrum_2x": {
+      "cases": 16,
+      "failed": 16,
+      "max_abs_error": 0.5014414702269154
+    },
+    "angle_spectrum_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 1.6431300764452317e-14
+    },
+    "angle_spectrum_2x": {
+      "cases": 16,
+      "failed": 16,
+      "max_abs_error": 3.141592653589793
+    },
+    "phase_spectrum_1x": {
+      "cases": 16,
+      "failed": 0,
+      "max_abs_error": 1.712031933413185e-14
+    },
+    "phase_spectrum_2x": {
+      "cases": 16,
+      "failed": 16,
+      "max_abs_error": 3.141592653589793
+    }
+  }
+}
