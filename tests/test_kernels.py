@@ -1227,3 +1227,29 @@ def test_native_m4_points_matches_index_gather():
     selected_x, selected_y = _native.m4_points(x, y, 500.0, 9_500.0, 128)
     np.testing.assert_array_equal(selected_x, x[idx])
     np.testing.assert_array_equal(selected_y, y[idx])
+
+
+@pytest.mark.parametrize(
+    "lo,hi,n",
+    [(0, 1, 100), (-13, 7, 99), (101, 105, 37), (1e16, 1e16 + 8, 32), (0, 1e-323, 10), (-1, 1, 1)],
+)
+def test_histogram_uniform_matches_the_emitted_edges_and_neighbors(impl, lo, hi, n):
+    edges = np.linspace(lo, hi, n + 1)
+    for direction in [np.inf, -np.inf, None]:
+        data = edges if direction is None else np.nextafter(edges, direction)
+        counts, reported = impl.histogram_uniform(data, lo, hi, n)
+        np.testing.assert_array_equal(reported, edges)
+        np.testing.assert_array_equal(counts, np.histogram(data, bins=edges)[0])
+
+
+def test_uniform_density_uses_emitted_widths(impl):
+    lo, hi = 1.7e18, 1.7e18 + 1024
+    values = lo + np.array([0, 256, 256, 1024])
+    density, edges = impl.histogram_uniform(values, lo, hi, 3, density=True)
+    np.testing.assert_allclose(density * np.diff(edges), [0.25, 0.5, 0.25])
+
+
+def test_uniform_density_rejects_coincident_edges(impl):
+    lo, hi = 1e16, 1e16 + 8
+    with pytest.raises(ValueError):
+        impl.histogram_uniform(np.array([lo, hi]), lo, hi, 32, density=True)

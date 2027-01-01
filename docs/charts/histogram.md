@@ -50,6 +50,10 @@ comparing distributions with different sample sizes. Set `cumulative=True` to
 accumulate counts from left to right and read off how much of the data falls
 below any value — a close cousin of the [ECDF](/docs/xy/charts/ecdf/).
 
+A value on a bin boundary goes into the bin that starts there. The last bin
+also includes its right edge. If no finite samples fall inside the range,
+counts are zero and `density=True` raises `ValueError`.
+
 ### Probability Density with Styled Bars
 
 Set `density=True` to normalize the bars, clamp binning to a `(min, max)`

@@ -391,7 +391,9 @@ The hover tooltip is anchored in data space, not at the cursor
   trace's own axis pair. Category rows carry labels rather than numbers, so
   their numeric anchor is derived from the pick position instead. The
   kernel's exact-pick reply sharpens the f32-decoded anchor to full f64
-  (dossier §16).
+  (dossier §16). A wind rose reports the band's own count as `y` and
+  places the tooltip at the band's cumulative outer radius. The exact
+  reply uses the same baseline as the local readout.
 - Every draw reprojects the anchor, so the tooltip rides its point through
   pans, zooms, and reset animations — including view changes that happen
   without a pointermove: modebar Reset View, dblclick home, wheel zoom, and

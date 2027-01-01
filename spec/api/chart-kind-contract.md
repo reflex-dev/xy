@@ -64,6 +64,12 @@ A `ribbon` is a flow band: it leaves a vertical span on one x and arrives at a
 vertical span on another, carrying a colour at each end. It is the primitive
 behind Sankey, and behind alluvial, chord and parallel-categories later.
 
+Sankey layout requires `node_width * layers < 1`, leaving positive room
+between columns. An impossible width raises a `ValueError` naming the
+limit. Heights use node weights divided by the maximum node weight before
+summing each layer. Tooltips keep original values. A node whose own total
+flow exceeds the finite range is rejected.
+
 Three renderers draw it — SVG emits true cubics, the raster flattens them, WebGL
 evaluates them per vertex — so this section is normative and a fourth renderer
 implements it without reading the other three.
@@ -471,6 +477,24 @@ The rectangle family deliberately has two wire shapes:
 
 Do not regress bars back to full rectangles for convenience; the 10k-category
 benchmark tracks this as part of the core 2D payload budget.
+
+### Distribution and bar calculations
+
+- Fixed-width histograms compare the estimated bin with its actual adjacent
+  edges. Bins include their left edge. Only the last includes its right edge.
+  A density requires at least one finite value inside the range and positive
+  finite emitted widths. Each bin's probability mass is divided by its actual
+  width, including when rounding makes neighboring widths unequal. Integrating
+  the density over those edges gives a cumulative probability ending at one.
+  Counts for an empty range are zero.
+- Horizontal box and violin marks resolve and commit group categories on
+  the y axis. Vertical marks use x. Violin smoothing returns one band per
+  requested bin even at the minimum of four bins.
+- A single bar series retains an explicit `series` name. Stacked and
+  normalized bars skip nonfinite segments when updating their baselines.
+  Normalized bars scale by each category's largest finite value before
+  summing, preserving proportions at extreme magnitudes. Zero-total
+  categories stay empty.
 
 ### Bar value labels
 

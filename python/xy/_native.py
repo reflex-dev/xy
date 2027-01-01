@@ -2551,6 +2551,8 @@ def histogram_uniform(
     )
     if written == _USIZE_MAX:
         raise ValueError("invalid histogram arguments")
+    if density and written == 0:
+        raise ValueError("histogram density requires at least one value in range")
     edges = np.linspace(lo, hi, n_bins + 1, dtype=np.float64)
     return counts, edges
 

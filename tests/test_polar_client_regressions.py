@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
 from pathlib import Path
 
@@ -990,3 +992,53 @@ setTimeout(() => {
     assert result["ascIn"] and not result["ascOut"], result
     assert result["wideIn"] and not result["wideOut"], result
     assert result["seamIn"] and result["seamAlsoIn"] and not result["seamOut"], result
+
+
+def test_wind_rose_tooltip_reports_each_speed_band(tmp_path: Path) -> None:
+    from xy.channel import handle_message
+
+    chromium = find_chromium()
+    if chromium is None:
+        if os.environ.get("XY_REQUIRE_BROWSER"):
+            pytest.fail("XY_REQUIRE_BROWSER is set but no Chromium was found")
+        pytest.skip("Chromium unavailable")
+    rose = xy.wind_rose(
+        [0, 0, 0], [1, 1, 9], sectors=4, speed_bins=[2, 10], width=400, height=400, hover=True
+    )
+    response = handle_message(rose.figure(), dict(type="pick", trace=1, index=0))
+    assert response is not None
+    reply = response[0]
+    probe = """
+<script>
+  const view = window.__fcProbeView;
+  view._drawNow();
+  const counts = view.gpuTraces.map((g,i) => {
+    const hit = view._barHover(g, 0, i === 0 ? 1 : 2.5);
+    const items = view._tooltipItems(view._localRow(hit));
+    return Number(items.find(item => item.label === "count").value);
+  });
+  const events = [];
+  view.root.addEventListener("xy:hover", ({detail}) => events.push([detail.row.y, !!detail.exact]));
+  const [x, y] = view._polarProject(0, 2.5);
+  const rect = view.canvas.getBoundingClientRect();
+  view._hover({clientX: rect.left + x - view.plot.x, clientY: rect.top + y - view.plot.y});
+  const tooltipTop = () => view.tooltip.getBoundingClientRect().top - view.root.getBoundingClientRect().top;
+  const local = tooltipTop();
+  view._onKernelMsg({...REPLY, seq: view._pickSeq}, []);
+  document.body.setAttribute("data-xy-rose-counts", JSON.stringify({
+    counts, events, local, exact: tooltipTop(), endpoint: view._polarProject(0, 3)[1],
+  }));
+</script>
+""".replace("REPLY", json.dumps(reply))
+    result = run_browser_probe(
+        chromium,
+        probe_document(rose, probe),
+        tmp_path / "counts.html",
+        "data-xy-rose-counts",
+        label="wind rose counts",
+    )
+    assert result["counts"] == [2, 1]
+    assert result["events"] == [[1, False], [1, True]]
+    # The tooltip sits 12 px below the cumulative radius (interaction §7).
+    for phase in ("local", "exact"):
+        assert result[phase] == pytest.approx(result["endpoint"] + 12, abs=0.1)

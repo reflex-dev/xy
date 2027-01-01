@@ -3216,6 +3216,32 @@ def _refuse_inert_polar_axis_kwargs(kwargs: dict[str, Any], vocabulary: str) -> 
         )
 
 
+def _compass_axes(
+    children: tuple[Component, ...], *, pie: bool
+) -> tuple[Axis, Axis, tuple[Component, ...]]:
+    """Merge authored primary axes with a composition's geometry defaults."""
+    theta = theta_axis(unit="degrees", zero="N", direction="clockwise", show=not pie)
+    radial = r_axis(domain=(0.0, 1.0), show=False) if pie else r_axis(label="count")
+    rest = []
+    for child in children:
+        if isinstance(child, Axis) and (child.id or child.which) == "x":
+            theta = replace(
+                child,
+                theta_unit=child.theta_unit or theta.theta_unit,
+                theta_zero=child.theta_zero if child.theta_zero is not None else theta.theta_zero,
+                theta_direction=child.theta_direction or theta.theta_direction,
+            )
+        elif isinstance(child, Axis) and (child.id or child.which) == "y":
+            radial = replace(
+                child,
+                domain=child.domain if child.domain is not None else radial.domain,
+                label=child.label if child.label is not None else radial.label,
+            )
+        else:
+            rest.append(child)
+    return theta, radial, tuple(rest)
+
+
 def _polar_axis_kwargs(props: Mapping[str, Any]) -> dict[str, Any]:
     """`props` with the keywords `theta_axis`/`r_axis` refuse removed.
 
@@ -5139,6 +5165,19 @@ def _original_mark_positions(
         return None
 
 
+_RADAR_SIZE = "_radar_size"
+_WIND_ROSE = "_wind_rose"
+
+
+def _close_radar_rows(mark: Mark, values: Any) -> Any:
+    """Repeat the first spoke's metadata for the synthetic closing vertex."""
+    count = mark.props.get(_RADAR_SIZE)
+    if count is None or values is None or np.isscalar(values):
+        return values
+    rows = _mark_rows._row_list(values)
+    return [*rows, rows[0]] if len(rows) == count else values
+
+
 def _apply_mark_transition_metadata(
     fig: Figure,
     mark: Mark,
@@ -5190,7 +5229,20 @@ def _apply_mark_transition_metadata(
                 f"{mark.kind} key cannot be attached because the mark emitted no traces"
             )
         expected = int(traces[0].n_points)
-        keys = _encode_transition_keys(raw, expected, f"{mark.kind} key")
+        closed = _close_radar_rows(mark, raw)
+        # Validate uniqueness on authored rows. Exact picks on the seam
+        # return the first spoke's key.
+        authored_rows = expected - 1 if closed is not raw else expected
+        keys = _encode_transition_keys(raw, authored_rows, f"{mark.kind} key")
+        if closed is not raw:
+            raw = closed
+            # The two vertices animate independently at 0 and a full turn.
+            # Qualify the seam's binary key by role, as for errorbar caps
+            # in _payload.py. The client refuses duplicate vertex keys.
+            seam = keys[0] ^ np.array([0x9E3779B9, 0x85EBCA6B], dtype=np.uint32)
+            if np.any(np.all(keys == seam, axis=1)):
+                raise ValueError("radar seam animation key collision")
+            keys = np.asfortranarray(np.vstack((keys, seam)))
         # Line-like marks sort their rows by x at ingest, so canonical row i is
         # not input row i: reorder the identities the same way.
         order: np.ndarray | None = None
@@ -6419,7 +6471,7 @@ def _apply_area(fig: Figure, m: Mark, data: Any) -> None:
     fig.area(
         _resolve_axis_values(fig, data, m.x, "x", f"{m.kind}.x"),
         _resolve_axis_values(fig, data, m.y, "y", f"{m.kind}.y"),
-        base=_resolve(data, base, context=f"{m.kind}.base") if isinstance(base, str) else base,
+        base=_close_radar_rows(m, _resolve(data, base, context=f"{m.kind}.base")),
         name=m.name,
         color=m.props["color"],
         opacity=m.props["opacity"],
@@ -6782,6 +6834,8 @@ def _apply_bar(fig: Figure, m: Mark, data: Any) -> None:
         fill=m.props["fill"],
         style=m.style,
     )
+    if m.props.get(_WIND_ROSE):
+        fig.traces[-1].style["role"] = "wind-rose"
 
 
 def _apply_column(fig: Figure, m: Mark, data: Any) -> None:
@@ -7226,9 +7280,10 @@ def radar_chart(
             values = _radar_values(child, count)
             closed = [*values, values[0]]
             if child.kind == "area" and not fill:
-                rebuilt.append(_radar_outline(child, closed_angles, closed))
+                series = _radar_outline(child, closed_angles, closed)
             else:
-                rebuilt.append(replace(child, x=closed_angles, y=closed))
+                series = replace(child, x=closed_angles, y=closed)
+            rebuilt.append(replace(series, props={**series.props, _RADAR_SIZE: count}))
         elif isinstance(child, Mark):
             raise ValueError(f"radar_chart supports area and line marks; got {child.kind!r}")
         else:
@@ -7387,9 +7442,14 @@ def pie_chart(
         raise ValueError("pie_chart needs at least one slice")
     if any(not math.isfinite(v) or v < 0.0 for v in amounts):
         raise ValueError("pie_chart values must be finite and non-negative")
-    total = sum(amounts)
-    if total <= 0.0:
+    peak = max(amounts)
+    if peak <= 0.0:
         raise ValueError("pie_chart values must sum to a positive total")
+    weights = [value / peak for value in amounts]
+    total = math.fsum(weights)
+    shares = [weight / total for weight in weights]
+    theta, radial, children = _compass_axes(children, pie=True)
+    turn = 360.0 if theta.theta_unit == "degrees" else 2.0 * math.pi
     if not 0.0 <= float(hole) < 1.0:
         raise ValueError("pie_chart hole must be in [0, 1)")
     if colors is not None and len(colors) != len(names):
@@ -7408,13 +7468,15 @@ def pie_chart(
     # either consistent choice. Zero slices are excluded because they draw no
     # wedge and get no row.
     values_are_shares = show_percent and all(
-        f"{value:g}" == f"{value / total * 100:.0f}" for value in amounts if value > 0.0
+        f"{value:g}" == f"{share * 100:.0f}"
+        for value, share in zip(amounts, shares, strict=True)
+        if value > 0.0
     )
 
     slices: list[Component] = []
     cursor = 0.0
-    for index, (label, value) in enumerate(zip(names, amounts, strict=True)):
-        span = value / total * 360.0
+    for index, (label, value, share) in enumerate(zip(names, amounts, shares, strict=True)):
+        span = share * turn
         # A zero-valued category is ordinary in aggregated data and this factory
         # accepts it. A zero-width wedge is legal at the mark layer now (it draws
         # nothing, like `line_width=0`), so this skip is no longer about avoiding
@@ -7427,7 +7489,7 @@ def pie_chart(
         if show_values and not values_are_shares:
             display += f"  {value:g}"
         if show_percent:
-            display += f"  ({value / total * 100:.0f}%)"
+            display += f"  ({share * 100:.0f}%)"
         slices.append(
             bar(
                 [cursor + span / 2.0],
@@ -7452,8 +7514,8 @@ def pie_chart(
     defaults: tuple[Component, ...] = () if has_tooltip else (tooltip(title="{name}"),)
     children = (
         *slices,
-        theta_axis(unit="degrees", zero="N", direction="clockwise", show=False),
-        r_axis(domain=(0.0, 1.0), show=False),
+        theta,
+        radial,
         *defaults,
         *children,
     )
@@ -7546,9 +7608,13 @@ def wind_rose(
     # Bin centred on each sector: a bearing of 0 belongs to the sector centred
     # on north, not to the one starting there.
     index = np.floor(((bearings % 360.0) + width / 2.0) / width).astype(int) % sectors
+    theta, radial, children_in = _compass_axes(children_in, pie=False)
+    degrees = theta.theta_unit == "degrees"
+    if not degrees:
+        width = math.radians(width)
     centres = np.arange(sectors, dtype=float) * width
 
-    marks: list[Component] = []
+    marks: list[Mark] = []
     base = np.zeros(sectors, dtype=float)
     lower = -np.inf
     for upper in edges:
@@ -7569,6 +7635,7 @@ def wind_rose(
                 name=f"\u2264 {upper:g}",
             )
         )
+        marks[-1].props[_WIND_ROSE] = True
         base = base + counts
         lower = upper
 
@@ -7586,15 +7653,15 @@ def wind_rose(
             tooltip(
                 title="{name}",
                 fields=["x", "y"],
-                labels={"x": "direction (\u00b0)", "y": "count"},
-                format={"x": ".0f"},
+                labels={"x": "direction (\u00b0)" if degrees else "direction (rad)", "y": "count"},
+                format={"x": ".0f" if degrees else ".2f"},
             ),
         )
     )
     children = (
         *marks,
-        theta_axis(unit="degrees", zero="N", direction="clockwise"),
-        r_axis(label="count"),
+        theta,
+        radial,
         *defaults,
         *children_in,
     )

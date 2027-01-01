@@ -57,6 +57,15 @@ Object.assign(ChartView.prototype, {
     }
   },
 
+  // A wind rose reports each band's count, but its drawn radius includes
+  // all the bands below it. Other marks report the coordinate directly.
+  _windRoseBase(g, index) {
+    if (g.trace.style?.role !== "wind-rose") return 0;
+    return g._cpu.value0
+      ? this._decodeValue(g._cpu.value0, g.value0Meta, index)
+      : (g.value0Const ?? 0);
+  },
+
   _localRow(hit) {
     // Approximate readout from the resident f32 (used in standalone export and
     // as the instant value before the kernel's exact reply, §37). Only present
@@ -108,7 +117,7 @@ Object.assign(ChartView.prototype, {
       const xMeta = cpu.xMeta || g.xMeta;
       const yMeta = cpu.yMeta || g.yMeta;
       const rawX = this._decodeValue(cpu.x, xMeta, hit.index);
-      const rawY = this._decodeValue(cpu.y, yMeta, hit.index);
+      const rawY = this._decodeValue(cpu.y, yMeta, hit.index) - this._windRoseBase(g, hit.index);
       const [x, xKind] = this._sourceDisplayValue(g, "x", rawX, xMeta && xMeta.kind);
       const [y, yKind] = this._sourceDisplayValue(g, "y", rawY, yMeta && yMeta.kind);
       row.x = x;
@@ -805,8 +814,9 @@ Object.assign(ChartView.prototype, {
     if (!g) { this._tooltipAnchor = null; return; }
     const xAxis = g.xAxis || "x";
     const yAxis = g.yAxis || "y";
+    const yBase = this._windRoseBase(g, hit.index);
     let x = row.x;
-    let y = row.y;
+    let y = yBase ? row.y + yBase : row.y;
     if (g._cpuRibbon || g._cpuFunnel || !Number.isFinite(x) || !Number.isFinite(y)) {
       // Sankey rows describe a whole ribbon/node — and a funnel row a whole
       // stage segment — rather than a single data point, so their anchor
@@ -816,7 +826,7 @@ Object.assign(ChartView.prototype, {
       [x, y] = this._dataFromCanvas(clientX - rect.left, clientY - rect.top, xAxis, yAxis);
     }
     this._tooltipAnchor = Number.isFinite(x) && Number.isFinite(y)
-      ? { xAxis, yAxis, x, y }
+      ? { xAxis, yAxis, x, y, yBase }
       : null;
     // Keyboard traversal can reach an off-screen point; keep its clamped placement.
     if (this._tooltipAnchor && !this._tooltipAnchorPx()) this._tooltipAnchor = null;
