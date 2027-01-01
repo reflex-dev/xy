@@ -167,6 +167,20 @@ history works in notebooks, Reflex, and standalone HTML export identically.
 
 ### 5.1 Core figure API (kernel-connected: notebook widget, live Reflex)
 
+The Python view-state result is an independent snapshot, including polygons
+and range dictionaries. A callback can edit its arguments without changing
+the serialized selection response or the committed geometry. The brush
+callback still runs before the selection callback. Row selections accept
+integer trace IDs and their decimal JSON spelling. Boolean, fractional and
+duplicate normalized trace IDs are rejected before sending. The notebook
+widget records the opaque rows marker only after its send returns.
+
+A chart caches a notebook widget until that widget is closed. Reopening it
+creates a fresh communication channel using the current figure. Chart.append
+accepts the same optional style tails as FigureWidget.append, including
+stroke, opacity, alpha, stroke_width and symbol. It forwards only supplied
+channel tails so widgets supporting a subset can accept ordinary appends.
+
 ```python
 fig.set_view(ranges={"x": (0, 100)}, *, animate=True, history=True)
 fig.reset_view(axes=None)              # None = the configured reset_axes
@@ -182,8 +196,9 @@ fig.view_state()                       # -> last committed durable state
   into the existing binary selection-mask buffers. `range=`/`polygon=` ship
   the geometric forms and let the client resolve, exactly like a gesture.
   Indices are validated against the trace's canonical row count before the
-  uint32 wire encoding — negative, non-integral, or out-of-range input
-  raises; duplicates deduplicate, and `total` reports validated unique
+  uint32 wire encoding. Negative, non-integral, out-of-range, boolean
+  (including mixed lists), timedelta and masked indices raise. Duplicates
+  deduplicate, and `total` reports validated unique
   rows. A rows document *replaces* the whole selection: traces omitted
   from it are cleared, not left holding stale masks.
   Rows-selections are **non-durable and non-undoable**: `history=` is

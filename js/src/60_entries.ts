@@ -50,9 +50,14 @@ export function render({ model, el }) {
     const nextBuffers = model.get("buffers");
     if (tag.seq === applied.seq && nextBuffers === applied.buffers) return;
     if (!payloadCoherent(nextSpec, nextBuffers)) return; // torn: wait for the pair
+    // hold_sync can fold several appends into one payload. Its final
+    // affected list names only the last tick. Reconcile every trace on
+    // a gap (or a same-sequence repair of a torn pair).
+    const affected = tag.seq === (applied.seq ?? 0) + 1
+      ? tag.affected : nextSpec.traces.map(t => t.id);
     applied.seq = tag.seq;
     applied.buffers = nextBuffers;
-    view._applyAppend({ type: "append", affected: tag.affected, spec: nextSpec }, nextBuffers);
+    view._applyAppend({ type: "append", affected, spec: nextSpec }, nextBuffers);
   };
   model.on("change:spec", onAppendState);
   model.on("change:buffers", onAppendState);

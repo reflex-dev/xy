@@ -40,12 +40,12 @@ Every request is a dict with a `type`. Coordinate fields are JSON numbers in
 
 | `type` | Fields | Reply |
 | --- | --- | --- |
-| `view` | `x0`, `x1`, `px?`, `seq?` | `tier_update`, or nothing |
+| `view` | `x0`, `x1`, `ranges?`, `px?`, `seq?` | `tier_update`, or nothing |
 | `density_view` | `trace`, `x0`, `x1`, `y0`, `y1`, `w?`, `h?`, `seq?` | `density_update`, or nothing |
 | `pick` | `trace`, `index`, `drill_seq?`, `along?`, `value?`, `seq?`, `silent?` | `pick_result` |
 | `click` | `trace`, `index`, `drill_seq?` | none (`on_click`) |
 | `view_change` | `ranges`, `source?`, `axes?`, `phase?`, `interaction_id?` (legacy `x0`/`x1`/`y0`/`y1` accepted) | none (`on_view_change`) |
-| `select` | `x0`, `x1`, `y0`, `y1` | `selection` |
+| `select` | `x0`, `x1`, `y0`, `y1`, `mode?` | `selection` |
 | `select_polygon` | `points` | `selection` |
 | `select_clear` | — | `selection` (empty) |
 | `animation_start` | `phase` | none (`on_animation_start`) |
@@ -54,7 +54,11 @@ Every request is a dict with a `type`. Coordinate fields are JSON numbers in
 **`view`** — sent by `_scheduleViewRequest` when the chart holds any trace at
 `tier === "decimated"` and a pan/zoom crossed what the shipped decimation can
 serve. `x0`/`x1` are coerced with `float()` and must satisfy `x1 > x0`; `px`
-defaults to `2048` and the client passes the rounded plot width. Only `line`
+defaults to `2048` and the client passes the rounded plot width. The optional
+`ranges` map has the same finite, per-axis pairs as `view_change`. Each trace
+uses its bound x axis if present, falling back to `x0` and `x1`. The
+client swaps hover columns and decoding metadata with the rendered window
+and uses the same home representation for both while waiting for coverage. Only `line`
 and `area` traces above `DECIMATION_THRESHOLD` are re-decimated; if that
 produces no traces, there is no reply at all (silence, not an empty message).
 
@@ -123,9 +127,13 @@ registers no Python-side view callback.
 
 **`select`** — box select. Edges are ordered by `lod.normalize_window` with
 `require_area=False`, so a flipped or zero-area drag is still well-formed.
+Optional `mode` of `x` or `y` persists a band in the view-state cache.
+Callbacks receive the usual four numeric bounds.
 
 **`select_polygon`** — `points` is a sequence of at least two-element
-sequences; each is coerced to `[float, float]` for the `on_brush` payload.
+sequences. The 3–2,048 point limit applies before sending a programmatic
+selection and at kernel dispatch. Each point is coerced to `[float, float]`
+for the `on_brush` payload.
 
 **`select_clear`** — no fields. Fires `on_select` with an empty `Selection`
 and replies with the empty selection message.
@@ -257,8 +265,9 @@ hides the tooltip.
 entry is `{id, count, buf, drill_seq}`. Masks speak **shipped-vertex
 positions** (`fig.to_shipped_indices`), so `count` is the wire mask length,
 while `total` sums the canonical index counts; Python callbacks receive a
-`Selection` over canonical rows. `on_brush` fires before the masks are
-assembled and `on_select` after — that order is the invariant. An empty
+`Selection` over canonical rows. Assemble all wire projections before
+calling `on_brush` and then `on_select`, so edits in callbacks cannot
+change the mask, canonical row IDs or recorded geometry. An empty
 `traces` list means "clear", and carries no buffers.
 
 ## 4. Server push
@@ -317,6 +326,12 @@ non-atomically, the client listens to *both* change events, defers a torn
 pair — a column that no longer fits its buffer — without consuming the seq,
 and keys applied state on (seq, buffers identity), so the write that
 completes the pair re-fires the apply and repairs even a same-shape tear.
+A sequence gap (for example, several appends under one `hold_sync`) or
+same-sequence repair reconciles every trace from the complete payload.
+Each axis at home follows its new domain independently. A zoomed x axis
+pinned to the old right edge slides at fixed width. Other inspected ranges
+stay put. Animated appends use the same target and emit the committed
+`view_change` on settlement when a range changes.
 The `/_xy` namespace has no synced traits, so it wraps the
 same spec and buffers in a room-wide `msg` push. In both cases the client
 reads the buffer layout from `spec.buffer_layout`, never from the shape of

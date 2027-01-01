@@ -4443,12 +4443,12 @@ class Chart(Component):
         return self.chrome_components()
 
     def widget(self) -> Any:
-        """The live notebook widget for this chart (built once, cached).
+        """The live notebook widget for this chart (cached until closed).
 
         Requires the widget extras (anywidget); event callbacks passed to
         the chart are wired onto it.
         """
-        if self._widget is None:
+        if self._widget is None or getattr(self._widget, "comm", True) is None:
             from .widget import FigureWidget
 
             animations = [c for c in self.children if isinstance(c, Animation)]
@@ -4773,6 +4773,11 @@ class Chart(Component):
         *,
         color: Optional[ArrayLike] = None,
         size: Optional[ArrayLike] = None,
+        stroke: Optional[ArrayLike] = None,
+        opacity: Optional[ArrayLike] = None,
+        alpha: Optional[ArrayLike] = None,
+        stroke_width: Optional[ArrayLike] = None,
+        symbol: Optional[ArrayLike] = None,
     ) -> None:
         """Streaming append: extend a trace's data in place.
 
@@ -4784,10 +4789,19 @@ class Chart(Component):
         violations (wrong trace kind, unsorted line x, missing channel tail)
         raise exactly like `Figure.append`.
         """
-        if self._widget is not None:
-            self._widget.append(trace_id, x, y, color=color, size=size)
-        else:
-            self.figure().append(trace_id, x, y, color=color, size=size)
+        live = self._widget is not None and getattr(self._widget, "comm", True) is not None
+        target = self._widget if live else self.figure()
+        # Older widget adapters accept only a subset of the optional tails.
+        tails = dict(
+            color=color,
+            size=size,
+            stroke=stroke,
+            opacity=opacity,
+            alpha=alpha,
+            stroke_width=stroke_width,
+            symbol=symbol,
+        )
+        target.append(trace_id, x, y, **{k: v for k, v in tails.items() if v is not None})
 
     def pick(self, trace_id: int, index: int) -> Optional[dict[str, Any]]:
         """Exact source-row readout from the canonical f64 store.

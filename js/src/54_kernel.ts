@@ -94,7 +94,7 @@ Object.assign(ChartView.prototype, {
       if (seq !== this.seq) return;
       if (needsDecimated) {
         this.comm.send({
-          type: "view", seq,
+          type: "view", seq, ranges: view.ranges,
           x0: Math.min(view.x0, view.x1), x1: Math.max(view.x0, view.x1), px: plotW,
         });
       }
@@ -423,41 +423,41 @@ Object.assign(ChartView.prototype, {
     // pending until `_maybePositionBestLegends` sees its settled final frame.
     this._markBestLegendsDirty();
     const prevSpec = this.spec;
-    // Follow policy, decided against the OLD home view before it moves:
-    // - at home (never zoomed, or axes reset): the chart follows its data —
-    //   refit both axes to the new domain, the live-dashboard default.
-    // - zoomed with the right edge pinned to the old live edge: slide the
-    //   window forward at constant width (tail-follow).
-    // - zoomed anywhere else: the user is inspecting history; don't move them.
-    const spanEps = (lo, hi) => Math.max(Math.abs(hi - lo), 1e-300) * 1e-9;
-    const ex = spanEps(this.view0.x0, this.view0.x1);
-    const ey = spanEps(this.view0.y0, this.view0.y1);
-    const atHome =
-      Math.abs(this.view.x0 - this.view0.x0) <= ex && Math.abs(this.view.x1 - this.view0.x1) <= ex &&
-      Math.abs(this.view.y0 - this.view0.y0) <= ey && Math.abs(this.view.y1 - this.view0.y1) <= ey;
-    const pinnedRight = !atHome && Math.abs(this.view.x1 - this.view0.x1) <= ex;
-    const nextHome = {
-      x0: spec.x_axis.range[0], x1: spec.x_axis.range[1],
-      y0: spec.y_axis.range[0], y1: spec.y_axis.range[1],
-    };
-    let nextView = { ...this.view };
-    if (atHome) {
-      nextView = { ...nextHome };
-    } else if (pinnedRight) {
-      const w = this.view.x1 - this.view.x0;
-      nextView = { ...this.view, x1: nextHome.x1, x0: nextHome.x1 - w };
+    // Track each axis independently. An inspection on y2 survives a
+    // primary append, and a pinned x axis follows the tail even during
+    // domain interpolation. Use the destination of a prior append if the
+    // next sample arrives before it settles.
+    const current = this._viewAnim?.target || this._transitionView?.to || this.view;
+    // Installing the destination cancels its completion callback. Carry
+    // its event through any subsequent append until the domain settles.
+    const pending = this._transitionView?.append;
+    const navigation = this._viewAnim || pending?.navigation;
+    const axes = this._normalizeAxes(spec);
+    const ranges = {};
+    const moved = new Set(pending?.moved);
+    let atHome = true;
+    for (const id of Object.keys(axes)) {
+      const [lo, hi] = this._axisRange(id, current);
+      const [homeLo, homeHi] = this._axisRange(id, this.view0);
+      const eps = Math.max(Math.abs(homeHi - homeLo), 1e-300) * 1e-9;
+      const pinned = Math.abs(hi - homeHi) <= eps;
+      const follows = pinned && Math.abs(lo - homeLo) <= eps;
+      const home = axes[id].range;
+      atHome = atHome && follows;
+      const next = follows ? home
+        : (this._axisDim(id) === "x" && pinned ? [home[1] - (hi - lo), home[1]] : [lo, hi]);
+      if (lo !== next[0] || hi !== next[1]) moved.add(id);
+      ranges[id] = next;
     }
+    const nextView = this._copyView({ ranges });
+    const append = { nextView, navigation, moved: [...moved] };
     const animated = !!spec.animation || spec.traces.some((trace) => !!trace.animation);
-    if (animated && !this._glLost && this.gl && this.updatePayload(spec, payload)) {
-      // updatePayload owns previous/next GPU lifetime and matching. Preserve
-      // append's follow policy instead of always animating to the new home
-      // domain (history inspection must remain stationary).
-      if (this._transitionView) this._transitionView.to = { ...nextView };
-      else this.view = { ...nextView };
+    if (animated && !this._glLost && this.gl && this.updatePayload(spec, payload, append)) {
       this._syncOutsideLegendPlacement(prevSpec);
       this._scheduleAppendRefine(nextView, atHome);
       return;
     }
+    this._cancelViewAnimation();
     // Swap spec + retained payload together so GL context restore (§27)
     // rebuilds the streamed state, not the initial one.
     this.spec = spec;
@@ -466,12 +466,8 @@ Object.assign(ChartView.prototype, {
     this.view0 = this._copyView({
       ranges: Object.fromEntries(Object.entries(this.axes).map(([id, axis]: any) => [id, [...axis.range]])),
     });
-    if (atHome) {
-      this.view = this._copyView(this.view0);
-    } else if (pinnedRight) {
-      const w = this.view.x1 - this.view.x0;
-      this.view = this._viewFrom({ x1: this.view0.x1, x0: this.view0.x1 - w });
-    }
+    this.view = nextView;
+    this._emitSettledView(navigation, append.moved);
     // The append may move the legend into or out of the outside-top band.
     // Re-laying out resizes (and so clears) the canvases, so while the
     // context is lost the last frame stays and the move waits for the next
@@ -488,7 +484,7 @@ Object.assign(ChartView.prototype, {
     if (this._glLost || !this.gl) {
       // As in `updatePayload`: the payload is retained, the restore path
       // rebuilds the GPU traces from it, and nothing else drops the band.
-      this._clearBandHover?.();
+      this._retireHover();
       return;
     }
     const texSeen = new Set();
@@ -503,13 +499,15 @@ Object.assign(ChartView.prototype, {
       // Not an in-place append: this trace object is replaced, and the band may
       // be holding it (and rows resolved from it). An in-place append keeps the
       // object and only grows its columns, so it needs no reset.
-      this._clearBandHover?.();
+      this._retireHover();
+      this._rebinInit?.delete(id);
       this._destroyTraceResources(this.gpuTraces[i], texSeen);
       this.gpuTraces[i] = this._buildTrace(payload, ts);
     }
     // Rebuilt entries lost their transient legend-toggle fields; re-apply
     // from the view-held state (interaction spec §10).
     this._reapplyLegendVisibility();
+    this._restoreSelectionLocalMask(this._stateSelection, { localMask: true });
     this._updatePickable();
     this._scheduleAppendRefine(this.view, atHome);
     this.draw();
@@ -803,12 +801,17 @@ Object.assign(ChartView.prototype, {
           g.baseBuf._fcCapBytes = 0;
           g.baseMeta = { ...g.baseMeta, offset: upd.base.offset, scale: upd.base.scale };
         }
+        // Hover uses the sampled vertices (before smoothing/steps), with
+        // the exact same origin and scale as the incoming window.
+        g._cpu = { x: xArr, y: yArr, base: bArr, xMeta: g.xMeta, yMeta: g.yMeta };
         g.n = st ? st.n : src.n;
         if (Array.isArray(upd.x_range) && upd.x_range.length === 2) {
           g._decimatedWindow = [Number(upd.x_range[0]), Number(upd.x_range[1])];
         }
         legendGeometryChanged = true;
       }
+      if (legendGeometryChanged && (this._hoverTarget?.g?.tier === "decimated" ||
+          this._hoverTargets?.some(hit => hit.g?.tier === "decimated"))) this._retireHover();
       if (legendGeometryChanged) this._markBestLegendsDirty();
       this.draw();
     } else if (msg.type === "density_update") {

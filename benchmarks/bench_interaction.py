@@ -488,15 +488,10 @@ def _probe_js(reps: int) -> str:
     }}
     function brushSelectionInvariantProbe() {{
       view._setView(before, {{animate: false, request: false}});
-      const eligible = view.gpuTraces.some((g) => g._cpu && g.tier !== "density" && g.n > 0);
-      if (!eligible) {{
-        view._clearSelection();
-        return {{
-          brush_select_eligible: false,
-          brush_select_count: 0,
-          brush_select_cleared: Number(view._selectionCount || 0) === 0,
-        }};
-      }}
+      // Exercise unsupported marks too. They must leave the selection empty.
+      const eligible = view.gpuTraces.some((g) =>
+        g.trace.kind === "scatter" && !g._legendHidden && g._cpu &&
+        g.tier !== "density" && g.n > 0);
       const x0 = before.x0 + (before.x1 - before.x0) * 0.12;
       const x1 = before.x0 + (before.x1 - before.x0) * 0.88;
       const y0 = before.y0 + (before.y1 - before.y0) * 0.12;
@@ -507,7 +502,7 @@ def _probe_js(reps: int) -> str:
       const cleared = Number(view._selectionCount || 0) === 0 &&
         view.gpuTraces.every((g) => !g.selActive && !(g.drill && g.drill.selActive));
       return {{
-        brush_select_eligible: true,
+        brush_select_eligible: eligible,
         brush_select_count: count,
         brush_select_cleared: cleared,
       }};

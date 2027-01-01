@@ -97,7 +97,7 @@ Object.assign(ChartView.prototype, {
         }
       } else if (keys[0] === "polygon") {
         const p = sel.polygon;
-        if (!Array.isArray(p) || p.length < 3
+        if (!Array.isArray(p) || p.length < 3 || p.length > 2048
             || !p.every((pt) => Array.isArray(pt) && pt.length === 2
               && pt.every(Number.isFinite))) {
           return "invalid selection polygon";
@@ -146,6 +146,15 @@ Object.assign(ChartView.prototype, {
     }
     if (patch.selection !== undefined) {
       const sel = patch.selection;
+      // Round-tripping durable state must not replay callbacks or create
+      // another history entry. Compare geometry independent of key order.
+      const current = this._stateSelection;
+      if (sel === null && current === null) return true;
+      if (sel?.range && current?.range &&
+          ["x0", "x1", "y0", "y1", "mode"].every(k => sel.range[k] === current.range[k])) return true;
+      if (sel?.polygon && current?.polygon && sel.polygon.length === current.polygon.length &&
+          sel.polygon.every(([x, y], i) =>
+            x === current.polygon[i][0] && y === current.polygon[i][1])) return true;
       const selOpts = {
         history: opts.history,
         interactionId,
@@ -178,7 +187,7 @@ Object.assign(ChartView.prototype, {
   // gesture (same interaction id) coalesce into one entry.
   _historyRecord(opts: any = {}) {
     if (!this._historyPast || !this._historyEnabled() || this._destroyed) return;
-    if (opts.history === false) return;
+    if (opts.history === false || this._viewAnim) return;
     if (opts.source === "linked" || opts.source === "history") return;
     const id = opts.interactionId;
     if (id !== undefined && id !== null && id === this._historyLastInteractionId) return;
@@ -189,10 +198,18 @@ Object.assign(ChartView.prototype, {
     this._updateHistoryButtons();
   },
 
+  _historyDestination() {
+    const snapshot = this._durableState();
+    // Rapid history moves should visit settled destinations in both
+    // directions, never the transient interpolated pixels.
+    if (this._viewAnim) snapshot.ranges = this._copyView(this._viewAnim.target).ranges;
+    return snapshot;
+  },
+
   _historyBack() {
     if (!this._historyEnabled() || !this._historyPast.length) return false;
     const snapshot = this._historyPast.pop();
-    this._historyFuture.push(this._durableState());
+    this._historyFuture.push(this._historyDestination());
     this._historyApply(snapshot);
     return true;
   },
@@ -200,7 +217,7 @@ Object.assign(ChartView.prototype, {
   _historyForward() {
     if (!this._historyEnabled() || !this._historyFuture.length) return false;
     const snapshot = this._historyFuture.pop();
-    this._historyPast.push(this._durableState());
+    this._historyPast.push(this._historyDestination());
     this._historyApply(snapshot);
     return true;
   },

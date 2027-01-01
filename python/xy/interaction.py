@@ -208,7 +208,16 @@ def pick(
         if idx < 0 or idx >= len(shipped_sel):
             return None
         idx = int(shipped_sel[idx])
-    if idx < 0 or idx >= t.n_points:
+    if idx < 0 or idx >= t.n_points or t.hidden:
+        return None
+    # Test visibility in canonical space, after undoing drill/NaN remaps.
+    # A queued browser event can arrive after the legend changed.
+    if (
+        t.hidden_categories
+        and t.color_ch is not None
+        and t.color_ch.codes is not None
+        and int(t.color_ch.codes[idx]) in t.hidden_categories
+    ):
         return None
     return row_dict(fig, t, idx)
 
@@ -461,6 +470,9 @@ def select_range(
     return out
 
 
+MAX_LASSO_POINTS = 2048
+
+
 def select_polygon(
     fig: "Figure", points: Any, trace_id: Optional[int] = None
 ) -> dict[int, np.ndarray]:
@@ -478,7 +490,7 @@ def select_polygon(
     rows.
     """
     polygon = np.asarray(points, dtype=np.float64)
-    if polygon.ndim != 2 or polygon.shape[1:] != (2,) or not 3 <= len(polygon) <= 2048:
+    if polygon.ndim != 2 or polygon.shape[1:] != (2,) or not 3 <= len(polygon) <= MAX_LASSO_POINTS:
         raise ValueError("selection polygon must contain 3 to 2048 x/y points")
     if not np.isfinite(polygon).all():
         raise ValueError("selection polygon must be finite")
@@ -490,15 +502,34 @@ def select_polygon(
         float(polygon[:, 1].max()),
         trace_id,
     )
+    # The lasso is drawn with straight edges on the primary axes. The raw
+    # bounding box still prunes candidates because the scales are monotone.
+    nonlinear = fig._axis_scale("x") != "linear" or fig._axis_scale("y") != "linear"
     poly_x = np.ascontiguousarray(polygon[:, 0])
     poly_y = np.ascontiguousarray(polygon[:, 1])
+    if nonlinear:
+        poly_x = fig._axis_coord("x", poly_x)
+        poly_y = fig._axis_coord("y", poly_y)
+        if not np.isfinite(poly_x).all() or not np.isfinite(poly_y).all():
+            raise ValueError("selection polygon must be finite in axis coordinates")
     out: dict[int, np.ndarray] = {}
     for tid, rows in candidates.items():
         if len(rows) == 0:
             out[tid] = rows
             continue
         trace = fig.traces[tid]
-        out[tid] = kernels.polygon_select(trace.x.values, trace.y.values, rows, poly_x, poly_y)
+        if not nonlinear:
+            out[tid] = kernels.polygon_select(trace.x.values, trace.y.values, rows, poly_x, poly_y)
+            continue
+        # Bound the transformed scratch arrays even for a full-domain lasso.
+        selected = []
+        for start in range(0, len(rows), columns.ZONE_CHUNK):
+            chunk = rows[start : start + columns.ZONE_CHUNK]
+            x = fig._axis_coord("x", trace.x.values[chunk])
+            y = fig._axis_coord("y", trace.y.values[chunk])
+            local = np.arange(len(chunk), dtype=np.uint32)
+            selected.append(chunk[kernels.polygon_select(x, y, local, poly_x, poly_y)])
+        out[tid] = np.concatenate(selected)
     return out
 
 
@@ -578,14 +609,19 @@ def _point_shipped_sel(fig: "Figure", t: Any) -> Optional[np.ndarray]:
 
 
 def decimate_view(
-    fig: "Figure", x0: float, x1: float, px_width: int
+    fig: "Figure",
+    x0: float,
+    x1: float,
+    px_width: int,
+    *,
+    ranges: Optional[dict[str, list[float]]] = None,
 ) -> tuple[dict[str, Any], list[bytes]]:
     """Re-decimate visible windows for a zoomed view (recompute for the
     visible x-range only; design dossier §28). The offset re-centers on the
     window midpoint — the §16 deep-zoom rule — so f32 precision follows the
     viewport instead of the whole series.
     """
-    lo_x, hi_x, _lo_y, _hi_y = lod.normalize_window(x0, x1, 0.0, 1.0)
+    default_window = lod.normalize_window(x0, x1, 0.0, 1.0)[:2]
     px_width, _ = _screen_shape(px_width, 16)
     updates: list[dict[str, Any]] = []
     writer = lod.BufferWriter()
@@ -600,6 +636,11 @@ def decimate_view(
             continue
         x_scale = fig._axis_scale(t.x_axis)
         y_scale = fig._axis_scale(t.y_axis)
+        # Clients predating multi-axis requests send only the primary window.
+        lo_x, hi_x = default_window
+        if ranges and t.x_axis in ranges:
+            left, right = ranges[t.x_axis]
+            lo_x, hi_x = lod.normalize_window(left, right, 0.0, 1.0)[:2]
         # Bucket in scale coordinates so every bucket covers one screen strip.
         mx, (m_lo, m_hi) = fig._binning_coords(t.x_axis, t.x.values, (lo_x, hi_x))
         idx = kernels.m4_indices(mx, t.y.values, m_lo, m_hi, max(16, px_width))

@@ -245,8 +245,8 @@ bar, and heatmap rows. It fails on blank interaction frames, tick-label
 overlaps, tooltip flicker, eligible tooltips that do not stay visible for every
 repeated hover sample, missing crosshair chrome, missing view changes, box zoom
 that does not narrow/restore the viewport, brush selection that does not
-select/clear eligible marks, undersized lit-pixel readbacks, and oversized frame
-color jumps.
+select and clear visible direct scatter points, nonzero brush counts for
+unsupported marks, undersized lit-pixel readbacks, and oversized frame color jumps.
 
 On macOS, pass the executable inside the app bundle, for example
 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, not the

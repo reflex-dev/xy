@@ -1952,7 +1952,9 @@ export class ChartView {
   _dispatchChartEvent(name, detail) {
     if (!this.root || typeof CustomEvent !== "function") return;
     this.root.dispatchEvent(new CustomEvent(`xy:${name}`, {
-      detail,
+      // View observers receive a snapshot independent of the kernel
+      // message and linked navigation sent later in the same frame.
+      detail: name === "view_change" ? structuredClone(detail) : detail,
       bubbles: true,
       composed: true,
     }));
@@ -1968,17 +1970,27 @@ export class ChartView {
     // and programmatic writes all pass through here).
     this._legendBestInteractionActive = phase === "update";
     if (phase === "end" && this._markBestLegendsDirty()) this.draw();
+    // A frame can contain independent writes to several axes, including
+    // linked writes which must never echo back to their origin.
+    const previous = this._pendingViewEvent;
+    const axes = Array.isArray(opts.axes) ? opts.axes : [];
+    const broadcastAxes = new Set(previous?.broadcastAxes);
+    for (const axis of axes) {
+      if (broadcast) broadcastAxes.add(axis);
+      else broadcastAxes.delete(axis);
+    }
     this._pendingViewEvent = {
       source,
-      broadcast,
-      axes: Array.isArray(opts.axes) ? [...opts.axes] : [],
+      broadcastAxes,
+      axes: [...new Set([...(previous?.axes || []), ...axes])],
       phase,
       interaction_id: opts.interactionId ?? ++this._interactionSeq,
     };
     if (this._viewEventRaf) return;
     this._viewEventRaf = requestAnimationFrame(() => {
       this._viewEventRaf = null;
-      const pending = this._pendingViewEvent || { source, broadcast };
+      const pending = this._pendingViewEvent;
+      if (!pending || this._destroyed) return;
       this._pendingViewEvent = null;
       const detail = {
         ...this._eventView(pending.source),
@@ -1994,7 +2006,9 @@ export class ChartView {
           || !this.comm.wantsViewChange || this.comm.wantsViewChange())) {
         this.comm.send({ type: "view_change", ...detail });
       }
-      if (pending.broadcast) this._broadcastLinkedView(detail);
+      if (pending.broadcastAxes.size) {
+        this._broadcastLinkedView({ ...detail, axes: [...pending.broadcastAxes] });
+      }
     });
   }
 
@@ -2042,8 +2056,11 @@ export class ChartView {
         this._axisIds().map((axisId) => [axisId, [...this._axisRange(axisId)]])
       );
       for (const axisId of this._linkAxes) {
-        const range = incoming[axisId]
-          || (axisId === "x" ? [msg.view.x0, msg.view.x1] : null)
+        if (msg.partitions?.[axisId] !== this.interaction.link_partitions?.[axisId]) continue;
+        // The ranges map is a partial patch. Legacy bounds are a fallback
+        // only for legacy packets, never for axes omitted by the sender.
+        const range = msg.view.ranges ? incoming[axisId]
+          : (axisId === "x" ? [msg.view.x0, msg.view.x1] : null)
           || (axisId === "y" ? [msg.view.y0, msg.view.y1] : null);
         if (Array.isArray(range) && range.length === 2 && range.every(Number.isFinite)) {
           ranges[axisId] = [Number(range[0]), Number(range[1])];
@@ -2066,6 +2083,7 @@ export class ChartView {
     this._linkChannel.postMessage({
       source: this._linkedSource,
       view: { ...detail, axes, ranges },
+      partitions: this.interaction.link_partitions,
     });
   }
 
@@ -3958,7 +3976,7 @@ export class ChartView {
     it.off = off;
     this._clearLegendHover();
     this._syncLegendRow(row, it);
-    this._hideTooltip?.();
+    this._retireHover();
     if (it.cat != null) {
       const ti = it.traces[0];
       let set = this._legendOffCats.get(ti);
@@ -3985,6 +4003,7 @@ export class ChartView {
     }
     this._pickDirty = true;
     this._updatePickable();
+    this._restoreSelectionLocalMask(this._stateSelection, { localMask: true });
     this._dispatchChartEvent("legendtoggle", {
       name: it.name,
       hidden: off,
@@ -5128,6 +5147,7 @@ export class ChartView {
       throw error;
     }
     this._reapplyLegendVisibility();
+    this._restoreSelectionLocalMask(this._stateSelection, { localMask: true });
     this._updatePickable();
   }
 
@@ -7148,6 +7168,18 @@ export class ChartView {
   }
 
 
+  // A previously refined window may no longer cover the viewport. Use
+  // the same retained overview for both drawing and tooltip lookup until
+  // the current refinement arrives. Axis direction may be reversed.
+  _coveringTrace(g) {
+    if (!g._decimatedRefined || !g._homeDecimated) return g;
+    const r = g._decimatedWindow;
+    const [left, right] = this._axisRange(g.xAxis);
+    const eps = r ? Math.abs(r[1] - r[0]) * 1e-9 + 1e-300 : 0;
+    return r && Math.min(left, right) >= r[0] - eps && Math.max(left, right) <= r[1] + eps
+      ? g : g._homeDecimated;
+  }
+
   _renderGlFrame() {
     // `_drawPoints` records authored-marker draws here so the Canvas overlay
     // paints the exact direct/sample/drill entries and LOD alpha chosen by
@@ -7174,24 +7206,7 @@ export class ChartView {
         lodDrawDensityTier(this, g, gx0, gx1, gy0, gy1);
         return;
       }
-      if (g.tier === "decimated" && g._decimatedRefined && g._homeDecimated) {
-        const r = g._decimatedWindow;
-        // _axisRange preserves axis direction (a reversed axis yields
-        // hi-before-lo) while the served window arrives normalized, so the
-        // coverage compare runs on normalized bounds.
-        const [vx0, vx1] = this._axisRange(g.xAxis);
-        const viewLo = Math.min(vx0, vx1);
-        const viewHi = Math.max(vx0, vx1);
-        const eps = r ? Math.abs(r[1] - r[0]) * 1e-9 + 1e-300 : 0;
-        // A prior refined window is not a truthful covering representation
-        // after a pan/zoom leaves it.  Draw the retained overview until the
-        // pending reply installs a buffer covering this view (T1/T8).
-        if (!r || viewLo < r[0] - eps || viewHi > r[1] + eps) {
-          markOf(g.trace.kind).draw(this, g._homeDecimated, x0, x1, y0, y1);
-          return;
-        }
-      }
-      markOf(g.trace.kind).draw(this, g, x0, x1, y0, y1);
+      markOf(g.trace.kind).draw(this, this._coveringTrace(g), x0, x1, y0, y1);
     };
     for (const g of this._transitionOldTraces || []) drawTrace(g);
     for (const g of this.gpuTraces) {
@@ -9966,7 +9981,7 @@ export class ChartView {
       if (!g._cpu || !g._cpu.x || !g._cpu.y) continue;
       const target = this._bandTarget(g, dim, cssX, cssY);
       if (!Number.isFinite(target)) continue;
-      const c = this._bandCandidate(g, dim, target);
+      const c = this._bandCandidate(this._coveringTrace(g), dim, target);
       if (c) candidates.push(c);
     }
     if (!candidates.length) return null;
@@ -10194,7 +10209,9 @@ export class ChartView {
     const maxPx = 12;
     let best = null;
     const polarGeom = this._polarGeometry();
-    for (const g of this.gpuTraces) {
+    for (const record of this.gpuTraces) {
+      if (record._legendHidden) continue;
+      const g = this._coveringTrace(record);
       if (ownGeometryOnly && !this._ownHoverTrace(g)) continue;
       if (g.tier === "density") continue;
       // A legend-hidden series draws nothing, so it must not answer hover

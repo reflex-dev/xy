@@ -1895,3 +1895,25 @@ def test_custom_tooltip_mount_owns_content_and_placement(tmp_path: Path) -> None
         label="custom tooltip mount probe",
     )
     assert result == {key: True for key in result}
+
+
+def test_log_lasso_selects_point_inside_rendered_outline(tmp_path: Path) -> None:
+    html = xy.chart(
+        xy.scatter([10], [30]),
+        xy.x_axis(domain=(1, 100), type_="log"),
+        xy.y_axis(domain=(0, 100)),
+    ).to_html()
+    script = """
+    const v = xy.renderStandalone(document.getElementById("chart"), spec, buf);
+    v._drawNow();
+    v._sendSelectPolygon([[1,0],[100,0],[100,100]], {history:false});
+    v._drawNow();
+    const p = v.plot;
+    const point = new DOMPoint(p.x + .5 * p.w, p.y + .7 * p.h);
+    document.body.setAttribute("data-lasso-log", JSON.stringify({
+        inside: v.selLassoPath.isPointInFill(point),
+        count: v._selectionCount
+    }));
+    """
+    result = _run(tmp_path, html.replace(_RENDER_CALL, script), "data-lasso-log", "log lasso")
+    assert result == {"inside": True, "count": 1}

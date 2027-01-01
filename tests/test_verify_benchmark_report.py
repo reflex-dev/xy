@@ -1586,6 +1586,20 @@ def test_verify_benchmark_report_rejects_interaction_box_zoom_regression(
     assert any("box_zoom_restored must be true" in error for error in errors)
 
 
+def test_interaction_brush_cannot_select_unsupported_marks(tmp_path: Path) -> None:
+    payload = _interaction_browser_report()
+    row = payload["rows"][0]
+    row["brush_select_eligible"] = False
+    path = _write_report(tmp_path, payload)
+
+    errors = verify_benchmark_report.validate_report(path, kind="interaction-browser")
+
+    assert any("brush_select_count must be 0" in error for error in errors)
+    row["brush_select_count"] = 0
+    path = _write_report(tmp_path, payload)
+    assert not verify_benchmark_report.validate_report(path, kind="interaction-browser")
+
+
 def test_verify_benchmark_report_rejects_interaction_brush_selection_regression(
     tmp_path: Path,
 ) -> None:
