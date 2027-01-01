@@ -830,10 +830,9 @@ runners:
   tier decision are pure functions of N and the grid, byte-identical on every
   machine. These gate **hard**: a regression (the screen-bounded-payload
   invariant breaking, or a tier flipping) **fails CI**.
-- **Timing** — kernel throughput / elapsed ms vary with the runner, so they're
-  **advisory**: surfaced as a `::warning::` and only flagged past a 2× band, so
-  a real algorithmic regression (e.g. losing the parallel path) is loud while
-  noise never breaks the build.
+- **Timing** — kernel throughput and elapsed time, scatter preparation and
+  native PNG rendering each warn beyond a 2× slowdown and fail beyond 8×.
+  Preparation and rendering have separate thresholds at each size.
 
 The current metric table is regenerated (never hand-typed) into
 [`spec/benchmarks/metrics.md`](metrics.md). CI uploads that table plus

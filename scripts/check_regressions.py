@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,20 @@ def flatten(
     out: dict[str, object] = {}
     for r in _report_rows(scatter):
         n = r["n"]
+        # The render-only interval excludes payload preparation. Never
+        # substitute their sum, which can hide a slowdown in either phase.
+        for metric in ("data_prep_ms", "native_png_ms", "render_ms"):
+            value = r.get(metric)
+            if value is None:
+                continue
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"invalid scatter {metric} for {n} points")
+            out[f"scatter.{metric}.{n}"] = value
         out[f"scatter.tier.{n}"] = r["tier"]
         out[f"scatter.wire_bytes.{n}"] = r["wire_bytes"]
         out[f"scatter.wire_bytes_per_point.{n}"] = round(r["wire_bytes_per_point"], 4)

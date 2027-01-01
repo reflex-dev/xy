@@ -1,0 +1,191 @@
+{
+  "generated_at_utc": "2026-12-18T20:40:19.361982Z",
+  "contract": "correct(sentinels+domain) then pixel-stable; fixed-cadence inputs",
+  "screencast": "off",
+  "sizes": [
+    10000,
+    300000
+  ],
+  "arms": [
+    "xy",
+    "xy-exact"
+  ],
+  "environment": {
+    "generated_at_utc": "2026-12-18T20:40:19.362161Z",
+    "python": {
+      "version": "3.13.13",
+      "implementation": "CPython",
+      "compiler": "Clang 22.1.3 "
+    },
+    "platform": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "version": "Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050",
+      "machine": "arm64",
+      "processor": "arm"
+    },
+    "cpu_count": 18,
+    "package_versions": {
+      "xy": "0.0.12.dev4+c0146f9",
+      "numpy": "2.5.1",
+      "plotly": null,
+      "matplotlib": "3.11.1",
+      "seaborn": null,
+      "bokeh": null,
+      "altair": null,
+      "datashader": null,
+      "holoviews": null,
+      "hvplot": null,
+      "pandas": "3.1.1",
+      "psutil": "7.2.2",
+      "kaleido": null
+    },
+    "executables": {
+      "node": "v26.0.0",
+      "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26) (Homebrew)",
+      "cargo": "cargo 1.96.1 (356927216 2026-06-26) (Homebrew)",
+      "chromium": "Google Chrome for Testing 149.0.7827.55"
+    },
+    "xy_backend": "native",
+    "browser_renderer": "software-gl",
+    "git": {
+      "commit": "c0146f98e19c60e0b941e3682548ca52ed447600",
+      "branch": "codex/xy-tooling",
+      "dirty": true
+    }
+  },
+  "results": [
+    {
+      "first_frame_ms": 876,
+      "visible_complete_ms": 876,
+      "render_stable": true,
+      "gesture_wall_ms": 1354.0999999940395,
+      "gesture_frames": 81,
+      "gesture_frame_p50_ms": 16.700000002980232,
+      "gesture_frame_p95_ms": 16.799999997019768,
+      "gesture_frame_max_ms": 17.100000008940697,
+      "gesture_achieved_fps": 59.8,
+      "gesture_dropped_pct": 0,
+      "settle_ms": 22.30000001192093,
+      "zoom_to_final_ms": 1376.4000000059605,
+      "final_span_fraction": 0.0005,
+      "final_domain": {
+        "x0": 4.595626335033791,
+        "x1": 4.6003242556524855,
+        "y0": 2.196948460940199,
+        "y1": 2.2004700713102388
+      },
+      "final_visible": 1,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1333035008,
+      "mode": "direct",
+      "python_build_ms": 4.551874997559935,
+      "figure_ms": 4.400125006213784,
+      "payload_ms": 0.15174999134615064,
+      "python_peak_rss_bytes": 54001664,
+      "oracle_count": 1,
+      "count_status": "pass",
+      "arm": "xy",
+      "n": 10000
+    },
+    {
+      "first_frame_ms": 933.2000000029802,
+      "visible_complete_ms": 933.2000000029802,
+      "render_stable": true,
+      "gesture_wall_ms": 1353.2000000029802,
+      "gesture_frames": 81,
+      "gesture_frame_p50_ms": 16.700000002980232,
+      "gesture_frame_p95_ms": 16.799999997019768,
+      "gesture_frame_max_ms": 16.80000001192093,
+      "gesture_achieved_fps": 59.9,
+      "gesture_dropped_pct": 0,
+      "settle_ms": 24.700000002980232,
+      "zoom_to_final_ms": 1377.9000000059605,
+      "final_span_fraction": 0.0005,
+      "final_domain": {
+        "x0": 4.595626335033791,
+        "x1": 4.6003242556524855,
+        "y0": 2.196948460940199,
+        "y1": 2.2004700713102388
+      },
+      "final_visible": 1,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1334984704,
+      "mode": "direct",
+      "python_build_ms": 5.01991699275095,
+      "figure_ms": 4.886999988229945,
+      "payload_ms": 0.13291700452100486,
+      "python_peak_rss_bytes": 53870592,
+      "oracle_count": 1,
+      "count_status": "pass",
+      "arm": "xy-exact",
+      "n": 10000
+    },
+    {
+      "first_frame_ms": 440.1000000089407,
+      "visible_complete_ms": 440.1000000089407,
+      "render_stable": true,
+      "gesture_wall_ms": 1353.4000000059605,
+      "gesture_frames": 81,
+      "gesture_frame_p50_ms": 16.700000002980232,
+      "gesture_frame_p95_ms": 16.799999997019768,
+      "gesture_frame_max_ms": 22.200000002980232,
+      "gesture_achieved_fps": 59.8,
+      "gesture_dropped_pct": 0,
+      "settle_ms": 565.5,
+      "zoom_to_final_ms": 1918.9000000059605,
+      "final_span_fraction": 0.0005,
+      "final_domain": {
+        "x0": 4.594771060037022,
+        "x1": 4.600347841985809,
+        "y0": 2.1969037064661414,
+        "y1": 2.2009167334759856
+      },
+      "final_visible": 1,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1314127872,
+      "mode": "density",
+      "python_build_ms": 6.463790996349417,
+      "figure_ms": 5.152583005838096,
+      "payload_ms": 1.3112079905113205,
+      "python_peak_rss_bytes": 63815680,
+      "oracle_count": 1,
+      "count_status": "pass",
+      "arm": "xy",
+      "n": 300000
+    },
+    {
+      "first_frame_ms": 960.0999999940395,
+      "visible_complete_ms": 960.0999999940395,
+      "render_stable": true,
+      "gesture_wall_ms": 1354.5999999940395,
+      "gesture_frames": 77,
+      "gesture_frame_p50_ms": 16.69999998807907,
+      "gesture_frame_p95_ms": 27.600000008940697,
+      "gesture_frame_max_ms": 36.5,
+      "gesture_achieved_fps": 56.8,
+      "gesture_dropped_pct": 92.2,
+      "settle_ms": 62.29999999701977,
+      "zoom_to_final_ms": 1416.8999999910593,
+      "final_span_fraction": 0.0005,
+      "final_domain": {
+        "x0": 4.594771060037022,
+        "x1": 4.600347841985809,
+        "y0": 2.1969037064661414,
+        "y1": 2.2009167334759856
+      },
+      "final_visible": 1,
+      "status": "ok",
+      "browser_peak_rss_bytes": 1352728576,
+      "mode": "direct",
+      "python_build_ms": 5.734999998821877,
+      "figure_ms": 5.397750006522983,
+      "payload_ms": 0.33724999229889363,
+      "python_peak_rss_bytes": 71303168,
+      "oracle_count": 1,
+      "count_status": "pass",
+      "arm": "xy-exact",
+      "n": 300000
+    }
+  ]
+}

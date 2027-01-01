@@ -673,7 +673,11 @@ def run_xy_arm(
             record_dir=record_dir,
         )
         row["mode"] = meta["mode"]
+        row["python_build_ms"] = meta["build_ms"]
+        row["figure_ms"] = meta["figure_ms"]
+        row["payload_ms"] = meta["payload_ms"]
         row["python_peak_rss_bytes"] = poller.stop()
+        _ux_probe.check_xy_count(row, meta["port"])
         return row
     finally:
         poller.stop()
@@ -944,6 +948,8 @@ def main() -> None:
                         "n": n,
                         "status": row.get("status"),
                         "mode": row.get("mode"),
+                        "python_build_ms": row.get("python_build_ms"),
+                        "count_status": row.get("count_status"),
                         "visible_complete_ms": row.get("visible_complete_ms"),
                         "gesture_frame_p95_ms": row.get("gesture_frame_p95_ms"),
                         "settle_ms": row.get("settle_ms"),

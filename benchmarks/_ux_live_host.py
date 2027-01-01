@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import json
 import struct
+import time
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,22 @@ window.__arm = {
     const v = window.__view && window.__view.view;
     return v ? { x0: v.x0, x1: v.x1, y0: v.y0, y1: v.y1 } : null;
   },
+  visibleCount: (domain) => {
+    const view = window.__view;
+    const g = view.gpuTraces[0];
+    const points = g.tier === "density" ? g.drill : g;
+    // A density texture or sampled overlay cannot prove an exact count.
+    // A drill may cover a padded window, so count only the visible subset.
+    if (g.tier === "density" && (g._drillDying || !points?.exact || !view._viewInside(points.win))) return null;
+    const {x, y, xMeta, yMeta} = points._cpu;
+    let count = 0;
+    for (let i = 0; i < points.n; i++) {
+      const px = x[i] / xMeta.scale + xMeta.offset;
+      const py = y[i] / yMeta.scale + yMeta.offset;
+      if (domain.x0 <= px && px <= domain.x1 && domain.y0 <= py && py <= domain.y1) count++;
+    }
+    return count;
+  },
   project: (x, y) => {
     const view = window.__view;
     const v = view.view;
@@ -168,9 +185,12 @@ def main() -> None:
     args = parser.parse_args()
 
     x, y = make_data(args.n)
+    started = time.perf_counter()
     mark = xy.scatter(x=x, y=y, density=False) if args.density == "off" else xy.scatter(x=x, y=y)
     fig = xy.scatter_chart(mark, width=900, height=420).figure()
+    compiled = time.perf_counter()
     spec, bufs = fig.build_payload_split()
+    prepared = time.perf_counter()
 
     static_dir = Path(xy.__file__).resolve().parent / "static"
 
@@ -181,7 +201,7 @@ def main() -> None:
 
     class OracleHandler(tornado.web.RequestHandler):
         def get(self) -> None:
-            q = {k: float(self.get_argument(k)) for k in ("x0", "x1", "y0", "y1")}
+            q = {k: np.float64(self.get_argument(k)) for k in ("x0", "x1", "y0", "y1")}
             inside = (x >= q["x0"]) & (x <= q["x1"]) & (y >= q["y0"]) & (y <= q["y1"])
             self.write({"count": int(np.count_nonzero(inside))})
 
@@ -223,6 +243,9 @@ def main() -> None:
                 {
                     "port": port,
                     "n": args.n,
+                    "build_ms": (prepared - started) * 1000,
+                    "figure_ms": (compiled - started) * 1000,
+                    "payload_ms": (prepared - compiled) * 1000,
                     "sentinels": [list(s) for s in SENTINELS],
                     "mode": "density" if fig.traces[0].use_density() else "direct",
                 }

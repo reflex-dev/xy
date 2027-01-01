@@ -1223,7 +1223,7 @@ def validate_ci_workflow(path: Path = DEFAULT_CI_WORKFLOW) -> list[str]:
         "hard benchmark regression gates",
         "scripts/bench_native.py --sizes 1e5,1e6",
         "scripts/bench.py --sizes 1e5,1e6",
-        "--sizes 1e5,1e6,1e7 --production --json scatter.json",
+        "--sizes 1e5,1e6,1e7 --production --native-png --json scatter.json",
         "scripts/bench_native.py --sizes 1e6,1e7 --json kernel.json",
         "scripts/verify_benchmark_report.py scatter.json --kind scatter-native",
         "scripts/verify_benchmark_report.py kernel.json --kind kernel-native",
