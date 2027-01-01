@@ -189,6 +189,9 @@ DRILL_PAD_SPAN_CAP = 64.0
 # wrong row (§16 exact-or-nothing).
 DRILL_HISTORY_KEEP = 8
 
+# Trace field used for solid legend markers in the browser and static exports.
+LEGEND_COLOR_KEY = "legend_color"
+
 # CVD-safe default categorical palette (§20/§36 default theme). Eight slots in
 # a fixed order; charts render on unknown host surfaces, so every step sits in
 # the OKLCH lightness band both light and dark modes share (L 0.48–0.67) and is

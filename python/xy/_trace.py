@@ -48,6 +48,7 @@ class Trace:
     # normalized paint channel sent to renderers.
     colorbar_domain: Optional[tuple[float, float]] = None
     colorbar_scale: str = "linear"
+    colorbar_boundaries: Optional[list[float]] = None
     # Independent per-mark outline paint.  ``None`` means the mark family has
     # no outline; a constant ``None`` color inside the channel means
     # edgecolors="face" and is resolved against color_ch by the renderers.

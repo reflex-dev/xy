@@ -3351,7 +3351,7 @@ export class ChartView {
             continuousRows.set(key, item);
             items.push(item);
           } else if (t.name) {
-            const c = (t.color && t.color.color) || (t.style && t.style.color);
+            const c = t.legend_color || (t.color && t.color.color) || (t.style && t.style.color);
             // Line-family kinds get a short line sample (honoring the dash), the
             // same handle the raster/SVG exporters draw — not a filled swatch.
             items.push({ swatch: c, name: t.name, symbol: t.kind === "scatter" ? (style.symbol || "circle") : null, line, style, traces: [ti] });
