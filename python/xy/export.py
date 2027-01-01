@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from ._figure import Figure
+    from .facets import FacetGrid
 
 
 class Engine(StrEnum):
@@ -733,10 +734,13 @@ def write_images(
     the positional pair, and composed charts (anything with a `.figure()`)
     are accepted directly — a chart's `export_config` defaults fill any
     omitted width/height/scale/background/quality for that chart's files,
-    exactly as in `Chart.to_image`. Writes are atomic per file; on error,
+    exactly as in `Chart.to_image`. For faceted charts, set dimensions on the
+    chart and use `scale` to change raster density. Writes are atomic per file; on error,
     files already exported remain. Other options match `to_image`; quality
     applies to JPEG and Chromium WebP and is ignored by the other formats
     (native WebP stays lossless), so mixed batches stay ergonomic."""
+    from .facets import FacetGrid
+
     if figures is not None:
         if figs is not None:
             raise ValueError("pass figs positionally or figures=, not both")
@@ -772,7 +776,15 @@ def write_images(
     # long enough to resolve their declarative export_config defaults; only
     # then are they compiled down to figures.
     plan: list[
-        tuple["Figure", str | PathLike[str], str, str, dict[str, Any], Optional[int], Optional[str]]
+        tuple[
+            "Figure | FacetGrid",
+            str | PathLike[str],
+            str,
+            str,
+            dict[str, Any],
+            Optional[int],
+            Optional[str],
+        ]
     ] = []
     for obj, path, fmt in zip(figs, paths, fmts, strict=True):
         fig = obj.figure() if callable(getattr(obj, "figure", None)) else obj
@@ -780,6 +792,7 @@ def write_images(
             plan.append((fig, path, fmt, "html", {}, None, None))
             continue
         resolved = _resolve_image_engine(engine, fmt, custom_css)
+        settings: dict[str, Any]
         if callable(getattr(obj, "_export_defaults", None)):
             settings = obj._export_defaults(
                 fmt,
@@ -805,6 +818,16 @@ def write_images(
         )
         try:
             file_background = _validated_background(settings["background"], fmt)
+            if isinstance(fig, FacetGrid):
+                if settings["width"] is not None or settings["height"] is not None:
+                    raise ValueError("set width and height on the facet chart, or use scale")
+                settings["width"] = fig.width
+                settings["height"] = fig.grid_height + fig._title_height
+            else:
+                settings["width"], settings["height"] = _export_dimensions(
+                    fig, settings["width"], settings["height"]
+                )
+            settings["scale"] = _positive_finite_float(settings["scale"], "export scale")
         except ValueError as exc:
             raise ValueError(f"{path}: {exc}") from None
         plan.append((fig, path, fmt, resolved, settings, file_quality, file_background))
@@ -814,10 +837,10 @@ def write_images(
     try:
         for fig, path, fmt, resolved, settings, file_quality, file_background in plan:
             if resolved == "html":
-                out.append(to_html(fig, path, custom_css=custom_css).encode("utf-8"))
+                out.append(fig.to_html(path, custom_css=custom_css).encode("utf-8"))
                 continue
-            w, h = _export_dimensions(fig, settings["width"], settings["height"])
-            file_scale = _positive_finite_float(settings["scale"], "export scale")
+            w, h = settings["width"], settings["height"]
+            file_scale = settings["scale"]
             if resolved == "native":
                 data = _native_image(
                     fig,
@@ -1095,10 +1118,16 @@ def _background_css(background: Optional[str]) -> str:
     )
 
 
-def _browser_html(fig: "Figure", custom_css: Optional[str], background: Optional[str]) -> str:
+def _browser_html(
+    fig: "Figure | FacetGrid", custom_css: Optional[str], background: Optional[str]
+) -> str:
     """Standalone document for browser capture, with the export background
     override injected as page CSS (validated by `_validated_background`)."""
+    from .facets import FacetGrid
+
     css = _background_css(background) + (custom_css or "")
+    if isinstance(fig, FacetGrid):
+        return fig.to_html(custom_css=css or None)
     return to_html(fig, custom_css=css or None, animation_progress=1.0)
 
 
@@ -1123,7 +1152,7 @@ def _browser_session(*, gl: str, sandbox: bool) -> "Any":
 
 
 def _native_image(
-    fig: "Figure",
+    fig: "Figure | FacetGrid",
     fmt: str,
     *,
     width: int,
@@ -1134,7 +1163,17 @@ def _native_image(
     optimize: bool,
 ) -> bytes:
     from . import _raster
+    from .facets import FacetGrid
 
+    if isinstance(fig, FacetGrid):
+        return fig.to_image(
+            fmt,
+            scale=scale,
+            background=background,
+            quality=quality,
+            optimize=optimize,
+            engine=Engine.default,
+        )
     if fmt == "png":
         return _raster.to_png(
             fig,
@@ -1170,7 +1209,7 @@ def _native_image(
 
 def _browser_image(
     session: "Any",
-    fig: "Figure",
+    fig: "Figure | FacetGrid",
     fmt: str,
     *,
     width: int,

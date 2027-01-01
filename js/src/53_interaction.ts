@@ -2679,6 +2679,8 @@ Object.assign(ChartView.prototype, {
     const sourceUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     const image = new Image();
     const config = this._exportConfig();
+    const width = config.width ?? this.size.w;
+    const height = config.height ?? this.size.h;
     const mime = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" }[format];
     if (!mime) return Promise.reject(new Error(`unsupported raster export ${format}`));
     return new Promise<void>((resolve, reject) => {
@@ -2687,8 +2689,8 @@ Object.assign(ChartView.prototype, {
           ? config.scale
           : Math.max(1, window.devicePixelRatio || 1);
         const canvas = document.createElement("canvas");
-        canvas.width = Math.round(this.size.w * scale);
-        canvas.height = Math.round(this.size.h * scale);
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
         const ctx = canvas.getContext("2d");
         // Background policy mirrors the Python exporters: JPEG has no alpha
         // channel so it always flattens onto the configured backdrop (default
@@ -2704,8 +2706,7 @@ Object.assign(ChartView.prototype, {
           ctx.fillStyle = configured;
           ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
-        ctx.scale(scale, scale);
-        ctx.drawImage(image, 0, 0, this.size.w, this.size.h);
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
         const quality = Number.isFinite(config.quality)
           ? Math.min(1, Math.max(0.01, config.quality / 100))
           : 0.9;
@@ -2733,11 +2734,49 @@ Object.assign(ChartView.prototype, {
 
   _exportCsvText() {
     const columns = ["trace", "name", "kind", "index", "x", "y", "x0", "x1", "y0", "y1", "value"];
+    const groups = this.gpuTraces || [];
+    // Preserve the established header for charts without these geometries.
+    const ribbon = groups.some(g => g._cpuRibbon);
+    const funnel = groups.some(g => g._cpuFunnel);
+    if (ribbon) columns.push("target_y0", "target_y1");
+    if (funnel) columns.push("stage");
     const rows = [columns];
     const clean = (value) => Number.isFinite(value) ? value : "";
     for (const g of this.gpuTraces || []) {
       const trace = g.trace || {};
       const prefix = [trace.id ?? "", trace.name ?? "", trace.kind ?? ""];
+      if (g._cpuHexbin) {
+        const { cx, cy, xMeta, yMeta, values, raw } = g._cpuHexbin;
+        for (let i = 0; i < cx.length; i++) {
+          const value = raw ? raw.getFloat64(i * 8, true)
+            : values && trace.color?.mode === "continuous"
+              ? this._denormalizeUnit(values[i], trace.color.domain) : undefined;
+          rows.push([...prefix, i, clean(this._decodeValue(cx, xMeta, i)),
+            clean(this._decodeValue(cy, yMeta, i)), "", "", "", "",
+            clean(trace.hexbin_counts && value != null ? Math.round(value) : value)]);
+        }
+        continue;
+      }
+      if (g._cpuFunnel) {
+        for (const [i, stage] of (trace.tooltip_rows || []).entries()) {
+          rows.push([...prefix, i, "", "", "", "", "", "", clean(stage.value),
+            ...(ribbon ? ["", ""] : []), stage.stage]);
+        }
+        continue;
+      }
+      if (g._segmentCpu || g._cpuRibbon) {
+        const r = g._segmentCpu || g._cpuRibbon;
+        const field = (key, i) => clean(this._decodeValue(r[key], g[key + "Meta"], i));
+        // Each flattened link represents one row from first start to last end.
+        const step = g._linkSteps || 1;
+        for (let i = 0; i + step <= g.n; i += step) {
+          const end = i + step - 1;
+          const target = g._cpuRibbon ? [field("t0", i), field("t1", i)] : [];
+          rows.push([...prefix, i / step, "", "", field("x0", i), field("x1", end),
+            field("y0", i), field("y1", end), "", ...target]);
+        }
+        continue;
+      }
       if (g._cpuRect) {
         const r = g._cpuRect;
         const n = Math.min(r.x0.length, r.x1.length, r.y0.length, r.y1.length);
@@ -2779,7 +2818,7 @@ Object.assign(ChartView.prototype, {
         ? `"${escaped}"`
         : text;
     };
-    return rows.map((row) => row.map(quote).join(",")).join("\r\n") + "\r\n";
+    return rows.map((row) => columns.map((_, i) => quote(row[i])).join(",")).join("\r\n") + "\r\n";
   },
 
   _exportCsv() {

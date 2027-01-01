@@ -137,7 +137,8 @@ class FacetGrid:
         self.figures = tuple(figures)
         self.labels = tuple(labels)
         self.cols = int(cols)
-        self.width = int(width)
+        # Keep the outer viewport large enough for every minimum-width panel.
+        self.width = max(int(width), self.cols * 120 + (self.cols - 1) * int(gap))
         self.height = int(height)
         self.gap = int(gap)
         self.title = title
@@ -288,8 +289,8 @@ for(const p of panels){{
                 raise RuntimeError("facet rasterizer unexpectedly returned encoded PNG bytes")
             panel_images.append(image)
         panel_h, panel_w = panel_images[0].shape[:2]
-        width = int(round(self.width * scale))
-        height = int(round(self.grid_height * scale))
+        width = max(1, round(self.width * scale))
+        height = max(1, round(self.grid_height * scale))
         gap_fill = (255, 255, 255, 255) if background is None else _raster._parse_color(background)
         canvas = np.empty((height, width, 4), dtype=np.uint8)
         canvas[:] = np.asarray(gap_fill, dtype=np.uint8)

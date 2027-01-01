@@ -828,6 +828,17 @@ class PayloadMixin(_Host):
             "y": pw.ship_values(yv, scale=self._axis_scale(t.y_axis)),
         }
         entry["color"], _size = self._ship_channels(t, sel, pw.ship_scalar, pw.ship_u8)
+        if t.hexbin_values is None:
+            entry["hexbin_counts"] = True
+        else:
+            values = t.hexbin_values.values
+            if sel is not None:
+                values = values[sel]
+            # The normalized f32 color channel cannot recover exact counts or
+            # reduced values. An ordinary byte column also works on split buffers.
+            entry["hexbin_values"] = pw.ship_u8(
+                np.ascontiguousarray(values, dtype="<f8").view(np.uint8)
+            )
         return entry
 
     def _emit_histogram(

@@ -1,0 +1,1 @@
+Keep segment endpoints, ribbon bounds, hexbin cells and funnel values in CSV downloads. Honor configured raster download dimensions, keep narrow facet grids intact and validate batch image sizes before replacing any files. Preserve exact linear hexbin values and clamp tiny facet raster exports to at least one pixel per dimension.

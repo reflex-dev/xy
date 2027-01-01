@@ -3107,8 +3107,15 @@ def hexbin(
         if not len(metric):
             raise ValueError("hexbin logarithmic colors require at least one positive cell value")
         colorbar_domain = (float(metric.min()), float(metric.max()))
+        raw_metric = metric
         metric = np.log(metric)
     else:
+        # The normalized f32 has spacing at most 2**-24 in [0, 1].
+        # For small integer counts, rounding back to the nearest integer
+        # after decoding is exact. Arbitrary reductions need full precision.
+        raw_metric = (
+            metric if cv is not None or (n_points > 2**23 and metric.max() > 2**23) else None
+        )
         colorbar_domain = None
     color_ch = channels.resolve_color(
         metric, len(metric), colormap=colormap, default_constant=DEFAULT_PALETTE[0]
@@ -3132,6 +3139,7 @@ def hexbin(
                 color_ch=color_ch,
                 colorbar_domain=colorbar_domain,
                 colorbar_scale="log" if bins == "log" else "linear",
+                hexbin_values=self.store.ingest(raw_metric) if raw_metric is not None else None,
                 size_ch=channels.SizeChannel(mode="constant", constant=8.0),
                 count=int(n_points),
             )
