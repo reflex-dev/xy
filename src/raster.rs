@@ -1383,10 +1383,22 @@ fn point_u8_at(
         }
         return;
     }
+    let path_radius = if (15..=18).contains(&sym) {
+        (r - sw * 0.5).max(0.0)
+    } else {
+        r
+    };
     for y in by0..by1 {
         for x in bx0..bx1 {
-            let d = symbol_sdf(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy, r, sym);
-            if sw > 0.0 {
+            let d = symbol_sdf(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy, path_radius, sym);
+            if (15..=18).contains(&sym) {
+                // Open markers encode the distance to a centerline. There is
+                // no filled interior from which to subtract an inset ring.
+                let coverage = (0.5 + sw * 0.5 - d).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    cv.blend_prepared(x, y, stroke_rgb, stroke_alpha, coverage);
+                }
+            } else if sw > 0.0 {
                 let outer = (0.5 - d).clamp(0.0, 1.0);
                 let path = (0.5 - (d + sw * 0.5)).clamp(0.0, 1.0);
                 let inner = (0.5 - (d + sw)).clamp(0.0, 1.0);
@@ -2232,7 +2244,8 @@ fn paint_banded(
 /// One OP_POINTS batch: struct-of-arrays borrowed straight from the wire.
 #[inline]
 fn resolved_point_stroke(fill: [u8; 4], stroke: [u8; 4]) -> [u8; 4] {
-    // A transparent wire stroke is the internal edgecolors="face" marker.
+    // Only the affine commands reserve a transparent edge for match-fill.
+    // Expanded batches already carry fully resolved RGBA, including zero alpha.
     // Resolve it after channel colors so every point gets its own RGBA edge.
     if stroke[3] == 0 { fill } else { stroke }
 }
@@ -2294,7 +2307,7 @@ fn paint_points_band(sf: &mut Surface, b: &PointsBatch, items: impl IntoIterator
             b.sym,
             fill,
             b.sw,
-            resolved_point_stroke(fill, b.stroke),
+            b.stroke,
         );
     }
 }

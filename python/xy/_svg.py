@@ -1774,29 +1774,40 @@ class _Svg:
         return f"url(#{gid})"
 
 
+def _corner_values(
+    w: float, h: float, tip: float, base: float, tip_first: bool, horizontal: bool
+) -> tuple[float, float, float, float]:
+    """Clockwise screen-space radii, starting in the upper left."""
+    rt = max(0.0, min(tip, w / 2, h / 2))
+    rb = max(0.0, min(base, w / 2, h / 2))
+    a, b = (rt, rb) if tip_first else (rb, rt)
+    return (a, b, b, a) if horizontal else (a, a, b, b)
+
+
 def _rounded_rect_path(
-    x: float, y: float, w: float, h: float, r_tip: float, r_base: float, tip_top: bool
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    r_tip: float,
+    r_base: float,
+    tip_top: bool,
+    horizontal: bool = False,
 ) -> str:
-    """Rect path with independent tip/base corner radii (vertical mark space)."""
-    rt = min(r_tip, w / 2, h / 2)
-    rb = min(r_base, w / 2, h / 2)
-    top_r, bot_r = (rt, rb) if tip_top else (rb, rt)
-    p = [f"M {_num(x)} {_num(y + top_r)}"]
-    p.append(f"A {_num(top_r)} {_num(top_r)} 0 0 1 {_num(x + top_r)} {_num(y)}" if top_r else "")
-    p.append(f"L {_num(x + w - top_r)} {_num(y)}")
-    p.append(
-        f"A {_num(top_r)} {_num(top_r)} 0 0 1 {_num(x + w)} {_num(y + top_r)}" if top_r else ""
-    )
-    p.append(f"L {_num(x + w)} {_num(y + h - bot_r)}")
-    p.append(
-        f"A {_num(bot_r)} {_num(bot_r)} 0 0 1 {_num(x + w - bot_r)} {_num(y + h)}" if bot_r else ""
-    )
-    p.append(f"L {_num(x + bot_r)} {_num(y + h)}")
-    p.append(
-        f"A {_num(bot_r)} {_num(bot_r)} 0 0 1 {_num(x)} {_num(y + h - bot_r)}" if bot_r else ""
-    )
-    p.append("Z")
-    return " ".join(s for s in p if s)
+    """Round the value and baseline ends after mapping to screen coordinates."""
+    tl, tr, br, bl = _corner_values(w, h, r_tip, r_base, tip_top, horizontal)
+    parts = [f"M {_num(x)} {_num(y + tl)}"]
+    for radius, ex, ey, lx, ly in (
+        (tl, x + tl, y, x + w - tr, y),
+        (tr, x + w, y + tr, x + w, y + h - br),
+        (br, x + w - br, y + h, x + bl, y + h),
+        (bl, x, y + h - bl, x, y + tl),
+    ):
+        if radius:
+            parts.append(f"A {_num(radius)} {_num(radius)} 0 0 1 {_num(ex)} {_num(ey)}")
+        parts.append(f"L {_num(lx)} {_num(ly)}")
+    parts.append("Z")
+    return " ".join(parts)
 
 
 def _poly_path(px: np.ndarray, py: np.ndarray) -> str:
@@ -1834,7 +1845,7 @@ def _area_fill_path(
     visible. Under polar each visible run closes separately."""
     if polar is None:
         top = _curve_path(xv, yv, sx, sy, smooth, None)
-        base = _curve_path(xv[::-1], bv[::-1], sx, sy, smooth, None)
+        base = _curve_path(xv, bv, sx, sy, smooth, reverse=True)
         return f"{top} L {base[2:]} Z" if top and base else ""
     parts = []
     for run in _polar_visible_runs(xv, yv, polar):
@@ -1845,6 +1856,13 @@ def _area_fill_path(
     return " ".join(parts)
 
 
+def _curve_coordinates(values: np.ndarray, axis: _Scale) -> tuple[np.ndarray, _Scale]:
+    """Fit in axis coordinates, with an affine map from those coordinates to pixels."""
+    if axis.affine:
+        return values, axis
+    return axis.coord(values), _Scale({"range": (axis.lo, axis.hi)}, axis.px0, axis.px1)
+
+
 def _curve_path(
     xv: np.ndarray,
     yv: np.ndarray,
@@ -1852,6 +1870,8 @@ def _curve_path(
     sy: _Scale,
     smooth: bool,
     polar: "Optional[_PolarProjection]" = None,
+    *,
+    reverse: bool = False,
 ) -> str:
     """Pixel-space path for a polyline; smooth -> exact cubic Béziers of the
     monotone-cubic Hermite (affine axes), else polyline. The Bézier control
@@ -1881,14 +1901,23 @@ def _curve_path(
             np.flatnonzero(np.diff(np.flatnonzero(visible)) > 1) + 1,
         )
         return " ".join(_poly_path(px[run], py[run]) for run in runs if len(run) >= 2)
+    if not smooth or len(xv) < 3:
+        if reverse:
+            xv, yv = xv[::-1], yv[::-1]
+        return _poly_path(sx(xv), sy(yv))
+    xv, sx = _curve_coordinates(xv, sx)
+    yv, sy = _curve_coordinates(yv, sy)
     px, py = sx(xv), sy(yv)
-    if not smooth or len(xv) < 3 or not (sx.affine and sy.affine):
-        return _poly_path(px, py)
     m = _monotone_tangents(xv, yv)
+    if reverse:
+        # Fit both sides of the area in ascending order. Traverse the
+        # baseline backwards with the same slopes and a signed step.
+        xv, yv, m = xv[::-1], yv[::-1], m[::-1]
+        px, py = px[::-1], py[::-1]
     parts = [f"M {_num(px[0])} {_num(py[0])}"]
     for i in range(len(xv) - 1):
         h = xv[i + 1] - xv[i]
-        if h <= 0:
+        if (reverse and h >= 0) or (not reverse and h <= 0):
             parts.append(f"L {_num(px[i + 1])} {_num(py[i + 1])}")
             continue
         c1x, c1y = sx(xv[i] + h / 3), sy(yv[i] + m[i] * h / 3)
@@ -1917,6 +1946,8 @@ def _step_arrays(xv: np.ndarray, yv: np.ndarray, where: str) -> tuple[np.ndarray
             ys.extend((yv[i - 1], yv[i]))
     return np.asarray(xs), np.asarray(ys)
 
+
+_OPEN_SYMBOLS = frozenset({"plus_line", "x_line", "horizontal_line", "vertical_line"})
 
 _SYMBOL_BUILDERS = {
     "pixel": lambda cx, cy, r: (
@@ -1964,18 +1995,14 @@ _SYMBOL_BUILDERS = {
         f'L {_num(cx - 0.28 * r)} {_num(cy)} L {_num(cx - r)} {_num(cy - 0.72 * r)} Z"'
     ),
     "plus_line": lambda cx, cy, r: (
-        f'<path d="M {_num(cx - r)} {_num(cy)} H {_num(cx + r)} M {_num(cx)} {_num(cy - r)} V {_num(cy + r)}" fill="none"'
+        f'<path d="M {_num(cx - r)} {_num(cy)} H {_num(cx + r)} M {_num(cx)} {_num(cy - r)} V {_num(cy + r)}"'
     ),
     "x_line": lambda cx, cy, r: (
         f'<path d="M {_num(cx - 0.707 * r)} {_num(cy - 0.707 * r)} L {_num(cx + 0.707 * r)} {_num(cy + 0.707 * r)} '
-        f'M {_num(cx + 0.707 * r)} {_num(cy - 0.707 * r)} L {_num(cx - 0.707 * r)} {_num(cy + 0.707 * r)}" fill="none"'
+        f'M {_num(cx + 0.707 * r)} {_num(cy - 0.707 * r)} L {_num(cx - 0.707 * r)} {_num(cy + 0.707 * r)}"'
     ),
-    "horizontal_line": lambda cx, cy, r: (
-        f'<path d="M {_num(cx - r)} {_num(cy)} H {_num(cx + r)}" fill="none"'
-    ),
-    "vertical_line": lambda cx, cy, r: (
-        f'<path d="M {_num(cx)} {_num(cy - r)} V {_num(cy + r)}" fill="none"'
-    ),
+    "horizontal_line": lambda cx, cy, r: f'<path d="M {_num(cx - r)} {_num(cy)} H {_num(cx + r)}"',
+    "vertical_line": lambda cx, cy, r: f'<path d="M {_num(cx)} {_num(cy - r)} V {_num(cy + r)}"',
     "pentagon": lambda cx, cy, r: _regular_polygon_path(cx, cy, r, 5, -90.0),
     "hexagon": lambda cx, cy, r: _regular_polygon_path(cx, cy, r, 6, -90.0),
     "star": lambda cx, cy, r: _star_path(cx, cy, r, 5, 0.45, -90.0),
@@ -5181,7 +5208,8 @@ def _annotation_svg(
             mx, my = point(float(ann["x"]), float(ann["y"]))
             if all(np.isfinite(v) for v in (mx, my)):
                 radius = max(0.5, float(ann.get("size", 8.0)) / 2.0)
-                builder = _SYMBOL_BUILDERS.get(str(ann.get("symbol", "circle")))
+                symbol = str(ann.get("symbol", "circle"))
+                builder = _SYMBOL_BUILDERS.get(symbol)
                 stroke_w = float(style.get("stroke_width", 0.0))
                 stroke_attr = (
                     f' stroke="{escape(_css(style.get("stroke_color"), color))}"'
@@ -5191,6 +5219,10 @@ def _annotation_svg(
                     else ""
                 )
                 fill = escape(_css(style.get("color"), "#2563eb"))
+                if symbol in _OPEN_SYMBOLS:
+                    if not stroke_attr:
+                        stroke_attr = f' stroke="{fill}" stroke-opacity="{_num(opacity)}"'
+                    fill = "none"
                 shape = (
                     f'<circle cx="{_num(mx)}" cy="{_num(my)}" r="{_num(radius)}"'
                     if builder is None
@@ -5739,16 +5771,9 @@ def _scatter_marks(
         symbol = symbols[i]
         builder = _SYMBOL_BUILDERS.get(symbol)
         authored_line = bool(marker_path) and not bool(marker_path.get("filled", True))
-        line_symbol = (
-            symbol
-            in {
-                "plus_line",
-                "x_line",
-                "horizontal_line",
-                "vertical_line",
-            }
-            or authored_line
-        )
+        line_symbol = symbol in _OPEN_SYMBOLS or authored_line
+        if line_symbol:
+            fill_attr = ' fill="none"'
         stroke_w = float(stroke_widths[i])
         if line_symbol and stroke_w <= 0:
             stroke_w = 1.0
@@ -5771,6 +5796,8 @@ def _scatter_marks(
             if stroke_w > 0 or line_symbol
             else ""
         )
+        if symbol in _OPEN_SYMBOLS and not marker_path:
+            stroke_attr += ' stroke-linecap="square"'
         # `size` includes the edge; SVG strokes are centered on the path.
         marker_radius = max(0.0, float(radii[i]) - stroke_w / 2)
         if marker_glyph:
@@ -6317,8 +6344,9 @@ def _bar_marks(
         x, y = min(x0, x1), min(y0, y1)
         r_tip, r_base = radii[i]
         if r_tip or r_base:
-            tip_top = not horizontal and v1[i] >= v0[i]
-            d = _rounded_rect_path(x, y, w, h, r_tip, r_base, tip_top or horizontal)
+            axis = sx if horizontal else sy
+            tip_first = bool(axis(v1[i]) <= axis(v0[i]))
+            d = _rounded_rect_path(x, y, w, h, r_tip, r_base, tip_first, horizontal)
             out.append(f'<path d="{d}" fill="{fills[i]}"{extras[i]}/>')
         else:
             out.append(
@@ -7368,12 +7396,9 @@ def _legend_marker_svg(style: dict[str, Any], x: float, y: float, default_color:
     radius = max(0.5, float(style.get("size", 8.0)) / 2.0)
     color = _css(style.get("color"), default_color)
     stroke_w = float(style.get("stroke_width", 0.0))
-    line_symbol = symbol in {
-        "plus_line",
-        "x_line",
-        "horizontal_line",
-        "vertical_line",
-    } or (bool(marker_path) and not bool(marker_path.get("filled", True)))
+    line_symbol = symbol in _OPEN_SYMBOLS or (
+        bool(marker_path) and not bool(marker_path.get("filled", True))
+    )
     if line_symbol and stroke_w <= 0:
         stroke_w = 1.0
     stroke = _css(style.get("stroke"), color) if stroke_w or line_symbol else None
@@ -7394,7 +7419,8 @@ def _legend_marker_svg(style: dict[str, Any], x: float, y: float, default_color:
             f'<circle cx="{_num(x)}" cy="{_num(y)}" r="{_num(radius)}" '
             f'fill="{escape(color)}"{stroke_attr}/>'
         )
-    return builder(float(x), float(y), radius) + f' fill="{escape(color)}"{stroke_attr}/>'
+    fill = "none" if line_symbol else escape(color)
+    return builder(float(x), float(y), radius) + f' fill="{fill}"{stroke_attr}/>'
 
 
 def _legend_hatch_svg(x0: float, x1: float, y0: float, y1: float, hatch: str, color: str) -> str:
